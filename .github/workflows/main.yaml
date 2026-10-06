@@ -4,7 +4,6 @@ on:
   push:
     branches: [ "devolp" ]
 
-
 jobs:
 
   # ============================================================
@@ -64,7 +63,6 @@ jobs:
         run: npm run test -- --passWithNoTests
         working-directory: ./backend
 
-
   # ============================================================
   # Frontend CI
   # ============================================================
@@ -99,49 +97,34 @@ jobs:
 
 
   # ============================================================
-  # PowerShell Analysis
+  # Nginx TLS Configuration Validation
   # ============================================================
-  powershell-analysis:
-    name: PowerShell Script Analysis
-    runs-on: windows-latest
+  nginx-tls-check:
+    name: Nginx TLS Configuration
+    runs-on: ubuntu-latest
 
     steps:
-
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Cache PowerShell Modules
-        id: ps-cache
-        uses: actions/cache@v4
-        with:
-          path: ~\Documents\PowerShell\Modules
-          key: ${{ runner.os }}-powershell-PSScriptAnalyzer
-
-      - name: Install PSScriptAnalyzer
-        if: steps.ps-cache.outputs.cache-hit != 'true'
-        shell: powershell
+      - name: Validate Nginx TLS Configuration
         run: |
-          Install-Module -Name PSScriptAnalyzer -Force -SkipPublisherCheck
+          set -euo pipefail
+          cert_dir="$(mktemp -d "${GITHUB_WORKSPACE}/.tls-test-certs.XXXXXX")"
+          trap 'rm -rf "$cert_dir"' EXIT
 
-      - name: Run PSScriptAnalyzer
-        shell: powershell
-        run: |
-          $results = Invoke-ScriptAnalyzer `
-            -Path 'scripts/Collect-Inventory.ps1' `
-            -Severity Error
+          openssl req -x509 -nodes -days 1 -newkey rsa:2048 \
+            -keyout "${cert_dir}/server.key" \
+            -out "${cert_dir}/server.crt" \
+            -subj "/CN=203.0.113.10" \
+            -addext "subjectAltName=IP:203.0.113.10"
 
-          if ($results.Count -gt 0) {
-            Write-Host "❌ PowerShell errors found:"
-            $results | ForEach-Object {
-              Write-Host $_.Message
-            }
-
-            exit 1
-          }
-          else {
-            Write-Host "✅ PowerShell script is clean"
-          }
-
+          docker run --rm \
+            --add-host frontend:127.0.0.1 \
+            --add-host backend:127.0.0.1 \
+            -v "${GITHUB_WORKSPACE}/nginx/default.conf:/etc/nginx/nginx.conf:ro" \
+            -v "${cert_dir}:/etc/nginx/certs:ro" \
+            nginx:alpine nginx -t
 
   # ============================================================
   # Docker Build + Security Scan
@@ -157,8 +140,7 @@ jobs:
     needs:
       - backend-ci
       - frontend-ci
-      - powershell-analysis
-
+      - nginx-tls-check
     if: >
       always() &&
       !cancelled() &&
