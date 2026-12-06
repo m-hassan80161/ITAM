@@ -57,8 +57,23 @@ export interface LogAnalytics {
   }>;
 }
 
+export interface AgentUpdateOverview {
+  statusCounts: Array<{ status: string; count: number }>;
+  recentAgents: Array<{
+    id: string;
+    computerName: string;
+    agentVersion: string;
+    lastSeenAt: string;
+    updateStatus: string;
+    updateTargetVersion: string | null;
+    updateMessage: string | null;
+    updateStatusAt: string | null;
+  }>;
+}
+
 export const logsApi = {
   list: (filters: LogFilters = {}) =>
     apiClient.get<{ data: LogEntry[]; total: number }>("/logs", { params: filters }),
   analytics: () => apiClient.get<LogAnalytics>("/logs/analytics"),
+  agentUpdates: () => apiClient.get<AgentUpdateOverview>("/logs/agent-updates"),
 };

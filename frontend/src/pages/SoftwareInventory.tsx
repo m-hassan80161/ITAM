@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { inventoryApi } from "../lib/api";
-import { ChevronLeft, ChevronRight, Package, Search } from "lucide-react";
+import { Search } from "lucide-react";
+import { EmptyState, ErrorState, PageHeader, Skeleton } from "../components/Ui";
+import { useLanguage } from "../lib/locale";
+import { usePagination } from "../hooks/usePagination";
+import { Pagination } from "../components/ui/Pagination";
+import { ResizableTable } from "../components/ui/ResizableTable";
 
 interface InstalledSoftware {
   id: string;
@@ -22,14 +27,16 @@ interface SoftwareRow extends InstalledSoftware {
 }
 
 const DEVICES_PER_REQUEST = 100;
-const ROWS_PER_PAGE = 20;
+const ROWS_PER_PAGE = 10;
 
 export function SoftwareInventory() {
+  const { isEnglish } = useLanguage();
+  const t = (arabic: string, english: string) => isEnglish ? english : arabic;
   const [software, setSoftware] = useState<SoftwareRow[]>([]);
   const [search, setSearch] = useState("");
-  const [page, setPage] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -56,7 +63,7 @@ export function SoftwareInventory() {
         if (active) setSoftware(rows);
       } catch (err) {
         if (active) {
-          setError(err instanceof Error ? err.message : "Failed to load software inventory");
+          setError(t("تعذر تحميل بيانات البرامج المثبتة.", "Unable to load installed software."));
         }
       } finally {
         if (active) setLoading(false);
@@ -67,7 +74,7 @@ export function SoftwareInventory() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [retry, isEnglish]);
 
   const filteredSoftware = useMemo(() => {
     const normalizedSearch = search.trim().toLocaleLowerCase();
@@ -77,109 +84,101 @@ export function SoftwareInventory() {
     );
   }, [search, software]);
 
-  const pageCount = Math.ceil(filteredSoftware.length / ROWS_PER_PAGE);
-  const pageItems = filteredSoftware.slice(
-    page * ROWS_PER_PAGE,
-    (page + 1) * ROWS_PER_PAGE,
-  );
+  const softwarePagination = usePagination(filteredSoftware, {
+    storageKey: "software-inventory",
+    defaultSize: ROWS_PER_PAGE,
+    resetKey: search.trim(),
+  });
+  const pageItems = softwarePagination.pageItems;
 
   const formatInstallDate = (value?: string | null) => {
     if (!value) return "—";
     const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString();
+    return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString(isEnglish ? "en-US" : "ar-EG");
   };
 
-  if (loading) return <div className="p-4">Loading software inventory...</div>;
+  if (loading) {
+    return (
+      <section className="mx-auto w-full max-w-screen-2xl space-y-6 p-3 sm:p-5 lg:p-6">
+        <PageHeader title={t("البرامج المثبتة", "Installed software")} description={t("استعرض البرامج المسجلة على أجهزة المؤسسة.", "Browse software installed on your organization's devices.")} />
+        <div className="ui-card p-4 sm:p-5"><Skeleton label={t("جارٍ تحميل البرامج المثبتة...", "Loading installed software...")} /></div>
+      </section>
+    );
+  }
+  if (error) {
+    return (
+      <section className="mx-auto w-full max-w-screen-2xl space-y-6 p-3 sm:p-5 lg:p-6">
+        <PageHeader title={t("البرامج المثبتة", "Installed software")} description={t("استعرض البرامج المسجلة على أجهزة المؤسسة.", "Browse software installed on your organization's devices.")} />
+        <ErrorState description={error} onRetry={() => { setLoading(true); setRetry((current) => current + 1); }} />
+      </section>
+    );
+  }
 
   return (
-    <div className="p-6">
-      <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-3xl font-bold">Software Inventory</h1>
-          <p className="mt-1 text-slate-600">Installed software across managed devices</p>
-        </div>
-        <label className="relative block sm:w-80">
-          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+    <section className="mx-auto w-full max-w-screen-2xl space-y-6 p-3 sm:p-5 lg:p-6">
+      <PageHeader title={t("البرامج المثبتة", "Installed software")} description={t("استعرض البرامج المسجلة على أجهزة المؤسسة.", "Browse software installed on your organization's devices.")} />
+      <div className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+        <label className="relative block w-full sm:max-w-sm">
+          <Search className="ui-inline-start-icon h-4 w-4 text-slate-400" />
           <input
             type="search"
             value={search}
             onChange={(event) => {
               setSearch(event.target.value);
-              setPage(0);
+              softwarePagination.setPage(1);
             }}
-            placeholder="Search software name"
-            className="w-full rounded border border-slate-300 bg-white py-2 pl-9 pr-3 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-200"
+            placeholder={t("ابحث باسم البرنامج", "Search by software name")}
+            aria-label={t("البحث باسم البرنامج", "Search by software name")}
+            className="ui-input-with-inline-icon min-h-11 w-full rounded-lg border border-slate-300 bg-white py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600"
           />
         </label>
+        <p className="text-sm text-slate-600" aria-live="polite">
+          {t(`${filteredSoftware.length} برنامجًا مطابقًا`, `${filteredSoftware.length} matching programs`)}
+        </p>
       </div>
 
-      {error && <div className="mb-4 rounded bg-red-100 p-4 text-red-700">{error}</div>}
-
-      <div className="overflow-hidden rounded bg-white shadow">
+      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm" aria-busy={loading}>
         <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead className="border-b bg-slate-100">
-              <tr>
-                <th className="px-6 py-3 text-left">Software Name</th>
-                <th className="px-6 py-3 text-left">Version</th>
-                <th className="px-6 py-3 text-left">Publisher</th>
-                <th className="px-6 py-3 text-left">Install Date</th>
-                <th className="px-6 py-3 text-left">Device Name</th>
-              </tr>
-            </thead>
-            <tbody>
-              {pageItems.map((item) => (
-                <tr key={item.id} className="border-b transition hover:bg-slate-50">
-                  <td className="px-6 py-4 font-medium">{item.name}</td>
-                  <td className="px-6 py-4 text-sm text-slate-700">{item.version}</td>
-                  <td className="px-6 py-4 text-sm text-slate-600">{item.publisher || "—"}</td>
-                  <td className="px-6 py-4 text-sm text-slate-600">
-                    {formatInstallDate(item.installDate)}
-                  </td>
-                  <td className="px-6 py-4 text-sm text-slate-700">{item.deviceName}</td>
-                </tr>
-              ))}
-              {!pageItems.length && (
+          {pageItems.length === 0 ? (
+            <EmptyState title={search ? t("لا توجد برامج مطابقة للبحث", "No software matches your search") : t("لا توجد برامج مثبتة مسجلة", "No installed software has been recorded")} />
+          ) : (
+            <ResizableTable storageKey="software-inventory" className="w-full min-w-[760px] text-start">
+              <thead className="sticky top-0 border-b bg-slate-100 text-slate-700">
                 <tr>
-                  <td colSpan={5} className="px-6 py-12 text-center text-slate-500">
-                    <Package className="mx-auto mb-2 h-8 w-8 text-slate-400" />
-                    {search ? "No matching software found." : "No installed software found."}
-                  </td>
+                  <th scope="col" className="px-4 py-3 text-start sm:px-6">{t("اسم البرنامج", "Software name")}</th>
+                  <th scope="col" className="px-4 py-3 text-start sm:px-6">{t("الإصدار", "Version")}</th>
+                  <th scope="col" className="px-4 py-3 text-start sm:px-6">{t("الناشر", "Publisher")}</th>
+                  <th scope="col" className="px-4 py-3 text-start sm:px-6">{t("تاريخ التثبيت", "Install date")}</th>
+                  <th scope="col" className="px-4 py-3 text-start sm:px-6">{t("اسم الجهاز", "Device name")}</th>
                 </tr>
-              )}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {pageItems.map((item) => (
+                  <tr key={item.id} className="transition-colors hover:bg-slate-50">
+                    <td className="px-4 py-3 font-medium sm:px-6">{item.name}</td>
+                    <td className="px-4 py-3 text-sm text-slate-700" dir="ltr">{item.version}</td>
+                    <td className="px-4 py-3 text-sm text-slate-700">{item.publisher || "—"}</td>
+                    <td className="px-4 py-3 text-sm text-slate-700">{formatInstallDate(item.installDate)}</td>
+                    <td className="px-4 py-3 text-sm text-slate-700" dir="ltr">{item.deviceName}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </ResizableTable>
+          )}
         </div>
       </div>
 
-      <div className="mt-6 flex items-center justify-center gap-3">
-        <button
-          onClick={() => setPage((current) => Math.max(0, current - 1))}
-          disabled={page === 0}
-          className="inline-flex items-center gap-1 rounded bg-blue-600 px-4 py-2 text-white disabled:bg-slate-300"
-        >
-          <ChevronLeft className="h-4 w-4" />
-          Previous
-        </button>
-        <span className="text-sm text-slate-600">
-          {filteredSoftware.length
-            ? `Showing ${page * ROWS_PER_PAGE + 1}–${Math.min(
-                (page + 1) * ROWS_PER_PAGE,
-                filteredSoftware.length,
-              )} of ${filteredSoftware.length}`
-            : "0 items"}
-        </span>
-        <button
-          onClick={() =>
-            setPage((current) => Math.min(Math.max(0, pageCount - 1), current + 1))
-          }
-          disabled={page >= pageCount - 1}
-          className="inline-flex items-center gap-1 rounded bg-blue-600 px-4 py-2 text-white disabled:bg-slate-300"
-        >
-          Next
-          <ChevronRight className="h-4 w-4" />
-        </button>
-      </div>
-    </div>
+      <Pagination
+        page={softwarePagination.page}
+        pageCount={softwarePagination.pageCount}
+        pageSize={softwarePagination.pageSize}
+        total={softwarePagination.total}
+        from={softwarePagination.from}
+        to={softwarePagination.to}
+        onPage={softwarePagination.setPage}
+        onPageSize={softwarePagination.setPageSize}
+        sizes={[10, 20, 30, 50]}
+      />
+    </section>
   );
 }

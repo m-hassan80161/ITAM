@@ -66,9 +66,17 @@ export class InventoryController {
   exportDevices(
     @Req() request: AuthenticatedRequest,
     @Query("branch") branch?: string,
+    @Query("softwareName") softwareName?: string,
+    @Query("computerName") computerName?: string,
   ) {
     if (!request.user) throw new BadRequestException("Authentication required");
-    return this.inventoryService.exportDevices(branch, request.user.role, request.user.branch);
+    return this.inventoryService.exportDevices(
+      branch,
+      request.user.role,
+      request.user.branch,
+      softwareName,
+      computerName,
+    );
   }
 
   @Get("branch-patterns")
