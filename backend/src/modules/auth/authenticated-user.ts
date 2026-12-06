@@ -5,6 +5,7 @@ export interface AuthenticatedUser {
   username: string;
   fullName: string;
   phone: string | null;
+  department: string | null;
   role: UserRole;
   branch: string | null;
   managedBranches: string[];

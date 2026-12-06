@@ -20,9 +20,11 @@ export class WindowsAgentGuard implements CanActivate {
     const secretHash = createHash("sha256").update(match[1]).digest("hex");
     const agent = await this.prisma.windowsAgent.findUnique({
       where: { secretHash },
-      select: { id: true, isEnabled: true },
+      select: { id: true, isEnabled: true, isDeleted: true },
     });
-    if (!agent?.isEnabled) throw new UnauthorizedException("Agent credential is invalid or disabled");
+    if (!agent?.isEnabled || agent.isDeleted) {
+      throw new UnauthorizedException("Agent credential is invalid or disabled");
+    }
     request.windowsAgentId = agent.id;
     return true;
   }

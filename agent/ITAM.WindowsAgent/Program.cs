@@ -9,5 +9,7 @@ builder.Services.AddHttpClient("itam-agent").ConfigurePrimaryHttpMessageHandler(
 });
 builder.Services.AddSingleton<AgentConfiguration>();
 builder.Services.AddSingleton<DeviceInventoryCollector>();
+builder.Services.AddSingleton<SemaphoreSlim>(_ => new SemaphoreSlim(0, 1));
 builder.Services.AddHostedService<AgentWorker>();
+builder.Services.AddHostedService<AgentUpdateRequestListener>();
 await builder.Build().RunAsync();

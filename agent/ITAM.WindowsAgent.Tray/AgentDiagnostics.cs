@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Net;
+using System.Reflection;
+using Microsoft.Win32;
 
 namespace ITAM.WindowsAgent.Tray;
 
@@ -7,6 +9,47 @@ internal sealed record ServerConnection(bool IsReachable, string Message);
 
 internal static class AgentDiagnostics
 {
+    public static string ReadInstalledAgentVersion()
+    {
+        try
+        {
+            using var serviceKey = Registry.LocalMachine.OpenSubKey(
+                @"SYSTEM\CurrentControlSet\Services\ITAM Windows Agent");
+            var imagePath = serviceKey?.GetValue("ImagePath") as string;
+            if (string.IsNullOrWhiteSpace(imagePath))
+            {
+                return "غير متاح";
+            }
+
+            var executablePath = ResolveExecutablePath(Environment.ExpandEnvironmentVariables(imagePath));
+            if (string.IsNullOrWhiteSpace(executablePath))
+            {
+                return "غير متاح";
+            }
+
+            var assemblyPath = Path.ChangeExtension(executablePath, ".dll");
+            if (File.Exists(assemblyPath))
+            {
+                return AssemblyName.GetAssemblyName(assemblyPath).Version?.ToString(3) ?? "غير متاح";
+            }
+
+            var productVersion = FileVersionInfo.GetVersionInfo(executablePath).ProductVersion;
+            return string.IsNullOrWhiteSpace(productVersion)
+                ? "غير متاح"
+                : productVersion.Split('+', 2)[0];
+        }
+        catch (Exception exception) when (exception is
+            IOException or
+            UnauthorizedAccessException or
+            System.Security.SecurityException or
+            System.ComponentModel.Win32Exception or
+            BadImageFormatException or
+            ArgumentException)
+        {
+            return "غير متاح";
+        }
+    }
+
     public static async Task<ServerConnection> CheckServerAsync(string serverUrl)
     {
         if (!Uri.TryCreate(serverUrl, UriKind.Absolute, out var serverUri) ||
@@ -69,5 +112,18 @@ internal static class AgentDiagnostics
         {
             return $"تعذر قراءة سجل الأخطاء: {exception.Message}";
         }
+    }
+
+    private static string? ResolveExecutablePath(string imagePath)
+    {
+        var value = imagePath.Trim();
+        if (value.StartsWith('"'))
+        {
+            var closingQuote = value.IndexOf('"', 1);
+            return closingQuote > 1 ? value[1..closingQuote] : null;
+        }
+
+        var executableExtension = value.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+        return executableExtension >= 0 ? value[..(executableExtension + 4)] : null;
     }
 }

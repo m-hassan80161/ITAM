@@ -1,4 +1,4 @@
-import { IsArray, IsMACAddress, IsObject, IsOptional, IsString, MaxLength } from "class-validator";
+import { IsArray, IsIP, IsMACAddress, IsObject, IsOptional, IsString, MaxLength } from "class-validator";
 import { Prisma } from "@prisma/client";
 
 export class AgentHeartbeatDto {
@@ -13,26 +13,31 @@ export class AgentHeartbeatDto {
   @IsOptional()
   @IsString()
   @MaxLength(200)
-  loggedInUser?: string;
+  loggedInUser?: string | null;
 
   @IsOptional()
   @IsString()
   @MaxLength(200)
-  domain?: string;
+  domain?: string | null;
 
   @IsOptional()
   @IsString()
   @MaxLength(200)
-  osName?: string;
+  osName?: string | null;
 
   @IsOptional()
   @IsString()
   @MaxLength(200)
-  osVersion?: string;
+  osVersion?: string | null;
 
   @IsArray()
   @IsMACAddress(undefined, { each: true })
   macAddresses: string[];
+
+  @IsOptional()
+  @IsArray()
+  @IsIP(undefined, { each: true })
+  ipAddresses?: string[];
 
   @IsOptional()
   @IsObject()

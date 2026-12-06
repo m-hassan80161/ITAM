@@ -3,7 +3,7 @@
     <OutputType>Package</OutputType>
     <OutputName>ITAM.WindowsAgent</OutputName>
     <InstallerPlatform>x64</InstallerPlatform>
-    <AgentVersion Condition="'$(AgentVersion)' == ''">1.0.0</AgentVersion>
+    <AgentVersion Condition="'$(AgentVersion)' == ''">1.0.2</AgentVersion>
     <DefineConstants>AgentVersion=$(AgentVersion);ServerUrl=$(ServerUrl)</DefineConstants>
   </PropertyGroup>
 

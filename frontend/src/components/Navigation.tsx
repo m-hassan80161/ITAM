@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { BookOpen, ChevronDown, LayoutDashboard, LogOut, Menu, Settings as SettingsIcon, Ticket as TicketIcon, X } from "lucide-react";
 import { AppUser } from "../lib/api";
+import { useLanguage } from "../lib/locale";
 
 interface NavigationProps {
   user: AppUser;
@@ -10,6 +11,7 @@ interface NavigationProps {
 }
 
 export function Navigation({ user, loggingOut, onLogout }: NavigationProps) {
+  const { language, setLanguage, isEnglish } = useLanguage();
   const location = useLocation();
   const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -50,35 +52,44 @@ export function Navigation({ user, loggingOut, onLogout }: NavigationProps) {
     <>
       <button
         type="button"
-        aria-label={mobileMenuOpen ? "إغلاق القائمة" : "فتح القائمة"}
+        aria-label={isEnglish ? (mobileMenuOpen ? "Close menu" : "Open menu") : (mobileMenuOpen ? "إغلاق القائمة" : "فتح القائمة")}
         aria-expanded={mobileMenuOpen}
         onClick={() => setMobileMenuOpen((open) => !open)}
-        className="fixed left-4 top-4 z-50 rounded-lg bg-blue-900 p-2 text-white shadow md:hidden"
+        className="app-mobile-menu-button fixed top-4 min-h-11 min-w-11 rounded-lg bg-blue-900 p-2.5 text-white shadow md:hidden"
       >
         {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
       </button>
       {mobileMenuOpen && (
         <button
           type="button"
-          aria-label="إغلاق القائمة"
+          aria-label={isEnglish ? "Close menu" : "إغلاق القائمة"}
           onClick={closeMobileMenu}
-          className="fixed inset-0 z-30 bg-slate-950/40 md:hidden"
+          className="app-overlay fixed inset-0 bg-slate-950/40 md:hidden"
         />
       )}
       <nav
-        aria-label="التنقل الرئيسي"
-        className={`fixed inset-y-0 left-0 z-40 flex w-64 flex-col bg-blue-950 text-white shadow-xl transition-transform duration-200 md:translate-x-0 ${
-          mobileMenuOpen ? "translate-x-0" : "-translate-x-full"
-        }`}
+        aria-label={isEnglish ? "Main navigation" : "التنقل الرئيسي"}
+        data-open={mobileMenuOpen}
+        className="app-sidebar fixed inset-y-0 flex w-64 flex-col bg-blue-950 text-white shadow-xl transition-transform duration-200"
       >
         <Link to={canMonitor || isAdmin ? "/manager/dashboard" : "/tickets"} onClick={closeMobileMenu} className="border-b border-blue-800 px-5 py-6 text-lg font-bold text-white hover:bg-blue-900">
           IT Asset Platform
         </Link>
+        <div className="border-b border-blue-800 px-4 py-3">
+          <button
+            type="button"
+            lang={language === "ar" ? "en" : "ar"}
+            onClick={() => setLanguage(language === "ar" ? "en" : "ar")}
+            className="w-full rounded-lg border border-blue-700 px-3 py-2 text-sm font-medium text-blue-50 hover:bg-blue-900"
+          >
+            {language === "ar" ? "English" : "العربية"}
+          </button>
+        </div>
 
         <div className="flex-1 space-y-1 overflow-y-auto px-3 py-4">
           {(isAdmin || canMonitor) && (
-            <div aria-label="لوحات المتابعة" className="space-y-1">
-              <p className="px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-blue-300">لوحات التيكتس</p>
+            <div aria-label={isEnglish ? "Dashboards" : "لوحات المتابعة"} className="space-y-1">
+              <p className="px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-blue-300">{isEnglish ? "Ticket dashboards" : "لوحات التيكتس"}</p>
               {canMonitor && (
                 <Link
                   to="/manager/dashboard?section=manager"
@@ -86,7 +97,7 @@ export function Navigation({ user, loggingOut, onLogout }: NavigationProps) {
                   aria-current={location.pathname === "/manager/dashboard" && activeTicketSection === "manager" ? "page" : undefined}
                   className={navLinkClass({ isActive: location.pathname === "/manager/dashboard" && activeTicketSection === "manager" })}
                 >
-                  <LayoutDashboard className="h-4 w-4 shrink-0" /> لوحة متابعة المدير
+                  <LayoutDashboard className="h-4 w-4 shrink-0" /> {isEnglish ? "Manager dashboard" : "لوحة متابعة المدير"}
                 </Link>
               )}
               {isAdmin && (
@@ -96,7 +107,7 @@ export function Navigation({ user, loggingOut, onLogout }: NavigationProps) {
                   aria-current={location.pathname === "/manager/dashboard" && activeTicketSection === "branches" ? "page" : undefined}
                   className={navLinkClass({ isActive: location.pathname === "/manager/dashboard" && activeTicketSection === "branches" })}
                 >
-                  <TicketIcon className="h-4 w-4 shrink-0" /> إدارة تيكتس الفروع
+                  <TicketIcon className="h-4 w-4 shrink-0" /> {isEnglish ? "Branch tickets" : "إدارة تيكتس الفروع"}
                 </Link>
               )}
             </div>
@@ -104,19 +115,20 @@ export function Navigation({ user, loggingOut, onLogout }: NavigationProps) {
 
           {(isAdmin || canMonitor) && (
             <NavLink to="/knowledge-base" onClick={closeMobileMenu} className={navLinkClass}>
-              <BookOpen className="h-4 w-4 shrink-0" /> قاعدة المعرفة
+              <BookOpen className="h-4 w-4 shrink-0" /> {isEnglish ? "Knowledge base" : "قاعدة المعرفة"}
             </NavLink>
           )}
 
           {isAdmin && (
             <div className="space-y-1 pt-4">
-              <p className="px-3 pb-1 text-xs font-semibold uppercase tracking-wide text-blue-300">الأصول</p>
-              <NavLink to="/assets" onClick={closeMobileMenu} className={navLinkClass}>سجل الأصول</NavLink>
-              <NavLink to="/assets/maintenance" onClick={closeMobileMenu} className={navLinkClass}>الصيانات والتحركات</NavLink>
-              <NavLink to="/assets/report" onClick={closeMobileMenu} className={navLinkClass}>تقرير حالة الأجهزة</NavLink>
-              <NavLink to="/agents" onClick={closeMobileMenu} className={navLinkClass}>أجهزة Agent ويندوز</NavLink>
-              <NavLink to="/devices" onClick={closeMobileMenu} className={navLinkClass}>جرد الأجهزة الآلي</NavLink>
-              <NavLink to="/software" onClick={closeMobileMenu} className={navLinkClass}>البرامج</NavLink>
+              <p className="px-3 pb-1 text-xs font-semibold uppercase tracking-wide text-blue-300">{isEnglish ? "Assets" : "الأصول"}</p>
+              <NavLink to="/assets" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "Asset register" : "سجل الأصول"}</NavLink>
+              <NavLink to="/assets/maintenance" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "Maintenance & movements" : "الصيانات والتحركات"}</NavLink>
+              <NavLink to="/assets/report" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "Asset, ticket, and device reports" : "تقارير الأصول والتيكتس والأجهزة"}</NavLink>
+              <NavLink to="/agents" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "Windows Agents" : "أجهزة Agent ويندوز"}</NavLink>
+              <NavLink to="/agent-updates" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "Agent updates" : "تحديثات Agent"}</NavLink>
+              <NavLink to="/devices" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "Device inventory" : "جرد الأجهزة الآلي"}</NavLink>
+              <NavLink to="/software" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "Software" : "البرامج"}</NavLink>
             </div>
           )}
 
@@ -128,29 +140,29 @@ export function Navigation({ user, loggingOut, onLogout }: NavigationProps) {
                 onClick={() => setSettingsMenuOpen((open) => !open)}
                 className="flex w-full items-center justify-between rounded px-3 py-2 text-xs font-semibold uppercase tracking-wide text-blue-300 hover:bg-blue-900"
               >
-                <span className="flex items-center gap-2"><SettingsIcon className="h-4 w-4" /> الإعدادات</span>
+                <span className="flex items-center gap-2"><SettingsIcon className="h-4 w-4" /> {isEnglish ? "Settings" : "الإعدادات"}</span>
                 <ChevronDown className={`h-4 w-4 transition-transform ${settingsMenuOpen ? "rotate-180" : ""}`} />
               </button>
               {settingsMenuOpen && (
-                <div className="space-y-1 border-l border-blue-800 pl-2">
-                  <NavLink to="/settings" onClick={() => { setSettingsMenuOpen(false); closeMobileMenu(); }} className={navLinkClass}>إعدادات الحساب</NavLink>
+                <div className="space-y-1 border-r border-blue-800 pr-2">
+                  <NavLink to="/settings" onClick={() => { setSettingsMenuOpen(false); closeMobileMenu(); }} className={navLinkClass}>{isEnglish ? "Account settings" : "إعدادات الحساب"}</NavLink>
                   {(user.role === "ADMIN" || user.role === "SUPER_ADMIN") && (
-                    <NavLink to="/users/cpanel" onClick={() => { setSettingsMenuOpen(false); closeMobileMenu(); }} className={navLinkClass}>cPanel Mails</NavLink>
+                    <NavLink to="/users/cpanel" onClick={() => { setSettingsMenuOpen(false); closeMobileMenu(); }} className={navLinkClass}>{isEnglish ? "cPanel mail records" : "cPanel Mails"}</NavLink>
                   )}
                   {(user.role === "ADMIN" || isEmployee) && (
                     <NavLink to="/users" onClick={closeMobileMenu} className={navLinkClass}>
-                      {isEmployee ? "حسابي" : "موظفو الفرع"}
+                      {isEnglish ? (isEmployee ? "My account" : "Branch employees") : (isEmployee ? "حسابي" : "موظفو الفرع")}
                     </NavLink>
                   )}
                   {user.role === "SUPER_ADMIN" && (
                     <>
-                      <NavLink to="/devices/branch-rules" onClick={closeMobileMenu} className={navLinkClass}>الفروع وقواعد الأجهزة</NavLink>
-                      <NavLink to="/users" onClick={closeMobileMenu} className={navLinkClass}>الحسابات</NavLink>
-                      <NavLink to="/manager/logs" onClick={closeMobileMenu} className={navLinkClass}>سجلات النظام</NavLink>
+                      <NavLink to="/devices/branch-rules" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "Branches & device rules" : "الفروع وقواعد الأجهزة"}</NavLink>
+                      <NavLink to="/users" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "User accounts" : "الحسابات"}</NavLink>
+                      <NavLink to="/manager/logs" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "System logs" : "سجلات النظام"}</NavLink>
                     </>
                   )}
                   {canMonitor && user.role !== "SUPER_ADMIN" && (
-                    <NavLink to="/manager/logs" onClick={closeMobileMenu} className={navLinkClass}>سجلات النظام</NavLink>
+                    <NavLink to="/manager/logs" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "System logs" : "سجلات النظام"}</NavLink>
                   )}
                 </div>
               )}
@@ -168,7 +180,7 @@ export function Navigation({ user, loggingOut, onLogout }: NavigationProps) {
             className="mt-3 inline-flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-blue-100 hover:bg-blue-900 hover:text-white disabled:opacity-60"
           >
             <LogOut className="h-4 w-4" />
-            {loggingOut ? "جارٍ تسجيل الخروج..." : "تسجيل الخروج"}
+            {loggingOut ? (isEnglish ? "Signing out..." : "جارٍ تسجيل الخروج...") : (isEnglish ? "Sign out" : "تسجيل الخروج")}
           </button>
         </div>
       </nav>

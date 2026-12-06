@@ -1,7 +1,12 @@
 import { Fragment, type FormEvent, useEffect, useState } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { DeviceComponentInput, inventoryApi } from "../lib/api";
 import { ArrowLeft, Pencil, Plus, Save, Search, Trash2, X } from "lucide-react";
+import { ErrorState, PageHeader, Skeleton } from "../components/Ui";
+import { useLanguage } from "../lib/locale";
+import { usePagination } from "../hooks/usePagination";
+import { Pagination } from "../components/ui/Pagination";
+import { ResizableTable } from "../components/ui/ResizableTable";
 
 interface DeviceComponent extends DeviceComponentInput {
   id: string;
@@ -102,9 +107,124 @@ const COMPONENT_SPECIFICATION_FIELDS: Record<
   ],
 };
 
-function formatHistoryValue(field: string, value: unknown) {
+const ARABIC_LABELS: Record<string, string> = {
+  Type: "النوع",
+  Name: "الاسم",
+  Manufacturer: "الشركة المصنّعة",
+  Model: "الطراز",
+  "Screen size": "حجم الشاشة",
+  Details: "التفاصيل",
+  "Screen technology": "تقنية الشاشة",
+  Resolution: "الدقة",
+  "Refresh rate (Hz)": "معدل التحديث (Hz)",
+  Ports: "المنافذ",
+  Connection: "الاتصال",
+  Sensor: "المستشعر",
+  DPI: "DPI",
+  "Number of buttons": "عدد الأزرار",
+  "Switch type": "نوع المفتاح",
+  "Layout / language": "التخطيط / اللغة",
+  "Number of keys": "عدد المفاتيح",
+  "Windows device class": "فئة جهاز Windows",
+  "Device instance ID": "معرّف نسخة الجهاز",
+  "Serial number": "الرقم التسلسلي",
+  "Device class": "فئة الجهاز",
+  Notes: "ملاحظات",
+  Hardware: "مكونات الجهاز",
+  Storage: "وحدات التخزين",
+  "Device Components": "مكونات الجهاز",
+  "Component type": "نوع المكوّن",
+  "Custom component type": "نوع مكوّن مخصص",
+  "Component name": "اسم المكوّن",
+  "Screen size (inches)": "حجم الشاشة (بوصة)",
+  "Custom fields": "حقول مخصصة",
+  "Add any specifications for this component.": "أضف أي مواصفات لهذا المكوّن.",
+  "Add field": "إضافة حقل",
+  "Field name": "اسم الحقل",
+  Value: "القيمة",
+  "Enter value": "أدخل قيمة",
+  "Remove custom field": "إزالة الحقل المخصص",
+  "Save changes": "حفظ التغييرات",
+  "Add component": "إضافة مكوّن",
+  Cancel: "إلغاء",
+  "Automatically detected": "مكتشف تلقائيًا",
+  "Manually managed": "مُدار يدويًا",
+  "Component History": "سجل المكونات",
+  Added: "تمت الإضافة",
+  Updated: "تم التحديث",
+  Removed: "تمت الإزالة",
+  "Installed Software": "البرامج المثبتة",
+  Search: "بحث",
+  Version: "الإصدار",
+  Publisher: "الناشر",
+  "Back to Devices": "العودة إلى الأجهزة",
+  "User:": "المستخدم:",
+  "OS:": "نظام التشغيل:",
+  "Domain:": "النطاق:",
+  "IP address:": "عنوان IP:",
+  "Device type:": "نوع الجهاز:",
+  "CPU:": "المعالج:",
+  "Motherboard:": "اللوحة الأم:",
+  "RAM:": "الذاكرة:",
+  "Free:": "المتاح:",
+  "S/N:": "الرقم التسلسلي:",
+  "No components have been added to this device.": "لم تتم إضافة مكونات لهذا الجهاز.",
+  "Component changes will appear here.": "ستظهر تغييرات المكونات هنا.",
+  "No matching software found on this device.": "لم يتم العثور على برامج مطابقة على هذا الجهاز.",
+  "No software is recorded for this device.": "لا توجد برامج مسجلة لهذا الجهاز.",
+  "Search this device's software...": "ابحث في برامج هذا الجهاز...",
+  "Search for a program to compare versions": "ابحث عن برنامج لمقارنة الإصدارات",
+  "Workgroup": "مجموعة عمل",
+  Unknown: "غير معروف",
+  Laptop: "كمبيوتر محمول",
+  "External Device": "جهاز خارجي",
+  Screen: "شاشة",
+  Monitor: "شاشة",
+  Mouse: "فأرة",
+  Keyboard: "لوحة مفاتيح",
+  Custom: "مخصص",
+};
+
+const DETAIL_ERROR_TRANSLATIONS: Record<string, string> = {
+  "رقم الجهاز غير موجود.": "Device ID is missing.",
+  "تعذر تحميل بيانات الجهاز.": "Unable to load device details.",
+  "نوع المكوّن واسمه مطلوبان.": "Component type and name are required.",
+  "تعذر حفظ هذا المكوّن.": "Could not save this component.",
+  "تعذر إزالة هذا المكوّن.": "Could not remove this component.",
+};
+
+function localizeStoredText(value: string, isEnglish: boolean) {
+  if (isEnglish) return DETAIL_ERROR_TRANSLATIONS[value] ?? value;
+  return Object.entries(DETAIL_ERROR_TRANSLATIONS).find(([, english]) => english === value)?.[0] ?? value;
+}
+
+function localizeLabel(value: string, isEnglish: boolean) {
+  return isEnglish ? value : ARABIC_LABELS[value] ?? value;
+}
+
+function localizePlaceholder(value: string | undefined, isEnglish: boolean) {
+  if (!value || isEnglish) return value;
+  const placeholders: Record<string, string> = {
+    "LED, IPS, OLED...": "LED أو IPS أو OLED...",
+    "HDMI, DisplayPort...": "HDMI أو DisplayPort...",
+    "Wired, wireless, Bluetooth...": "سلكي أو لاسلكي أو Bluetooth...",
+    "Optical, laser...": "ضوئي أو ليزر...",
+    "Mechanical, membrane...": "ميكانيكي أو غشائي...",
+    "English, Arabic...": "الإنجليزية أو العربية...",
+    "USB, Bluetooth...": "USB أو Bluetooth...",
+    "Printer, audio...": "طابعة أو جهاز صوت...",
+    "e.g. Headset": "مثال: سماعة رأس",
+    "e.g. IPS display": "مثال: شاشة IPS",
+    "e.g. 24": "مثال: 24",
+    "e.g. Cable length": "مثال: طول الكابل",
+    "Enter value": "أدخل قيمة",
+  };
+  return placeholders[value] ?? value;
+}
+
+function formatHistoryValue(field: string, value: unknown, isEnglish: boolean) {
   if (value == null || value === "") return "—";
-  if (field === "sizeInches") return `${String(value)} in`;
+  if (field === "sizeInches") return `${String(value)} ${isEnglish ? "in" : "بوصة"}`;
   return String(value);
 }
 
@@ -112,8 +232,8 @@ function isScreenCategory(category: string) {
   return category === "Screen" || category === "Monitor";
 }
 
-function getSpecificationLabel(key: string) {
-  return SPECIFICATION_LABELS[key] ?? key;
+function getSpecificationLabel(key: string, isEnglish: boolean) {
+  return localizeLabel(SPECIFICATION_LABELS[key] ?? key, isEnglish);
 }
 
 function flattenHistoryValue(snapshot: Record<string, unknown> | null) {
@@ -128,19 +248,24 @@ function flattenHistoryValue(snapshot: Record<string, unknown> | null) {
   return values;
 }
 
-function getHistoryFieldLabel(field: string) {
+function getHistoryFieldLabel(field: string, isEnglish: boolean) {
   if (field.startsWith("specifications.")) {
-    return getSpecificationLabel(field.slice("specifications.".length));
+    return getSpecificationLabel(field.slice("specifications.".length), isEnglish);
   }
-  return COMPONENT_FIELD_LABELS[field] ?? field;
+  return localizeLabel(COMPONENT_FIELD_LABELS[field] ?? field, isEnglish);
 }
 
 export function DeviceDetail() {
+  const { isEnglish } = useLanguage();
+  const t = (arabic: string, english: string) => isEnglish ? english : arabic;
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = searchParams.get("tab") === "software" ? "software" : "overview";
   const [device, setDevice] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
   const [softwareSearch, setSoftwareSearch] = useState("");
   const [components, setComponents] = useState<ComponentFormState>({
     ...DEFAULT_COMPONENT_FORM,
@@ -148,36 +273,64 @@ export function DeviceDetail() {
   const [editingComponentId, setEditingComponentId] = useState<string | null>(null);
   const [componentError, setComponentError] = useState("");
   const [savingComponent, setSavingComponent] = useState(false);
+  const installedSoftware = (device?.installedSoftware ?? device?.software ?? []) as Array<{
+    id?: string;
+    name: string;
+    version?: string | null;
+    publisher?: string | null;
+    installDate?: string | null;
+  }>;
+  const filteredSoftware = installedSoftware.filter((software) =>
+    software.name.toLocaleLowerCase().includes(softwareSearch.trim().toLocaleLowerCase()),
+  );
+  const componentHistory = (device?.componentHistory ?? []) as DeviceComponentHistory[];
+  const deviceComponents = (device?.components ?? []) as DeviceComponent[];
+  const softwarePagination = usePagination(filteredSoftware, {
+    storageKey: `device:${id ?? "unknown"}:software`,
+    defaultSize: 10,
+    queryKey: "software",
+    resetKey: softwareSearch.trim(),
+  });
+  const historyPagination = usePagination(componentHistory, {
+    storageKey: `device:${id ?? "unknown"}:component-history`,
+    defaultSize: 10,
+    queryKey: "componentHistory",
+  });
+  const componentPagination = usePagination(deviceComponents, {
+    storageKey: `device:${id ?? "unknown"}:components`,
+    defaultSize: 10,
+    queryKey: "components",
+  });
 
   useEffect(() => {
+    let active = true;
     const loadDevice = async () => {
+      setLoading(true);
+      setError("");
       if (!id) {
-        setError("No device ID provided");
+        setError(t("رقم الجهاز غير موجود.", "Device ID is missing."));
+        setLoading(false);
         return;
       }
       try {
         const res = await inventoryApi.detail(id);
-        setDevice(res.data);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Failed to load device");
+        if (active) setDevice(res.data);
+      } catch {
+        if (active) setError(t("تعذر تحميل بيانات الجهاز.", "Unable to load device details."));
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
 
-    loadDevice();
-  }, [id]);
+    void loadDevice();
+    return () => {
+      active = false;
+    };
+  }, [id, retry, isEnglish]);
 
-  if (loading) return <div>Loading device details...</div>;
-  if (error) return <div className="text-red-600">{error}</div>;
-  if (!device) return <div>Device not found</div>;
-
-  const installedSoftware = device.installedSoftware ?? device.software ?? [];
-  const deviceComponents: DeviceComponent[] = device.components ?? [];
-  const componentHistory: DeviceComponentHistory[] = device.componentHistory ?? [];
-  const filteredSoftware = installedSoftware.filter((sw: any) =>
-    sw.name.toLocaleLowerCase().includes(softwareSearch.trim().toLocaleLowerCase()),
-  );
+  if (loading) return <div className="mx-auto w-full max-w-screen-2xl p-3 sm:p-5 lg:p-6"><div className="ui-card p-4 sm:p-5"><Skeleton label={t("جارٍ تحميل بيانات الجهاز...", "Loading device details...")} /></div></div>;
+  if (error) return <div className="mx-auto w-full max-w-screen-2xl p-3 sm:p-5 lg:p-6"><ErrorState description={localizeStoredText(error, isEnglish)} onRetry={() => setRetry((current) => current + 1)} /></div>;
+  if (!device) return <div className="mx-auto w-full max-w-screen-2xl p-3 sm:p-5 lg:p-6"><ErrorState title={t("الجهاز غير موجود", "Device not found")} description={t("تعذر العثور على بيانات هذا الجهاز.", "The device details could not be found.")} /></div>;
 
   const reloadDevice = async () => {
     if (!id) return;
@@ -238,7 +391,7 @@ export function DeviceDetail() {
         ? components.customCategory.trim()
         : components.category;
     if (!category || !components.name.trim()) {
-      setComponentError("Component type and name are required.");
+      setComponentError(t("نوع المكوّن واسمه مطلوبان.", "Component type and name are required."));
       return;
     }
     if (!id) return;
@@ -276,7 +429,7 @@ export function DeviceDetail() {
       await reloadDevice();
     } catch (err) {
       setComponentError(
-        err instanceof Error ? err.message : "Could not save this component.",
+        err instanceof Error ? err.message : t("تعذر حفظ هذا المكوّن.", "Could not save this component."),
       );
     } finally {
       setSavingComponent(false);
@@ -284,7 +437,7 @@ export function DeviceDetail() {
   };
 
   const deleteComponent = async (componentId: string) => {
-    if (!id || !window.confirm("Remove this component? Its history will be kept.")) {
+    if (!id || !window.confirm(t("هل تريد إزالة هذا المكوّن؟ سيظل محفوظًا في السجل.", "Remove this component? Its history will be kept."))) {
       return;
     }
     setComponentError("");
@@ -294,65 +447,108 @@ export function DeviceDetail() {
       await reloadDevice();
     } catch (err) {
       setComponentError(
-        err instanceof Error ? err.message : "Could not remove this component.",
+        err instanceof Error ? err.message : t("تعذر إزالة هذا المكوّن.", "Could not remove this component."),
       );
     }
   };
 
+  const selectTab = (tab: "overview" | "software") => {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      if (tab === "overview") next.delete("tab");
+      else next.set("tab", tab);
+      return next;
+    }, { replace: false });
+  };
+
   return (
-    <div>
+    <div className="mx-auto w-full max-w-screen-2xl space-y-5 p-3 sm:p-5 lg:p-6">
       <button
+        type="button"
         onClick={() => navigate("/devices")}
-        className="flex items-center gap-2 text-blue-600 hover:text-blue-900 mb-6"
+        className="inline-flex min-h-10 items-center gap-2 rounded px-2 text-blue-700 hover:bg-blue-50 hover:text-blue-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
       >
-        <ArrowLeft className="w-4 h-4" />
-        Back to Devices
+        <ArrowLeft className={`w-4 h-4 ${isEnglish ? "" : "rotate-180"}`} />
+        {t("العودة إلى الأجهزة", "Back to Devices")}
       </button>
 
-      <h1 className="text-3xl font-bold mb-8">{device.computerName}</h1>
+      <PageHeader title={device.computerName} description={t("تفاصيل الجهاز ومكوناته وبرامجه المثبتة.", "Device details, components, and installed software.")} />
 
+      <div role="tablist" aria-label={t("أقسام تفاصيل الجهاز", "Device detail sections")} className="sticky top-0 z-10 flex gap-2 overflow-x-auto rounded-xl border border-slate-200 bg-slate-50 p-2">
+        <button
+          type="button"
+          role="tab"
+          id="device-overview-tab"
+          aria-selected={activeTab === "overview"}
+          aria-controls="device-overview-panel"
+          onClick={() => selectTab("overview")}
+          className={`min-h-11 shrink-0 rounded-lg px-4 py-2 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${activeTab === "overview" ? "bg-indigo-700 text-white" : "bg-white text-slate-800 hover:bg-slate-100"}`}
+        >
+          {t("نظرة عامة", "Overview")}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="device-software-tab"
+          aria-selected={activeTab === "software"}
+          aria-controls="device-software-panel"
+          onClick={() => selectTab("software")}
+          className={`min-h-11 shrink-0 rounded-lg px-4 py-2 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${activeTab === "software" ? "bg-indigo-700 text-white" : "bg-white text-slate-800 hover:bg-slate-100"}`}
+        >
+          {t("البرامج المثبتة", "Installed Software")}
+        </button>
+      </div>
+
+      {activeTab === "overview" && (
+      <div id="device-overview-panel" role="tabpanel" aria-labelledby="device-overview-tab">
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Hardware Info */}
-        <div className="bg-white p-6 rounded shadow">
-          <h2 className="text-xl font-semibold mb-4">Hardware</h2>
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+          <h2 className="text-xl font-semibold mb-4">{t("مكونات الجهاز", "Hardware")}</h2>
           <div className="space-y-3 text-sm">
             <div>
-              <strong>User:</strong> {device.loggedInUser || "—"}
+              <strong>{t("المستخدم:", "User:")}</strong> {device.loggedInUser || "—"}
             </div>
             <div>
-              <strong>OS:</strong> {device.osName} {device.osVersion || ""}
+              <strong>{t("نظام التشغيل:", "OS:")}</strong> {device.osName} {device.osVersion || ""}
             </div>
             <div>
-              <strong>Domain:</strong> {device.domain || "Workgroup"}
+              <strong>{t("النطاق:", "Domain:")}</strong> {device.domain || t("مجموعة عمل", "Workgroup")}
             </div>
             <div>
-              <strong>Device type:</strong>{" "}
+              <strong>{t("عنوان IP:", "IP address:")}</strong>{" "}
+              <span className="font-mono" dir="ltr">{(device.ipAddresses ?? []).join(", ") || "—"}</span>
+            </div>
+            <div>
+              <strong>{t("نوع الجهاز:", "Device type:")}</strong>{" "}
               {device.formFactor === "LAPTOP"
-                ? "Laptop"
+                ? t("كمبيوتر محمول", "Laptop")
                 : device.formFactor === "PC"
                   ? "PC"
-                  : "Unknown"}
+                  : t("غير معروف", "Unknown")}
             </div>
             {device.cpu && (
               <>
                 <div>
-                  <strong>CPU:</strong> {device.cpu.model}
+                  <strong>{t("المعالج:", "CPU:")}</strong> {device.cpu.model}
                 </div>
-                <div className="text-slate-600 ml-4">
-                  {device.cpu.cores} cores / {device.cpu.threads} threads @
-                  {device.cpu.clockSpeedMhz} MHz
+                <div className="text-slate-700 ms-4">
+                  {t(
+                    `${device.cpu.cores} نواة / ${device.cpu.threads} خيط معالجة @ ${device.cpu.clockSpeedMhz} MHz`,
+                    `${device.cpu.cores} cores / ${device.cpu.threads} threads @ ${device.cpu.clockSpeedMhz} MHz`,
+                  )}
                 </div>
               </>
             )}
             {device.motherboard && (
               <div>
-                <strong>Motherboard:</strong> {device.motherboard.manufacturer}{" "}
+                <strong>{t("اللوحة الأم:", "Motherboard:")}</strong> {device.motherboard.manufacturer}{" "}
                 {device.motherboard.model}
               </div>
             )}
             {device.ramModules?.length > 0 && (
               <div>
-                <strong>RAM:</strong>{" "}
+                <strong>{t("الذاكرة:", "RAM:")}</strong>{" "}
                 {device.ramModules.reduce((sum: number, r: any) => sum + r.capacityGb, 0)} GB
               </div>
             )}
@@ -361,19 +557,19 @@ export function DeviceDetail() {
 
         {/* Disks */}
         {device.disks?.length > 0 && (
-          <div className="bg-white p-6 rounded shadow">
-            <h2 className="text-xl font-semibold mb-4">Storage</h2>
+          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+            <h2 className="text-xl font-semibold mb-4">{t("وحدات التخزين", "Storage")}</h2>
             <div className="space-y-3">
               {device.disks.map((disk: any, i: number) => (
-                <div key={i} className="text-sm border-b pb-2">
+                <div key={i} className="border-b border-slate-100 pb-2 text-sm last:border-b-0">
                   <div className="font-medium">
                     {disk.type} - {disk.totalSpaceGb} GB
                   </div>
                   <div className="text-slate-600">
-                    Free: {disk.freeSpaceGb} GB ({((disk.freeSpaceGb / disk.totalSpaceGb) * 100).toFixed(1)}%)
+                    {t("المتاح: ", "Free: ")}{disk.freeSpaceGb} GB ({((disk.freeSpaceGb / disk.totalSpaceGb) * 100).toFixed(1)}%)
                   </div>
                   {disk.serialNumber && (
-                    <div className="text-xs text-slate-500">S/N: {disk.serialNumber}</div>
+                    <div className="text-xs text-slate-500">{t("الرقم التسلسلي: ", "S/N: ")}<span dir="ltr">{disk.serialNumber}</span></div>
                   )}
                 </div>
               ))}
@@ -382,44 +578,44 @@ export function DeviceDetail() {
         )}
       </div>
 
-      <section className="mt-6 rounded bg-white p-6 shadow">
+      <section className="mt-6 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
         <div className="mb-5 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 className="text-xl font-semibold">Device Components</h2>
+            <h2 className="text-xl font-semibold">{t("مكونات الجهاز", "Device Components")}</h2>
             <p className="mt-1 text-sm text-slate-500">
-              Automatically detected devices appear here. Add components manually when Windows cannot identify them; editing an automatically detected component keeps your changes from being overwritten by the next scan.
+              {t("تظهر هنا الأجهزة التي تم اكتشافها تلقائيًا. أضف المكونات يدويًا عندما يتعذر على Windows التعرّف عليها؛ ويمنع تعديل مكوّن مكتشف تلقائيًا استبدال تغييراتك عند الفحص التالي.", "Automatically detected components appear here. Add components manually when Windows cannot identify them. Editing an automatically detected component prevents your changes from being overwritten by the next scan.")}
             </p>
           </div>
         </div>
 
         {componentError && (
           <p role="alert" className="mb-4 rounded bg-red-50 p-3 text-sm text-red-700">
-            {componentError}
+            {localizeStoredText(componentError, isEnglish)}
           </p>
         )}
 
         <form
           onSubmit={saveComponent}
-          className="mb-6 grid grid-cols-1 gap-4 rounded border border-slate-200 bg-slate-50 p-4 md:grid-cols-2 lg:grid-cols-3"
+          className="mb-6 grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 md:grid-cols-2 lg:grid-cols-3"
         >
           <label className="text-sm font-medium text-slate-700">
-            Component type
+            {t("نوع المكوّن", "Component type")}
             <select
               value={components.category}
               onChange={(event) => changeComponentCategory(event.target.value)}
               className="mt-1 w-full rounded border border-slate-300 bg-white px-3 py-2 font-normal"
             >
-              <option>Screen</option>
-              <option>Mouse</option>
-              <option>Keyboard</option>
-              <option>External Device</option>
-              <option>Custom</option>
+              <option value="Screen">{t("شاشة", "Screen")}</option>
+              <option value="Mouse">{t("فأرة", "Mouse")}</option>
+              <option value="Keyboard">{t("لوحة مفاتيح", "Keyboard")}</option>
+              <option value="External Device">{t("جهاز خارجي", "External Device")}</option>
+              <option value="Custom">{t("مخصص", "Custom")}</option>
             </select>
           </label>
 
           {components.category === "Custom" && (
             <label className="text-sm font-medium text-slate-700">
-              Custom component type
+              {t("نوع مكوّن مخصص", "Custom component type")}
               <input
                 required
                 maxLength={80}
@@ -427,14 +623,14 @@ export function DeviceDetail() {
                 onChange={(event) =>
                   setComponents({ ...components, customCategory: event.target.value })
                 }
-                placeholder="e.g. Headset"
+                placeholder={t("مثال: سماعة رأس", "e.g. Headset")}
                 className="mt-1 w-full rounded border border-slate-300 bg-white px-3 py-2 font-normal"
               />
             </label>
           )}
 
           <label className="text-sm font-medium text-slate-700">
-            Component name
+            {t("اسم المكوّن", "Component name")}
             <input
               required
               maxLength={120}
@@ -442,7 +638,7 @@ export function DeviceDetail() {
               onChange={(event) =>
                 setComponents({ ...components, name: event.target.value })
               }
-              placeholder="e.g. IPS display"
+              placeholder={t("مثال: شاشة IPS", "e.g. IPS display")}
               className="mt-1 w-full rounded border border-slate-300 bg-white px-3 py-2 font-normal"
             />
           </label>
@@ -453,7 +649,7 @@ export function DeviceDetail() {
                 key={field.key}
                 className="text-sm font-medium text-slate-700"
               >
-                {field.label}
+                {localizeLabel(field.label, isEnglish)}
                 <input
                   type={field.type ?? "text"}
                   min={field.type === "number" ? 0 : undefined}
@@ -463,14 +659,14 @@ export function DeviceDetail() {
                   onChange={(event) =>
                     updateSpecification(field.key, event.target.value)
                   }
-                  placeholder={field.placeholder}
+                  placeholder={localizePlaceholder(field.placeholder, isEnglish)}
                   className="mt-1 w-full rounded border border-slate-300 bg-white px-3 py-2 font-normal"
                 />
               </label>
             ))}
 
           <label className="text-sm font-medium text-slate-700">
-            Manufacturer
+            {t("الشركة المصنّعة", "Manufacturer")}
             <input
               maxLength={120}
               value={components.manufacturer}
@@ -482,7 +678,7 @@ export function DeviceDetail() {
           </label>
 
           <label className="text-sm font-medium text-slate-700">
-            Model
+            {t("الطراز", "Model")}
             <input
               maxLength={120}
               value={components.model}
@@ -495,7 +691,7 @@ export function DeviceDetail() {
 
           {isScreenCategory(components.category) && (
             <label className="text-sm font-medium text-slate-700">
-              Screen size (inches)
+              {t("حجم الشاشة (بوصة)", "Screen size (inches)")}
               <input
                 type="number"
                 min="0"
@@ -504,7 +700,7 @@ export function DeviceDetail() {
                 onChange={(event) =>
                   setComponents({ ...components, sizeInches: event.target.value })
                 }
-                placeholder="e.g. 24"
+                placeholder={t("مثال: 24", "e.g. 24")}
                 className="mt-1 w-full rounded border border-slate-300 bg-white px-3 py-2 font-normal"
               />
             </label>
@@ -515,10 +711,10 @@ export function DeviceDetail() {
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-semibold text-slate-800">
-                    Custom fields
+                    {t("حقول مخصصة", "Custom fields")}
                   </h3>
                   <p className="mt-1 text-xs text-slate-500">
-                    Add any specifications for this component.
+                    {t("أضف أي مواصفات لهذا المكوّن.", "Add any specifications for this component.")}
                   </p>
                 </div>
                 <button
@@ -540,7 +736,7 @@ export function DeviceDetail() {
                   className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-300 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Plus className="h-4 w-4" />
-                  Add field
+                  {t("إضافة حقل", "Add field")}
                 </button>
               </div>
               {components.customSpecifications.map((field) => (
@@ -549,7 +745,7 @@ export function DeviceDetail() {
                   className="grid grid-cols-1 items-end gap-3 sm:grid-cols-[1fr_2fr_auto]"
                 >
                   <label className="text-sm font-medium text-slate-700">
-                    Field name
+                    {t("اسم الحقل", "Field name")}
                     <input
                       maxLength={80}
                       value={field.name}
@@ -564,12 +760,12 @@ export function DeviceDetail() {
                           ),
                         }))
                       }
-                      placeholder="e.g. Cable length"
+                      placeholder={t("مثال: طول الكابل", "e.g. Cable length")}
                       className="mt-1 w-full rounded border border-slate-300 px-3 py-2 font-normal"
                     />
                   </label>
                   <label className="text-sm font-medium text-slate-700">
-                    Value
+                    {t("القيمة", "Value")}
                     <input
                       maxLength={500}
                       value={field.value}
@@ -584,7 +780,7 @@ export function DeviceDetail() {
                           ),
                         }))
                       }
-                      placeholder="Enter value"
+                      placeholder={t("أدخل قيمة", "Enter value")}
                       className="mt-1 w-full rounded border border-slate-300 px-3 py-2 font-normal"
                     />
                   </label>
@@ -598,7 +794,7 @@ export function DeviceDetail() {
                         ),
                       }))
                     }
-                    aria-label="Remove custom field"
+                    aria-label={t("إزالة الحقل المخصص", "Remove custom field")}
                     className="rounded p-2 text-slate-500 hover:bg-red-50 hover:text-red-700"
                   >
                     <Trash2 className="h-4 w-4" />
@@ -609,7 +805,7 @@ export function DeviceDetail() {
           )}
 
           <label className="text-sm font-medium text-slate-700 md:col-span-2 lg:col-span-3">
-            Notes
+            {t("ملاحظات", "Notes")}
             <textarea
               maxLength={1000}
               value={components.details}
@@ -633,10 +829,10 @@ export function DeviceDetail() {
                 <Plus className="h-4 w-4" />
               )}
               {savingComponent
-                ? "Saving..."
+                ? t("جارٍ الحفظ...", "Saving...")
                 : editingComponentId
-                  ? "Save changes"
-                  : "Add component"}
+                  ? t("حفظ التغييرات", "Save changes")
+                  : t("إضافة مكوّن", "Add component")}
             </button>
             {editingComponentId && (
               <button
@@ -645,7 +841,7 @@ export function DeviceDetail() {
                 className="inline-flex items-center gap-2 rounded border border-slate-300 px-4 py-2 text-sm text-slate-700 hover:bg-white"
               >
                 <X className="h-4 w-4" />
-                Cancel
+                {t("إلغاء", "Cancel")}
               </button>
             )}
           </div>
@@ -653,7 +849,7 @@ export function DeviceDetail() {
 
         {deviceComponents.length ? (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            {deviceComponents.map((component) => (
+            {componentPagination.pageItems.map((component) => (
               <article
                 key={component.id}
                 className="rounded border border-slate-200 p-4"
@@ -661,12 +857,12 @@ export function DeviceDetail() {
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <span className="rounded bg-blue-50 px-2 py-1 text-xs font-medium text-blue-700">
-                      {component.category}
+                      {localizeLabel(component.category, isEnglish)}
                     </span>
-                    <span className="ml-2 text-xs text-slate-500">
+                    <span className="ms-2 text-xs text-slate-600">
                       {component.source === "INVENTORY"
-                        ? "Automatically detected"
-                        : "Manually managed"}
+                        ? t("مكتشف تلقائيًا", "Automatically detected")
+                        : t("مُدار يدويًا", "Manually managed")}
                     </span>
                     <h3 className="mt-2 font-semibold text-slate-900">
                       {component.name}
@@ -676,7 +872,7 @@ export function DeviceDetail() {
                     <button
                       type="button"
                       onClick={() => editComponent(component)}
-                      aria-label={`Edit ${component.category}: ${component.name}`}
+                      aria-label={t(`تعديل ${localizeLabel(component.category, false)}: ${component.name}`, `Edit ${component.category}: ${component.name}`)}
                       className="rounded p-2 text-slate-500 hover:bg-slate-100 hover:text-blue-700"
                     >
                       <Pencil className="h-4 w-4" />
@@ -684,7 +880,7 @@ export function DeviceDetail() {
                     <button
                       type="button"
                       onClick={() => deleteComponent(component.id)}
-                      aria-label={`Remove ${component.category}: ${component.name}`}
+                      aria-label={t(`إزالة ${localizeLabel(component.category, false)}: ${component.name}`, `Remove ${component.category}: ${component.name}`)}
                       className="rounded p-2 text-slate-500 hover:bg-red-50 hover:text-red-700"
                     >
                       <Trash2 className="h-4 w-4" />
@@ -694,27 +890,27 @@ export function DeviceDetail() {
                 <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
                   {component.manufacturer && (
                     <>
-                      <dt className="text-slate-500">Manufacturer</dt>
+                      <dt className="text-slate-500">{t("الشركة المصنّعة", "Manufacturer")}</dt>
                       <dd>{component.manufacturer}</dd>
                     </>
                   )}
                   {component.model && (
                     <>
-                      <dt className="text-slate-500">Model</dt>
+                      <dt className="text-slate-500">{t("الطراز", "Model")}</dt>
                       <dd>{component.model}</dd>
                     </>
                   )}
                   {component.sizeInches != null && (
                     <>
-                      <dt className="text-slate-500">Screen size</dt>
-                      <dd>{component.sizeInches} in</dd>
+                      <dt className="text-slate-500">{t("حجم الشاشة", "Screen size")}</dt>
+                      <dd>{component.sizeInches} {t("بوصة", "in")}</dd>
                     </>
                   )}
                   {Object.entries(component.specifications ?? {}).map(
                     ([key, value]) => (
                       <Fragment key={key}>
                         <dt className="text-slate-500">
-                          {getSpecificationLabel(key)}
+                          {getSpecificationLabel(key, isEnglish)}
                         </dt>
                         <dd>{value}</dd>
                       </Fragment>
@@ -722,7 +918,7 @@ export function DeviceDetail() {
                   )}
                   {component.details && (
                     <>
-                      <dt className="text-slate-500">Notes</dt>
+                      <dt className="text-slate-500">{t("ملاحظات", "Notes")}</dt>
                       <dd className="whitespace-pre-wrap">{component.details}</dd>
                     </>
                   )}
@@ -732,15 +928,26 @@ export function DeviceDetail() {
           </div>
         ) : (
           <p className="py-4 text-center text-sm text-slate-500">
-            No components have been added to this device.
+            {t("لم تتم إضافة مكونات لهذا الجهاز.", "No components have been added to this device.")}
           </p>
         )}
+        <Pagination
+          page={componentPagination.page}
+          pageCount={componentPagination.pageCount}
+          pageSize={componentPagination.pageSize}
+          total={componentPagination.total}
+          from={componentPagination.from}
+          to={componentPagination.to}
+          onPage={componentPagination.setPage}
+          onPageSize={componentPagination.setPageSize}
+          sizes={[10, 20, 30, 50]}
+        />
 
         <div className="mt-8 border-t border-slate-200 pt-5">
-          <h3 className="mb-3 text-lg font-semibold">Component History</h3>
+          <h3 className="mb-3 text-lg font-semibold">{t("سجل المكونات", "Component History")}</h3>
           {componentHistory.length ? (
             <ol className="space-y-3">
-              {componentHistory.map((entry) => {
+              {historyPagination.pageItems.map((entry) => {
                 const previousValue = flattenHistoryValue(entry.previousValue);
                 const newValue = flattenHistoryValue(entry.newValue);
                 const fields = Array.from(
@@ -768,31 +975,31 @@ export function DeviceDetail() {
                       <div>
                         <span className="font-semibold">
                           {entry.action === "ADDED"
-                            ? "Added"
+                            ? t("تمت الإضافة", "Added")
                             : entry.action === "UPDATED"
-                              ? "Updated"
-                              : "Removed"}
+                              ? t("تم التحديث", "Updated")
+                              : t("تمت الإزالة", "Removed")}
                         </span>
-                        <span className="ml-2 text-slate-600">{entry.componentName}</span>
+                        <span className="ms-2 text-slate-700">{entry.componentName}</span>
                       </div>
                       <time
                         dateTime={entry.changedAt}
                         className="text-xs text-slate-500"
                       >
-                        {new Date(entry.changedAt).toLocaleString()}
+                        {new Date(entry.changedAt).toLocaleString("en-GB")}
                       </time>
                     </div>
                     <div className="mt-3 space-y-1 text-slate-600">
                       {fields.map((field) => (
                         <p key={field}>
                           <span className="font-medium text-slate-700">
-                            {getHistoryFieldLabel(field)}:
+                            {getHistoryFieldLabel(field, isEnglish)}:
                           </span>{" "}
                           {entry.action === "UPDATED" ? (
                             <>
-                              {formatHistoryValue(field, previousValue[field])}{" "}
+                              {formatHistoryValue(field, previousValue[field], isEnglish)}{" "}
                               <span aria-hidden="true">→</span>{" "}
-                              {formatHistoryValue(field, newValue[field])}
+                              {formatHistoryValue(field, newValue[field], isEnglish)}
                             </>
                           ) : (
                             formatHistoryValue(
@@ -800,6 +1007,7 @@ export function DeviceDetail() {
                               entry.action === "ADDED"
                                 ? newValue[field]
                                 : previousValue[field],
+                              isEnglish,
                             )
                           )}
                         </p>
@@ -811,59 +1019,97 @@ export function DeviceDetail() {
             </ol>
           ) : (
             <p className="py-4 text-center text-sm text-slate-500">
-              Component changes will appear here.
+              {t("ستظهر تغييرات المكونات هنا.", "Component changes will appear here.")}
             </p>
           )}
+          <Pagination
+            page={historyPagination.page}
+            pageCount={historyPagination.pageCount}
+            pageSize={historyPagination.pageSize}
+            total={historyPagination.total}
+            from={historyPagination.from}
+            to={historyPagination.to}
+            onPage={historyPagination.setPage}
+            onPageSize={historyPagination.setPageSize}
+            sizes={[10, 20, 30, 50]}
+          />
         </div>
       </section>
+      </div>
+      )}
 
       {/* Software */}
-      <div className="bg-white p-6 rounded shadow mt-6">
+      {activeTab === "software" && (
+      <section id="device-software-panel" role="tabpanel" aria-labelledby="device-software-tab" className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
         <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <h2 className="text-xl font-semibold mb-4">Installed Software</h2>
+          <h2 className="text-xl font-semibold">{t("البرامج المثبتة", "Installed Software")}</h2>
           <label className="relative block sm:w-80">
-            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <Search className="ui-inline-start-icon h-4 w-4 text-slate-400" />
             <input
               type="search"
               value={softwareSearch}
-              onChange={(event) => setSoftwareSearch(event.target.value)}
-              placeholder="Search this device's software..."
-              className="w-full rounded border border-slate-300 bg-white py-2 pl-9 pr-3 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-200"
+              onChange={(event) => {
+                setSoftwareSearch(event.target.value);
+                softwarePagination.setPage(1);
+              }}
+              placeholder={t("ابحث في برامج هذا الجهاز...", "Search this device's software...")}
+              aria-label={t("البحث في برامج هذا الجهاز", "Search this device's software")}
+              className="ui-input-with-inline-icon min-h-11 w-full rounded-lg border border-slate-300 bg-white py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600"
             />
           </label>
         </div>
         {installedSoftware.length > 0 ? (
           <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="bg-slate-100">
+            <ResizableTable storageKey="device-installed-software" className="w-full min-w-[720px] text-start text-sm">
+              <thead className="sticky top-0 bg-slate-100">
                 <tr>
-                  <th className="text-left px-4 py-2">Name</th>
-                  <th className="text-left px-4 py-2">Version</th>
-                  <th className="text-left px-4 py-2">Publisher</th>
+                  <th scope="col" className="px-4 py-3 text-start">{t("الاسم", "Name")}</th>
+                  <th scope="col" className="px-4 py-3 text-start">{t("الإصدار", "Version")}</th>
+                  <th scope="col" className="px-4 py-3 text-start">{t("الناشر", "Publisher")}</th>
+                  <th scope="col" className="px-4 py-3 text-start">{t("تاريخ التثبيت", "Install date")}</th>
                 </tr>
               </thead>
-              <tbody>
-                {filteredSoftware.map((sw: any, i: number) => (
-                  <tr key={i} className="border-b hover:bg-slate-50">
-                    <td className="px-4 py-2">{sw.name}</td>
-                    <td className="px-4 py-2">{sw.version}</td>
-                    <td className="px-4 py-2 text-slate-600">{sw.publisher || "—"}</td>
+              <tbody className="divide-y divide-slate-100">
+                {softwarePagination.pageItems.map((software, index) => (
+                  <tr key={software.id ?? `${software.name}-${index}`} className="transition-colors hover:bg-slate-50">
+                    <td className="px-4 py-3">{software.name}</td>
+                    <td dir="ltr" className="px-4 py-2 text-start">{software.version || "—"}</td>
+                    <td className="px-4 py-2 text-slate-700">{software.publisher || "—"}</td>
+                    <td dir="ltr" className="px-4 py-2 text-start">
+                      {software.installDate
+                        ? new Date(software.installDate).toLocaleDateString("en-GB")
+                        : "—"}
+                    </td>
                   </tr>
                 ))}
                 {filteredSoftware.length === 0 && (
                   <tr>
-                    <td colSpan={3} className="px-4 py-6 text-center text-slate-500">
-                      No matching software found on this device.
+                    <td colSpan={4} className="px-4 py-6 text-center text-slate-700">
+                      {t("لم يتم العثور على برامج مطابقة على هذا الجهاز.", "No matching software found on this device.")}
                     </td>
                   </tr>
                 )}
               </tbody>
-            </table>
+            </ResizableTable>
           </div>
         ) : (
-          <p className="py-6 text-center text-slate-500">No software is recorded for this device.</p>
+          <p className="py-6 text-center text-slate-700">{t("لا توجد برامج مسجلة لهذا الجهاز.", "No software is recorded for this device.")}</p>
         )}
-      </div>
+        {installedSoftware.length > 0 && (
+          <Pagination
+            page={softwarePagination.page}
+            pageCount={softwarePagination.pageCount}
+            pageSize={softwarePagination.pageSize}
+            total={softwarePagination.total}
+            from={softwarePagination.from}
+            to={softwarePagination.to}
+            onPage={softwarePagination.setPage}
+            onPageSize={softwarePagination.setPageSize}
+            sizes={[10, 20, 30, 50]}
+          />
+        )}
+      </section>
+      )}
     </div>
   );
 }

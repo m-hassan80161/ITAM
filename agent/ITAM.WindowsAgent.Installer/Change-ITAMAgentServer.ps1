@@ -37,29 +37,29 @@ try {
         throw "The current server URL is missing or invalid."
     }
 
-    $secureCredential = $null
-    $credentialPointer = [IntPtr]::Zero
+    $securePassword = $null
+    $passwordPointer = [IntPtr]::Zero
     try {
-        $secureCredential = Read-Host "Enter the one-time server-change credential from the Agent console" -AsSecureString
-        $credentialPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureCredential)
-        $credential = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($credentialPointer)
+        $securePassword = Read-Host "Enter the Agent management password" -AsSecureString
+        $passwordPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+        $password = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($passwordPointer)
 
         $authorizationUrl = $currentServerUrl.TrimEnd([char[]]@("/")) + "/api/v1/windows-agent/configuration/authorize"
         $body = @{
             installId = $installId
-            credential = $credential
+            password = $password
         } | ConvertTo-Json -Compress
         $authorization = Invoke-RestMethod -Method Post -Uri $authorizationUrl `
             -ContentType "application/json" -Body $body
     }
     finally {
-        if ($credentialPointer -ne [IntPtr]::Zero) {
-            [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($credentialPointer)
+        if ($passwordPointer -ne [IntPtr]::Zero) {
+            [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($passwordPointer)
         }
-        if ($secureCredential) {
-            $secureCredential.Dispose()
+        if ($securePassword) {
+            $securePassword.Dispose()
         }
-        $credential = $null
+        $password = $null
         $body = $null
     }
 

@@ -28,7 +28,7 @@ export function Home({ user }: HomeProps) {
   }, [activeSection, requestedSection, setSearchParams]);
 
   return (
-    <section className="space-y-6">
+    <section className="min-w-0 space-y-6">
       {activeSection === "branches" && isAdmin && <AdminDashboard user={user} />}
       {activeSection === "manager" && canMonitor && <ManagerDashboard user={user} />}
     </section>

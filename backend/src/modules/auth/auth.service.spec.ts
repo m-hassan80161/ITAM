@@ -15,10 +15,17 @@ describe("AuthService email registration", () => {
   let updateAccount: jest.Mock;
   let incrementAttempts: jest.Mock;
   let legacyAccount: Record<string, unknown> | null;
+  let savedResetChallenge: Record<string, unknown> | null;
+  let sentResetCode: string | undefined;
+  let resetIncrementAttempts: jest.Mock;
+  let sendPasswordResetCode: jest.Mock;
+  let sendPasswordResetConfirmation: jest.Mock;
 
   beforeEach(() => {
     savedChallenge = null;
+    savedResetChallenge = null;
     sentCode = undefined;
+    sentResetCode = undefined;
     legacyAccount = null;
 
     const challengeModel = {
@@ -41,6 +48,7 @@ describe("AuthService email registration", () => {
       fullName: data.fullName,
       role: data.role,
       branch: data.branch,
+      department: data.department,
     }));
     updateAccount = jest.fn(async ({ where, data }) => ({
       id: where.id,
@@ -48,21 +56,43 @@ describe("AuthService email registration", () => {
       fullName: data.fullName,
       role: data.role,
       branch: data.branch,
+      department: data.department,
     }));
     incrementAttempts = jest.fn(async () => ({ count: 1 }));
 
     const transaction = {
       emailVerificationChallenge: challengeModel,
+      passwordResetChallenge: {
+        findUnique: jest.fn(async () => savedResetChallenge),
+        upsert: jest.fn(async ({ create, update }) => {
+          savedResetChallenge = { id: "reset-challenge-id", ...create, ...update };
+          return savedResetChallenge;
+        }),
+        deleteMany: jest.fn(async () => {
+          const count = savedResetChallenge ? 1 : 0;
+          savedResetChallenge = null;
+          return { count };
+        }),
+        updateMany: jest.fn(async ({ data }) => {
+          if (!savedResetChallenge) return { count: 0 };
+          savedResetChallenge.attempts =
+            Number(savedResetChallenge.attempts) + data.attempts.increment;
+          return { count: 1 };
+        }),
+      },
       adminAccount: {
         findFirst: jest.fn(async () => legacyAccount),
         create: createAccount,
         update: updateAccount,
       },
-      adminSession: { deleteMany: jest.fn() },
+      adminSession: { deleteMany: jest.fn(async () => ({ count: 1 })) },
     };
+    resetIncrementAttempts = transaction.passwordResetChallenge.updateMany;
+    const resetChallengeModel = transaction.passwordResetChallenge;
     const prisma = {
       adminAccount: { findFirst: jest.fn(async () => legacyAccount) },
       emailVerificationChallenge: challengeModel,
+      passwordResetChallenge: resetChallengeModel,
       branch: {
         findMany: jest.fn(async ({ where }) =>
           where.name.in.map((name: string) => ({ name })),
@@ -81,7 +111,13 @@ describe("AuthService email registration", () => {
       sendRegistrationCode: jest.fn(async (_address: string, code: string) => {
         sentCode = code;
       }),
+      sendPasswordResetCode: jest.fn(async (_address: string, code: string) => {
+        sentResetCode = code;
+      }),
+      sendPasswordResetConfirmation: jest.fn(async () => undefined),
     };
+    sendPasswordResetCode = email.sendPasswordResetCode;
+    sendPasswordResetConfirmation = email.sendPasswordResetConfirmation;
     service = new AuthService(
       prisma as unknown as PrismaService,
       config as never,
@@ -104,6 +140,7 @@ describe("AuthService email registration", () => {
       fullName: "New User",
       password: "a-secure-password-123",
       branch: "Main",
+      department: "IT",
     } satisfies CompleteRegistrationDto);
 
     expect(result.account.role).toBe(UserRole.EMPLOYEE);
@@ -114,6 +151,7 @@ describe("AuthService email registration", () => {
           authProvider: AuthProvider.LOCAL,
           username: "new.user@example.com",
           branch: "Main",
+          department: "IT",
         }),
       }),
     );
@@ -131,6 +169,7 @@ describe("AuthService email registration", () => {
         fullName: "New User",
         password: "a-secure-password-123",
         branch: "Main",
+        department: "IT",
       }),
     ).rejects.toMatchObject({ status: 401 });
 
@@ -165,6 +204,7 @@ describe("AuthService email registration", () => {
       fullName: "Legacy User",
       password: "a-secure-password-123",
       branch: "Main",
+      department: "IT",
     });
 
     expect(result.account.role).toBe(UserRole.EMPLOYEE);
@@ -175,9 +215,132 @@ describe("AuthService email registration", () => {
           role: UserRole.EMPLOYEE,
           authProvider: AuthProvider.LOCAL,
           branch: "North",
+          department: "IT",
         }),
       }),
     );
     expect(createAccount).not.toHaveBeenCalled();
+  });
+
+  it("only reports an existing account after registration email ownership is verified", async () => {
+    legacyAccount = {
+      id: "existing-account",
+      username: "existing@example.com",
+      role: UserRole.EMPLOYEE,
+      authProvider: AuthProvider.LOCAL,
+      isActive: true,
+    };
+    await service.requestRegistrationCode({ email: "existing@example.com" });
+    if (!sentCode) throw new Error("Email verification code was not sent");
+
+    await expect(
+      service.completeRegistration({
+        email: "existing@example.com",
+        code: sentCode,
+        fullName: "Existing User",
+        password: "a-secure-password-123",
+        branch: "Main",
+        department: "IT",
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+
+    expect(savedChallenge).toBeNull();
+    expect(createAccount).not.toHaveBeenCalled();
+  });
+
+  it("resets a verified local account password and invalidates its sessions", async () => {
+    legacyAccount = {
+      id: "reset-account",
+      username: "reset@example.com",
+      authProvider: AuthProvider.LOCAL,
+      passwordHash: "old-password-hash",
+      isActive: true,
+    };
+    await service.requestPasswordReset({ email: "reset@example.com" });
+    expect(sentResetCode).toMatch(/^\d{6}$/);
+    if (!sentResetCode) throw new Error("Password-reset code was not sent");
+
+    const result = await service.completePasswordReset({
+      email: "reset@example.com",
+      code: sentResetCode,
+      password: "a-new-secure-password-123",
+    });
+
+    expect(result).toEqual({ status: "password-reset" });
+    expect(savedResetChallenge).toBeNull();
+    expect(resetIncrementAttempts).not.toHaveBeenCalled();
+    expect(sendPasswordResetConfirmation).toHaveBeenCalledWith(
+      "reset@example.com",
+    );
+    expect(updateAccount).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "reset-account" },
+        data: expect.objectContaining({
+          passwordHash: expect.not.stringMatching("old-password-hash"),
+        }),
+      }),
+    );
+  });
+
+  it("returns a generic response when no matching account exists", async () => {
+    const result = await service.requestPasswordReset({
+      email: "unknown@example.com",
+    });
+
+    expect(result.message).toBe(
+      "If an active account exists for this email, password reset instructions will be sent.",
+    );
+    expect(sentResetCode).toBeUndefined();
+  });
+
+  it("keeps the password-reset response generic when email delivery fails", async () => {
+    legacyAccount = {
+      id: "reset-account",
+      username: "reset@example.com",
+      authProvider: AuthProvider.LOCAL,
+      passwordHash: "old-password-hash",
+      isActive: true,
+    };
+    sendPasswordResetCode.mockRejectedValue(new Error("SMTP unavailable"));
+
+    const result = await service.requestPasswordReset({
+      email: "reset@example.com",
+    });
+
+    expect(result.message).toBe(
+      "If an active account exists for this email, password reset instructions will be sent.",
+    );
+  });
+
+  it("limits incorrect password-reset codes to five attempts", async () => {
+    legacyAccount = {
+      id: "reset-account",
+      username: "reset@example.com",
+      authProvider: AuthProvider.LOCAL,
+      passwordHash: "old-password-hash",
+      isActive: true,
+    };
+    await service.requestPasswordReset({ email: "reset@example.com" });
+    if (!sentResetCode) throw new Error("Password-reset code was not sent");
+    const wrongCode = sentResetCode === "000000" ? "000001" : "000000";
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await expect(
+        service.completePasswordReset({
+          email: "reset@example.com",
+          code: wrongCode,
+          password: "a-new-secure-password-123",
+        }),
+      ).rejects.toMatchObject({ status: 401 });
+    }
+
+    await expect(
+      service.completePasswordReset({
+        email: "reset@example.com",
+        code: wrongCode,
+        password: "a-new-secure-password-123",
+      }),
+    ).rejects.toMatchObject({ status: 429 });
+    expect(savedResetChallenge?.attempts).toBe(5);
   });
 });

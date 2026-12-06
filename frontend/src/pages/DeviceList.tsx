@@ -1,10 +1,29 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { AppUser, BranchPattern, ExportDevice, InventoryListItem, inventoryApi } from "../lib/api";
-import { ChevronRight, Download, Search, Trash2 } from "lucide-react";
+import { AppUser, BranchPattern, ExportDevice, InventoryListItem, inventoryApi, WindowsAgent, windowsAgentApi } from "../lib/api";
+import { ChevronRight, Download, MoreHorizontal, Search, Trash2, X } from "lucide-react";
+import { useLanguage } from "../lib/locale";
+import { usePagination } from "../hooks/usePagination";
+import { Pagination } from "../components/ui/Pagination";
+import { ResizableTable } from "../components/ui/ResizableTable";
+import { Modal, PageHeader } from "../components/Ui";
 
 interface DeviceListProps {
   user: AppUser;
+}
+
+const DEVICE_ERROR_TRANSLATIONS: Record<string, string> = {
+  "تعذر تحميل الأجهزة.": "Unable to load devices.",
+  "تعذر تحميل قواعد ربط الأجهزة بالفروع.": "Unable to load device-to-branch rules.",
+  "تعذر تحميل قائمة أجهزة Agent.": "Unable to load the Agent device list.",
+  "تعذر إرسال طلب الفحص.": "Unable to send the scan request.",
+  "تعذر تصدير الأجهزة. تحقق من صلاحيات الفرع واتصال الخادم.": "Unable to export devices. Check branch permissions and your server connection.",
+  "تعذر حذف الجهاز.": "Unable to delete device.",
+};
+
+function localizeStoredText(value: string, isEnglish: boolean) {
+  if (isEnglish) return DEVICE_ERROR_TRANSLATIONS[value] ?? value;
+  return Object.entries(DEVICE_ERROR_TRANSLATIONS).find(([, english]) => english === value)?.[0] ?? value;
 }
 
 function csvCell(value: string | number | null | undefined) {
@@ -16,13 +35,14 @@ function csvCell(value: string | number | null | undefined) {
 function exportDevicesCsv(devices: ExportDevice[]) {
   const rows = [
     [
-      "Computer Name", "Device Type", "Domain", "Branch", "OS", "OS Version", "OS Build",
-      "CPU", "CPU Cores", "CPU Threads", "CPU Speed MHz", "CPU Architecture",
-      "Motherboard", "Motherboard Model", "Motherboard Serial", "RAM", "Disks",
-      "Monitors", "Last Seen",
+      "اسم الجهاز", "عناوين IP", "نوع الجهاز", "النطاق", "الفرع", "نظام التشغيل", "إصدار النظام", "بنية النظام",
+      "المعالج", "أنوية المعالج", "مسارات المعالجة", "سرعة المعالج MHz", "معمارية المعالج",
+      "الشركة المصنّعة للوحة الأم", "طراز اللوحة الأم", "الرقم التسلسلي للوحة الأم", "الذاكرة", "وحدات التخزين",
+      "الشاشات", "آخر ظهور",
     ],
     ...devices.map((device) => [
       device.computerName,
+      device.ipAddresses.join("; "),
       device.formFactor,
       device.domain,
       device.branch,
@@ -57,12 +77,14 @@ function exportDevicesCsv(devices: ExportDevice[]) {
 }
 
 export function DeviceList({ user }: DeviceListProps) {
+  const { isEnglish } = useLanguage();
+  const t = (arabic: string, english: string) => isEnglish ? english : arabic;
   const navigate = useNavigate();
   const [devices, setDevices] = useState<InventoryListItem[]>([]);
   const [totalDevices, setTotalDevices] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [skip, setSkip] = useState(0);
+  const [reloadDevices, setReloadDevices] = useState(0);
   const [softwareName, setSoftwareName] = useState("");
   const [computerName, setComputerName] = useState("");
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -70,11 +92,35 @@ export function DeviceList({ user }: DeviceListProps) {
   const [selectedBranch, setSelectedBranch] = useState(user.role === "ADMIN" ? user.branch ?? "" : "");
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
+  const [agents, setAgents] = useState<WindowsAgent[]>([]);
+  const [selectedAgentIds, setSelectedAgentIds] = useState<string[]>([]);
+  const [scanLoading, setScanLoading] = useState(false);
+  const [scanDialogOpen, setScanDialogOpen] = useState(false);
+  const [scanMessage, setScanMessage] = useState<{
+    queued: number;
+    skipped: number;
+    staggeredForMinutes: number;
+  } | null>(null);
+  const [scanError, setScanError] = useState("");
+  const canRequestScans = user.role === "ADMIN" || user.role === "SUPER_ADMIN";
   const canChooseExportBranch = user.role === "SUPER_ADMIN";
   const canChooseDeviceBranch = user.role === "SUPER_ADMIN";
   const branchNames = [...new Set(branchPatterns.map((rule) => rule.branch))].sort();
-  const take = 20;
   const normalizedSoftwareName = softwareName.trim().toLocaleLowerCase();
+  const filtersKey = JSON.stringify([softwareName, computerName, selectedBranch]);
+  const pagination = usePagination(devices, {
+    storageKey: "managed-devices",
+    defaultSize: 10,
+    total: totalDevices,
+    serverSide: true,
+    resetKey: filtersKey,
+    queryKey: "managedDevices",
+  });
+  const agentPagination = usePagination(agents, {
+    storageKey: "managed-device-agents",
+    defaultSize: 10,
+    queryKey: "agent",
+  });
 
   useEffect(() => {
     let active = true;
@@ -83,14 +129,15 @@ export function DeviceList({ user }: DeviceListProps) {
       try {
         setLoading(true);
         setError("");
-        const { data } = await inventoryApi.list(skip, take, softwareName, computerName, selectedBranch);
+        const skip = (pagination.page - 1) * pagination.pageSize;
+        const { data } = await inventoryApi.list(skip, pagination.pageSize, softwareName, computerName, selectedBranch);
         if (active) {
           setDevices(data.data);
           setTotalDevices(data.total);
         }
       } catch (err) {
         if (active) {
-          setError(err instanceof Error ? err.message : "Failed to load devices");
+          setError(err instanceof Error ? err.message : t("تعذر تحميل الأجهزة.", "Unable to load devices."));
         }
       } finally {
         if (active) setLoading(false);
@@ -101,30 +148,81 @@ export function DeviceList({ user }: DeviceListProps) {
     return () => {
       active = false;
     };
-  }, [skip, softwareName, computerName, selectedBranch]);
+  }, [pagination.page, pagination.pageSize, softwareName, computerName, selectedBranch, isEnglish, reloadDevices]);
 
   useEffect(() => {
     if (!canChooseExportBranch) return;
     inventoryApi.branchPatterns()
       .then(({ data }) => setBranchPatterns(data))
-      .catch(() => setExportError("تعذر تحميل قواعد ربط الأجهزة بالفروع."));
-  }, [canChooseExportBranch]);
+      .catch(() => setExportError(t("تعذر تحميل قواعد ربط الأجهزة بالفروع.", "Unable to load device-to-branch rules.")));
+  }, [canChooseExportBranch, isEnglish]);
+
+  useEffect(() => {
+    if (!canRequestScans) return;
+    let active = true;
+    const loadAgents = async () => {
+      try {
+        const { data } = await windowsAgentApi.list();
+        if (active) {
+          setAgents(data);
+          setSelectedAgentIds((selected) => selected.filter((id) =>
+            data.some((agent) => agent.id === id && agent.isEnabled &&
+              agent.scanStatus !== "QUEUED" && agent.scanStatus !== "SCANNING"),
+          ));
+        }
+      } catch {
+        if (active) setScanError(t("تعذر تحميل قائمة أجهزة Agent.", "Unable to load the Agent device list."));
+      }
+    };
+    void loadAgents();
+    const intervalId = window.setInterval(() => void loadAgents(), 15000);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
+  }, [canRequestScans, isEnglish]);
+
+  const requestScans = async (agentIds?: string[]) => {
+    setScanLoading(true);
+    setScanMessage(null);
+    setScanError("");
+    try {
+      const { data } = await windowsAgentApi.requestInventoryScans(agentIds);
+      setScanMessage({
+        queued: data.queued,
+        skipped: data.skipped,
+        staggeredForMinutes: data.staggeredForMinutes,
+      });
+      setSelectedAgentIds([]);
+    } catch (err) {
+      setScanError(err instanceof Error ? err.message : t("تعذر إرسال طلب الفحص.", "Unable to send the scan request."));
+    } finally {
+      setScanLoading(false);
+    }
+  };
 
   const exportByBranch = async () => {
     setExporting(true);
     setExportError("");
     try {
-      const { data } = await inventoryApi.exportDevices(selectedBranch || undefined);
+      const { data } = await inventoryApi.exportDevices(
+        selectedBranch || undefined,
+        softwareName,
+        computerName,
+      );
       exportDevicesCsv(data);
     } catch {
-      setExportError("تعذر تصدير الأجهزة. تحقق من صلاحيات الفرع واتصال الخادم.");
+      setExportError(t("تعذر تصدير الأجهزة. تحقق من صلاحيات الفرع واتصال الخادم.", "Unable to export devices. Check branch permissions and your server connection."));
     } finally {
       setExporting(false);
     }
   };
 
   const deleteDevice = async (device: InventoryListItem) => {
-    if (!window.confirm(`Delete device "${device.computerName}" and its inventory?`)) {
+    if (!window.confirm(t(
+      `هل تريد حذف الجهاز "${device.computerName}" ومخزونه؟`,
+      `Delete device "${device.computerName}" and its inventory?`,
+    ))) {
       return;
     }
 
@@ -135,93 +233,211 @@ export function DeviceList({ user }: DeviceListProps) {
       const remainingDevices = devices.filter((item) => item.id !== device.id);
       setDevices(remainingDevices);
       setTotalDevices((total) => Math.max(0, total - 1));
-      if (remainingDevices.length === 0 && skip > 0) {
-        setSkip(Math.max(0, skip - take));
-      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete device");
+      setError(err instanceof Error ? err.message : t("تعذر حذف الجهاز.", "Unable to delete device."));
     } finally {
       setDeletingId(null);
     }
   };
 
   return (
-    <div className="p-6">
-      <h1 className="text-3xl font-bold mb-6">Managed Devices</h1>
+    <div className="mx-auto w-full max-w-screen-2xl space-y-5 p-3 sm:p-5 lg:p-6">
+      <PageHeader
+        title={t("الأجهزة المُدارة", "Managed Devices")}
+        description={t("استعرض أجهزة المؤسسة ومواصفاتها.", "Browse managed devices and their inventory details.")}
+        actions={canRequestScans ? (
+          <button
+            type="button"
+            onClick={() => setScanDialogOpen(true)}
+            className="inline-flex min-h-11 items-center rounded-lg bg-blue-700 px-4 py-2 font-medium text-white hover:bg-blue-800"
+          >
+            {t("فحص مواصفات الأجهزة", "Scan device specifications")}
+          </button>
+        ) : undefined}
+      />
 
-      {error && <div className="bg-red-100 text-red-700 p-4 rounded mb-4">{error}</div>}
-      {exportError && <div role="alert" className="bg-red-100 text-red-700 p-4 rounded mb-4">{exportError}</div>}
+      {error && (
+        <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-red-50 p-4 text-red-900">
+          <span>{localizeStoredText(error, isEnglish)}</span>
+          <button type="button" onClick={() => setReloadDevices((current) => current + 1)} className="min-h-11 rounded-lg border border-red-300 bg-white px-3 py-2 font-medium hover:bg-red-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600">
+            {t("إعادة المحاولة", "Retry")}
+          </button>
+        </div>
+      )}
+      {exportError && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-red-900">{localizeStoredText(exportError, isEnglish)}</div>}
+      {canRequestScans && (
+        <Modal
+          open={scanDialogOpen}
+          title={t("فحص مواصفات الأجهزة عند الطلب", "On-demand device specification scans")}
+          onClose={() => setScanDialogOpen(false)}
+          className="max-w-5xl"
+        >
+        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-semibold">{t("فحص مواصفات الأجهزة عند الطلب", "On-demand device specification scans")}</h2>
+              <p className="mt-1 text-sm text-slate-600">{t("الـAgent يرسل Heartbeat خفيفًا كل دقيقة، ولا يرسل المواصفات التفصيلية إلا عند طلب الفحص. الأجهزة غير المتصلة تحتفظ بالطلب حتى عودتها.", "The Agent sends a lightweight heartbeat every minute and reports detailed specifications only when a scan is requested. Offline devices keep the request until they reconnect.")}</p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                onClick={() => void requestScans()}
+                disabled={scanLoading || !agents.some((agent) =>
+                  agent.isEnabled && agent.scanStatus !== "QUEUED" && agent.scanStatus !== "SCANNING",
+                )}
+                className="rounded bg-blue-700 px-4 py-2 text-white disabled:opacity-50"
+              >
+                {scanLoading ? t("جارٍ إرسال الطلب...", "Sending request...") : t("فحص الجميع", "Scan all")}
+              </button>
+              <button
+                onClick={() => void requestScans(selectedAgentIds)}
+                disabled={scanLoading || selectedAgentIds.length === 0}
+                className="rounded border border-blue-700 px-4 py-2 text-blue-800 disabled:opacity-50"
+              >
+                {t(`فحص المحدد (${selectedAgentIds.length})`, `Scan selected (${selectedAgentIds.length})`)}
+              </button>
+            </div>
+          </div>
+          {scanMessage && (
+            <p role="status" className="mt-3 text-sm text-green-700">
+              {scanMessage.queued === 0 && scanMessage.skipped === 0
+                ? t("لا توجد أجهزة Agent مفعلة لإرسال طلب الفحص إليها.", "No enabled Agent devices are available to receive a scan request.")
+                : t(
+                    `تم وضع طلب فحص لـ ${scanMessage.queued} جهاز${scanMessage.skipped ? `، وتم تجاوز ${scanMessage.skipped} جهاز جارٍ فحصه أو لديه طلب سابق` : ""}${scanMessage.staggeredForMinutes ? `، وسيتم توزيعه خلال ${scanMessage.staggeredForMinutes} دقيقة لتقليل ضغط الشبكة` : ""}.`,
+                    `Queued scans for ${scanMessage.queued} device${scanMessage.queued === 1 ? "" : "s"}${scanMessage.skipped ? `; skipped ${scanMessage.skipped} device${scanMessage.skipped === 1 ? "" : "s"} that are already scanning or have a pending request` : ""}${scanMessage.staggeredForMinutes ? `; requests will be spread over ${scanMessage.staggeredForMinutes} minutes to reduce network load` : ""}.`,
+                  )}
+            </p>
+          )}
+          {scanError && <p role="alert" className="mt-3 text-sm text-red-700">{localizeStoredText(scanError, isEnglish)}</p>}
+          <div className="mt-3 rounded-lg border border-slate-200">
+            {agents.length === 0 ? (
+              <p className="p-3 text-sm text-slate-500">{t("لا توجد أجهزة Agent مسجلة.", "No Agent devices are registered.")}</p>
+            ) : agentPagination.pageItems.map((agent) => (
+              <label key={agent.id} className="flex items-center gap-3 border-b p-2 text-sm last:border-b-0">
+                <input
+                  type="checkbox"
+                  checked={selectedAgentIds.includes(agent.id)}
+                  disabled={!agent.isEnabled || scanLoading || agent.scanStatus === "QUEUED" || agent.scanStatus === "SCANNING"}
+                  onChange={(event) => setSelectedAgentIds((selected) =>
+                    event.target.checked
+                      ? [...selected, agent.id]
+                      : selected.filter((id) => id !== agent.id),
+                  )}
+                />
+                <span className="min-w-36 font-medium">{agent.computerName}</span>
+                <span className={agent.online ? "text-green-700" : "text-slate-500"}>{agent.online ? t("متصل", "Online") : t("غير متصل", "Offline")}</span>
+                <span className="text-slate-600" title={agent.scanStatus === "FAILED" ? agent.scanMessage ?? undefined : undefined}>
+                  {agent.scanStatus === "QUEUED" && t("في الانتظار", "Queued")}
+                  {agent.scanStatus === "SCANNING" && t("جارٍ الفحص", "Scanning")}
+                  {agent.scanStatus === "COMPLETED" && t("اكتمل", "Completed")}
+                  {agent.scanStatus === "FAILED" && `${t("فشل", "Failed")}${agent.scanMessage ? `: ${agent.scanMessage}` : ""}`}
+                  {agent.scanStatus === "IDLE" && ""}
+                </span>
+                <span className="text-slate-500">
+                  {t("آخر فحص: ", "Last scan: ")}{agent.lastInventoryAt ? new Date(agent.lastInventoryAt).toLocaleString("en-GB") : t("لم يتم", "Never")}
+                </span>
+                {!agent.isEnabled && <span className="text-amber-700">{t("معطل", "Disabled")}</span>}
+              </label>
+            ))}
+          </div>
+          <Pagination {...agentPagination} onPage={agentPagination.setPage} onPageSize={agentPagination.setPageSize} />
+        </section>
+        </Modal>
+      )}
 
-      <section className="mb-4 flex flex-wrap items-end gap-3 rounded bg-white p-4 shadow">
+      <section className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <label className="text-sm font-medium">
-          تصدير مواصفات الأجهزة حسب الفرع
+          {t("تصدير مواصفات الأجهزة حسب الفرع", "Export device specifications by branch")}
           {canChooseExportBranch ? (
-            <select value={selectedBranch} onChange={(event) => setSelectedBranch(event.target.value)} className="mt-1 block min-w-56 rounded border px-3 py-2">
-              <option value="">كل الفروع</option>
+            <select aria-label={t("فرع التصدير", "Export branch")} value={selectedBranch} onChange={(event) => setSelectedBranch(event.target.value)} className="mt-1 block min-h-11 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600 sm:w-auto sm:min-w-56">
+              <option value="">{t("كل الفروع", "All branches")}</option>
               {branchNames.map((branch) => <option key={branch}>{branch}</option>)}
             </select>
           ) : (
-            <span className="mt-1 block rounded border bg-slate-50 px-3 py-2">{user.branch ?? "لم يتم تعيين فرع"}</span>
+            <span className="mt-1 block rounded border bg-slate-50 px-3 py-2">{user.branch ?? t("لم يتم تعيين فرع", "No branch assigned")}</span>
           )}
         </label>
-        <button onClick={() => void exportByBranch()} disabled={exporting || (user.role === "ADMIN" && !user.branch)} className="inline-flex items-center gap-2 rounded bg-green-700 px-4 py-2 text-white disabled:opacity-50">
+        <button onClick={() => void exportByBranch()} disabled={exporting || (user.role === "ADMIN" && !user.branch)} className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2 text-white hover:bg-emerald-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">
           <Download className="h-4 w-4" />
-          {exporting ? "جارٍ التصدير..." : "تصدير CSV لبرنامج Excel"}
+          {exporting ? t("جارٍ التصدير...", "Exporting...") : t("تصدير CSV لبرنامج Excel", "Export CSV for Excel")}
         </button>
-        <p className="w-full text-xs text-slate-500">التصدير يحتوي المواصفات والرام والتخزين والشاشات المرتبطة فقط، دون قائمة البرامج.</p>
+        <p className="w-full text-xs text-slate-500">{t("التصدير يحتوي المواصفات والرام والتخزين والشاشات المرتبطة فقط، دون قائمة البرامج.", "The export includes specifications, memory, storage, and connected displays, but not the software list.")}</p>
       </section>
 
-      <div className="mb-4 flex flex-wrap items-end gap-3">
-      <label className="relative block min-w-64 max-w-md flex-1">
-        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+      <div className="flex flex-col items-stretch gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:flex-wrap sm:items-end sm:p-5">
+      <label className="relative block min-w-0 max-w-md flex-1 sm:min-w-64">
+        <Search className="ui-inline-start-icon h-4 w-4 text-slate-400" />
         <input
           type="search"
           value={computerName}
           onChange={(event) => {
             setComputerName(event.target.value);
-            setSkip(0);
+            pagination.setPage(1);
           }}
-          placeholder="ابحث باسم الجهاز..."
-          aria-label="البحث باسم الجهاز"
-          className="w-full rounded border border-slate-300 bg-white py-2 pl-9 pr-3 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-200"
+          placeholder={t("ابحث باسم الجهاز...", "Search by device name...")}
+          aria-label={t("البحث باسم الجهاز", "Search by device name")}
+          className="ui-input-with-inline-icon min-h-11 w-full rounded-lg border border-slate-300 bg-white py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600"
         />
       </label>
-      <label className="block min-w-64 max-w-md flex-1">
-        <span className="mb-1 block text-sm font-medium">البحث باسم البرنامج</span>
+      <label className="block min-w-0 max-w-md flex-1 sm:min-w-64">
+        <span className="mb-1 block text-sm font-medium">{t("البحث باسم البرنامج", "Search by software name")}</span>
         <input
           type="search"
           value={softwareName}
           onChange={(event) => {
             setSoftwareName(event.target.value);
-            setSkip(0);
+            pagination.setPage(1);
           }}
-          placeholder="ابحث عن برنامج لمقارنة وجوده على الأجهزة..."
-          className="w-full rounded border border-slate-300 bg-white px-3 py-2 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-200"
+          placeholder={t("ابحث عن برنامج لمقارنة وجوده على الأجهزة...", "Search for software to compare across devices...")}
+          aria-label={t("البحث باسم البرنامج", "Search by software name")}
+          className="min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600"
         />
       </label>
-      <label className="block min-w-48 text-sm font-medium">
-        فرع الأجهزة
+      <label className="block min-w-0 text-sm font-medium sm:min-w-48">
+        {t("فرع الأجهزة", "Device branch")}
         {canChooseDeviceBranch ? (
-          <select value={selectedBranch} onChange={(event) => { setSelectedBranch(event.target.value); setSkip(0); }} className="mt-1 block w-full rounded border bg-white px-3 py-2">
-            <option value="">كل الفروع</option>
+          <select aria-label={t("فرع الأجهزة", "Device branch")} value={selectedBranch} onChange={(event) => { setSelectedBranch(event.target.value); pagination.setPage(1); }} className="mt-1 block min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600">
+            <option value="">{t("كل الفروع", "All branches")}</option>
             {branchNames.map((branch) => <option key={branch}>{branch}</option>)}
           </select>
-        ) : <span className="mt-1 block rounded border bg-slate-50 px-3 py-2">{user.branch ?? "لم يتم تعيين فرع"}</span>}
+        ) : <span className="mt-1 block rounded border bg-slate-50 px-3 py-2">{user.branch ?? t("لم يتم تعيين فرع", "No branch assigned")}</span>}
       </label>
       </div>
 
-      <div className="bg-white rounded shadow overflow-hidden">
-        <table className="w-full">
-          <thead className="bg-slate-100 border-b">
+      {(computerName || softwareName || (canChooseDeviceBranch && selectedBranch)) && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
+          <span className="text-slate-700">{t("عوامل التصفية:", "Active filters:")}</span>
+          {computerName && <span className="rounded-full bg-slate-100 px-3 py-1">{t("الجهاز:", "Device:")} {computerName}</span>}
+          {softwareName && <span className="rounded-full bg-slate-100 px-3 py-1">{t("البرنامج:", "Software:")} {softwareName}</span>}
+          {canChooseDeviceBranch && selectedBranch && <span className="rounded-full bg-slate-100 px-3 py-1">{t("الفرع:", "Branch:")} {selectedBranch}</span>}
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 rounded px-2 py-1 text-blue-800 hover:bg-blue-50"
+            onClick={() => {
+              setComputerName("");
+              setSoftwareName("");
+              if (canChooseDeviceBranch) setSelectedBranch("");
+              pagination.setPage(1);
+            }}
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+            {t("مسح الكل", "Clear all")}
+          </button>
+        </div>
+      )}
+
+      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm" aria-busy={loading}>
+        <ResizableTable storageKey="managed-device-inventory" className="w-full min-w-[1150px] text-start">
+          <thead className="sticky top-0 border-b bg-slate-100 text-slate-700">
             <tr>
-              <th className="text-left px-6 py-3">Computer Name</th>
-              <th className="text-left px-6 py-3">Device Type</th>
-              <th className="text-left px-6 py-3">Branch</th>
-              <th className="text-left px-6 py-3">User</th>
-              <th className="text-left px-6 py-3">OS</th>
-              <th className="text-left px-6 py-3">Software / Version</th>
-              <th className="text-left px-6 py-3">Last Seen</th>
-              <th className="text-center px-6 py-3">Actions</th>
+              <th scope="col" className="px-6 py-3 text-start">{t("اسم الجهاز", "Computer name")}</th>
+              <th scope="col" className="px-6 py-3 text-start">{t("عنوان IP", "IP address")}</th>
+              <th scope="col" className="px-6 py-3 text-start">{t("نوع الجهاز", "Device type")}</th>
+              <th scope="col" className="px-6 py-3 text-start">{t("الفرع", "Branch")}</th>
+              <th scope="col" className="px-6 py-3 text-start">{t("المستخدم", "User")}</th>
+              <th scope="col" className="px-6 py-3 text-start">{t("نظام التشغيل", "Operating system")}</th>
+              <th scope="col" className="px-6 py-3 text-start">{t("البرنامج / الإصدار", "Software / version")}</th>
+              <th scope="col" className="px-6 py-3 text-start">{t("آخر ظهور", "Last seen")}</th>
+              <th scope="col" className="px-6 py-3 text-start">{t("الإجراءات", "Actions")}</th>
             </tr>
           </thead>
           <tbody>
@@ -231,16 +447,19 @@ export function DeviceList({ user }: DeviceListProps) {
                   item.name.toLocaleLowerCase().includes(normalizedSoftwareName),
                 );
               return (
-              <tr key={device.id} className="border-b hover:bg-slate-50 transition">
+              <tr key={device.id} className="border-b transition-colors hover:bg-slate-50">
                 <td className="px-6 py-4 font-medium">{device.computerName}</td>
+                <td className="px-6 py-4 font-mono text-sm" dir="ltr">
+                  {(device.ipAddresses ?? []).join(", ") || "—"}
+                </td>
                 <td className="px-6 py-4 text-sm">
                   {device.formFactor === "LAPTOP"
-                    ? "Laptop"
+                    ? t("كمبيوتر محمول", "Laptop")
                     : device.formFactor === "PC"
-                      ? "PC"
-                      : "غير محدد"}
+                      ? t("كمبيوتر مكتبي", "Desktop PC")
+                      : t("غير محدد", "Unspecified")}
                 </td>
-                <td className="px-6 py-4 text-sm">{device.branch ?? "غير محدد"}</td>
+                <td className="px-6 py-4 text-sm">{device.branch ?? t("غير محدد", "Unspecified")}</td>
                 <td className="px-6 py-4 text-sm text-slate-600">
                   {device.loggedInUser || "—"}
                 </td>
@@ -253,33 +472,46 @@ export function DeviceList({ user }: DeviceListProps) {
                       ? matchingSoftware.map((item) => (
                           <div key={item.id} className="whitespace-nowrap">
                             <span className="font-medium">{item.name}</span>
-                            <span className="ml-2 text-slate-600">{item.version}</span>
+                            <span dir="ltr" className="ms-2 text-slate-700">{item.version}</span>
                           </div>
                         ))
-                      : <span className="font-medium text-amber-700">غير مثبت على هذا الجهاز</span>
-                    : <span className="text-slate-400">Search for a program to compare versions</span>}
+                      : <span className="font-medium text-amber-700">{t("غير مثبت على هذا الجهاز", "Not installed on this device")}</span>
+                    : <span className="text-slate-400">{t("ابحث عن برنامج لمقارنة الإصدارات", "Search for a program to compare versions")}</span>}
                 </td>
                 <td className="px-6 py-4 text-sm text-slate-500">
-                  {new Date(device.lastSeenAt).toLocaleDateString()}
+                  {new Date(device.lastSeenAt).toLocaleDateString("en-GB")}
                 </td>
                 <td className="px-6 py-4 text-center">
-                  <div className="inline-flex items-center gap-3">
+                  <div className="inline-flex items-center gap-2">
                     <button
                       onClick={() => navigate(`/devices/${device.id}`)}
-                      className="text-blue-600 hover:text-blue-900 inline-flex items-center gap-1"
+                      className="inline-flex min-h-10 items-center gap-1 rounded px-2 text-blue-700 hover:bg-blue-50 hover:text-blue-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
                     >
-                      View
+                      {t("عرض", "View")}
                       <ChevronRight className="w-4 h-4" />
                     </button>
-                    <button
-                      onClick={() => deleteDevice(device)}
-                      disabled={deletingId === device.id}
-                      className="inline-flex items-center gap-1 text-red-600 hover:text-red-800 disabled:opacity-50"
-                      aria-label={`Delete ${device.computerName}`}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                      {deletingId === device.id ? "Deleting..." : "Delete"}
-                    </button>
+                    <details className="relative">
+                      <summary
+                        aria-label={t(`إجراءات ${device.computerName}`, `Actions for ${device.computerName}`)}
+                        className="flex h-9 w-9 cursor-pointer list-none items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600 [&::-webkit-details-marker]:hidden"
+                      >
+                        <MoreHorizontal className="h-5 w-5" aria-hidden="true" />
+                      </summary>
+                      <div className="absolute end-0 z-10 mt-1 min-w-36 rounded-lg border border-slate-200 bg-white p-1 text-start shadow-lg">
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.currentTarget.closest("details")?.removeAttribute("open");
+                            void deleteDevice(device);
+                          }}
+                          disabled={deletingId === device.id}
+                          className="flex w-full items-center gap-2 rounded px-3 py-2 text-sm text-red-800 hover:bg-red-50 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                          {deletingId === device.id ? t("جارٍ الحذف...", "Deleting...") : t("حذف", "Delete")}
+                        </button>
+                      </div>
+                    </details>
                   </div>
                 </td>
               </tr>
@@ -287,46 +519,25 @@ export function DeviceList({ user }: DeviceListProps) {
             })}
             {loading && devices.length === 0 && (
               <tr>
-                <td colSpan={8} className="px-6 py-8 text-center text-slate-500">
-                  Loading devices...
+                <td colSpan={9} className="px-6 py-8 text-center text-slate-500">
+                  <div className="ui-skeleton mx-auto h-5 w-full max-w-sm" role="status" aria-label={t("جارٍ تحميل الأجهزة...", "Loading devices...")} />
                 </td>
               </tr>
             )}
             {!loading && devices.length === 0 && (
               <tr>
-                <td colSpan={8} className="px-6 py-8 text-center text-slate-500">
+                <td colSpan={9} className="px-6 py-8 text-center text-slate-500">
                   {computerName || softwareName
-                    ? "لا توجد أجهزة مطابقة لخيارات البحث."
-                    : "No devices found."}
+                    ? t("لا توجد أجهزة مطابقة لخيارات البحث.", "No devices match the selected filters.")
+                    : t("لا توجد أجهزة مسجلة.", "No devices have been registered.")}
                 </td>
               </tr>
             )}
           </tbody>
-        </table>
+        </ResizableTable>
       </div>
 
-      {/* Pagination */}
-      <div className="mt-6 flex gap-2 justify-center">
-        <button
-          onClick={() => setSkip(Math.max(0, skip - take))}
-          disabled={skip === 0 || loading}
-          className="px-4 py-2 bg-blue-600 text-white rounded disabled:bg-slate-300"
-        >
-          Previous
-        </button>
-        <span className="px-4 py-2 text-slate-600">
-          {loading && devices.length === 0
-            ? "Loading..."
-            : `Showing ${totalDevices === 0 ? 0 : skip + 1} to ${skip + devices.length} of ${totalDevices} devices · Page ${totalDevices === 0 ? 0 : Math.floor(skip / take) + 1} of ${Math.ceil(totalDevices / take)}`}
-        </span>
-        <button
-          onClick={() => setSkip(skip + take)}
-          disabled={loading || skip + devices.length >= totalDevices}
-          className="px-4 py-2 bg-blue-600 text-white rounded disabled:bg-slate-300"
-        >
-          Next
-        </button>
-      </div>
+      <Pagination {...pagination} onPage={pagination.setPage} onPageSize={pagination.setPageSize} />
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { BadRequestException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,63 +19,83 @@ describe("WindowsAgentService", () => {
   let findAgents: jest.Mock;
   let createAgent: jest.Mock;
   let updateAgent: jest.Mock;
+  let updateAgents: jest.Mock;
   let ingestInventory: jest.Mock;
-  let createServerChangeCredential: jest.Mock;
-  let findServerChangeCredential: jest.Mock;
-  let consumeServerChangeCredential: jest.Mock;
-  let serverChangeCredentialRecord: Record<string, unknown> | null;
+  let configurationPasswordRecord: Record<string, unknown> | null;
+  let findAgent: jest.Mock;
+  let findFirstAgent: jest.Mock;
+  let findTarget: jest.Mock;
+  let updateTarget: jest.Mock;
+  let createConfigurationPassword: jest.Mock;
+  let latestReleaseRecord: Record<string, unknown> | null;
+  let findRelease: jest.Mock;
+  let agentUpdateEvent: jest.Mock;
 
   beforeEach(async () => {
     releaseDirectory = await mkdtemp(join(tmpdir(), "itam-agent-test-"));
-    serverChangeCredentialRecord = null;
+    configurationPasswordRecord = null;
+    latestReleaseRecord = null;
     createAgent = jest.fn(async () => ({ id: "agent-id" }));
     updateAgent = jest.fn(async () => ({ id: "agent-id", lastSeenAt: new Date() }));
-    createServerChangeCredential = jest.fn(async ({ data }) => {
-      serverChangeCredentialRecord = {
-        id: "credential-id",
-        ...data,
-        consumedAt: null,
-        agent: { installId: "e9554ecc-8ea4-4c10-9cba-1690b5acaa10", isEnabled: true },
-      };
-      return { id: "credential-id" };
-    });
-    findServerChangeCredential = jest.fn(async ({ where }) =>
-      serverChangeCredentialRecord?.tokenHash === where.tokenHash ? serverChangeCredentialRecord : null,
-    );
-    consumeServerChangeCredential = jest.fn(async ({ where, data }) => {
-      if (!serverChangeCredentialRecord ||
-          serverChangeCredentialRecord.id !== where.id ||
-          serverChangeCredentialRecord.consumedAt !== null ||
-          (serverChangeCredentialRecord.expiresAt as Date) <= where.expiresAt.gt) {
-        return { count: 0 };
-      }
-      serverChangeCredentialRecord.consumedAt = data.consumedAt;
-      return { count: 1 };
-    });
+    updateAgents = jest.fn(async () => ({ count: 1 }));
     createRelease = jest.fn(async ({ data }) => ({
       version: data.version,
       notes: data.notes,
       sha256: data.sha256,
       publishedAt: new Date(),
+      targetAll: data.targetAll,
+      targets: [],
     }));
+    findRelease = jest.fn(async () => latestReleaseRecord);
     findAgents = jest.fn();
+    findAgent = jest.fn(async ({ where }) => (
+      where.installId
+        ? { isEnabled: true, isDeleted: false }
+        : {
+            id: "agent-id",
+            isEnabled: true,
+            isDeleted: false,
+            computerName: "TEST-PC",
+            updateStatus: "IDLE",
+            updateTargetVersion: null,
+            updateMessage: null,
+          }
+    ));
+    findFirstAgent = jest.fn(async () => ({ computerName: "TEST-PC", agentVersion: "1.0.2" }));
+    findTarget = jest.fn(async () => null);
+    updateTarget = jest.fn(async ({ data }) => ({ approvedAt: data.approvedAt }));
+    createConfigurationPassword = jest.fn(async ({ create }) => {
+      configurationPasswordRecord = create;
+      return { id: create.id };
+    });
     ingestInventory = jest.fn();
+    agentUpdateEvent = jest.fn(async () => undefined);
     const transaction = {
-      windowsAgent: { create: createAgent, update: updateAgent },
+      windowsAgent: { create: createAgent, update: updateAgent, updateMany: updateAgents },
     };
     const prisma = {
       $transaction: jest.fn((callback: (tx: typeof transaction) => Promise<unknown>) => callback(transaction)),
       windowsAgent: {
         findMany: findAgents,
+        findFirst: findFirstAgent,
         create: createAgent,
-        findUnique: jest.fn(async () => ({ id: "agent-id", isEnabled: true })),
+        findUnique: findAgent,
+        update: updateAgent,
+        updateMany: updateAgents,
       },
-      windowsAgentServerChangeCredential: {
-        create: createServerChangeCredential,
-        findUnique: findServerChangeCredential,
-        updateMany: consumeServerChangeCredential,
+      windowsAgentConfigurationPassword: {
+        findUnique: jest.fn(async () => configurationPasswordRecord),
+        upsert: createConfigurationPassword,
       },
-      windowsAgentRelease: { create: createRelease },
+      windowsAgentRelease: {
+        create: createRelease,
+        findFirst: findRelease,
+        findUnique: findRelease,
+      },
+      windowsAgentReleaseTarget: {
+        findFirst: findTarget,
+        update: updateTarget,
+      },
     };
     const config = {
       get: jest.fn((key: string) => {
@@ -88,6 +108,7 @@ describe("WindowsAgentService", () => {
       prisma as unknown as PrismaService,
       config as unknown as ConfigService,
       { ingest: ingestInventory } as never,
+      { agentUpdateEvent } as never,
     );
   });
 
@@ -108,20 +129,46 @@ describe("WindowsAgentService", () => {
     expect(result.map((agent) => agent.online)).toEqual([true, false, false]);
   });
 
+  it("persists Agent update failures and records them as system errors", async () => {
+    await service.reportUpdateStatus("agent-id", {
+      status: "FAILED",
+      targetVersion: "1.0.4",
+      message: "MSI signature verification failed",
+    });
+
+    expect(updateAgent).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: "agent-id" },
+      data: expect.objectContaining({
+        updateStatus: "FAILED",
+        updateTargetVersion: "1.0.4",
+        updateMessage: "MSI signature verification failed",
+      }),
+    }));
+    expect(agentUpdateEvent).toHaveBeenCalledWith(
+      "agent-id",
+      "TEST-PC",
+      "FAILED",
+      "1.0.4",
+      "MSI signature verification failed",
+    );
+  });
+
   it("automatically enrolls a new installation and returns a per-agent secret", async () => {
     const agent = {
       installId: "e9554ecc-8ea4-4c10-9cba-1690b5acaa10",
-      computerName: "WORKSTATION",
+      computerName: "WORK\u0000STATION",
       agentVersion: "1.0.0",
       macAddresses: [],
+      ipAddresses: ["10.22.28.223", "fe80::1"],
       snapshot: {
         computerName: "WORKSTATION",
+        ipAddresses: ["10.22.28.223", "fe80::1"],
         formFactor: "LAPTOP",
         cpu: { model: "CPU", cores: 4, threads: 8, clockSpeedMhz: 2400, architecture: "x86_64" },
-        motherboard: { manufacturer: "Maker", model: "Board", serialNumber: null },
+        motherboard: { manufacturer: "Maker", model: "Board", serialNumber: "BOARD\u0000123" },
         ramModules: [{ capacityGb: 8, speedMhz: 3200 }],
         disks: [{ type: "SSD", totalSpaceGb: 256, freeSpaceGb: 100 }],
-        software: [{ name: "App", version: "1.0" }],
+        software: [{ name: "App\u0000Suite", version: "1.0" }],
       },
     };
 
@@ -133,28 +180,38 @@ describe("WindowsAgentService", () => {
       expect.objectContaining({
         data: expect.objectContaining({
           installId: agent.installId,
+          computerName: "WORKSTATION",
           secretHash: expect.not.stringMatching(result.secret),
+          ipAddresses: agent.ipAddresses,
+          snapshot: expect.objectContaining({
+            motherboard: expect.objectContaining({ serialNumber: "BOARD123" }),
+            software: [expect.objectContaining({ name: "AppSuite" })],
+          }),
         }),
       }),
     );
     expect(ingestInventory).toHaveBeenCalledWith(
       expect.objectContaining({
         computerName: "WORKSTATION",
+        ipAddresses: agent.ipAddresses,
         formFactor: "LAPTOP",
         disks: [expect.objectContaining({ type: "SSD", totalSpaceGb: 256 })],
-        software: [expect.objectContaining({ name: "App", version: "1.0" })],
+        motherboard: expect.objectContaining({ serialNumber: "BOARD123" }),
+        software: [expect.objectContaining({ name: "AppSuite", version: "1.0" })],
       }),
       expect.objectContaining({ windowsAgent: expect.any(Object) }),
     );
   });
 
-  it("writes periodic Agent snapshots to the managed device inventory", async () => {
+  it("ignores inventory snapshots sent with a lightweight heartbeat", async () => {
     await service.heartbeat("agent-id", {
       computerName: "WORKSTATION",
       agentVersion: "1.0.1",
       macAddresses: [],
+      ipAddresses: ["10.22.28.224"],
       snapshot: {
         computerName: "WORKSTATION",
+        ipAddresses: ["10.22.28.224"],
         formFactor: "PC",
         cpu: { model: "CPU", cores: 4, threads: 8, clockSpeedMhz: 2400, architecture: "x86_64" },
         motherboard: { manufacturer: "Maker", model: "Board", serialNumber: null },
@@ -164,15 +221,178 @@ describe("WindowsAgentService", () => {
       },
     });
 
+    expect(updateAgent).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.not.objectContaining({ snapshot: expect.anything(), lastInventoryAt: expect.anything() }),
+    }));
+    expect(ingestInventory).not.toHaveBeenCalled();
+  });
+
+  it("ingests an inventory snapshot only for a requested scan", async () => {
+    await service.submitInventoryScan("agent-id", {
+      computerName: "WORKSTATION",
+      agentVersion: "1.0.5",
+      macAddresses: [],
+      ipAddresses: ["10.22.28.224"],
+      snapshot: {
+        computerName: "WORKSTATION",
+        ipAddresses: ["10.22.28.224"],
+        formFactor: "PC",
+        cpu: { model: "CPU", cores: 4, threads: 8, clockSpeedMhz: 2400, architecture: "x86_64" },
+        motherboard: { manufacturer: "Maker", model: "Board", serialNumber: null },
+        ramModules: [],
+        disks: [],
+        software: [],
+      },
+    });
+
+    expect(findFirstAgent).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ scanStatus: "SCANNING" }),
+    }));
+    expect(ingestInventory).toHaveBeenCalledWith(expect.objectContaining({
+      computerName: "WORKSTATION",
+      formFactor: "PC",
+    }), expect.objectContaining({ windowsAgent: expect.any(Object) }));
+    expect(updateAgent).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ scanStatus: "COMPLETED", lastInventoryAt: expect.any(Date) }),
+    }));
+  });
+
+  it("queues scans for enabled agents and staggers batch requests", async () => {
+    findAgents.mockResolvedValue([{ id: "agent-one" }, { id: "agent-two" }]);
+
+    await expect(service.requestInventoryScans()).resolves.toEqual({
+      queued: 2,
+      skipped: 0,
+      staggeredForMinutes: 15,
+    });
+
+    expect(updateAgents).toHaveBeenCalled();
+    expect(updateAgents).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: { in: expect.any(Array) } }),
+      data: expect.objectContaining({
+        scanStatus: "QUEUED",
+        scanRequestedAt: expect.any(Date),
+      }),
+    }));
+  });
+
+  it("returns a queued scan command on the next heartbeat", async () => {
+    findAgent.mockResolvedValue({
+      id: "agent-id",
+      isEnabled: true,
+      isDeleted: false,
+      computerName: "TEST-PC",
+      updateStatus: "IDLE",
+      updateTargetVersion: null,
+      updateMessage: null,
+      scanStatus: "QUEUED",
+      scanStatusAt: new Date(),
+      scanRequestedAt: new Date(Date.now() - 1000),
+    });
+
+    await expect(service.heartbeat("agent-id", {
+      computerName: "TEST-PC",
+      agentVersion: "1.0.5",
+      macAddresses: [],
+    })).resolves.toEqual(expect.objectContaining({ scanRequest: true }));
+    expect(updateAgents).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ scanStatus: "QUEUED" }),
+      data: expect.objectContaining({ scanStatus: "SCANNING" }),
+    }));
+  });
+
+  it("starts an immediate inventory scan after an Agent version changes", async () => {
+    findAgent.mockResolvedValue({
+      id: "agent-id",
+      isEnabled: true,
+      isDeleted: false,
+      computerName: "TEST-PC",
+      agentVersion: "1.0.5",
+      updateStatus: "INSTALLING",
+      updateTargetVersion: "1.0.6",
+      updateMessage: null,
+      updateStatusAt: new Date(),
+      scanStatus: "QUEUED",
+      scanStatusAt: new Date(),
+      scanRequestedAt: new Date(Date.now() + 10 * 60_000),
+    });
+
+    await expect(service.heartbeat("agent-id", {
+      computerName: "TEST-PC",
+      agentVersion: "1.0.6",
+      macAddresses: [],
+    })).resolves.toEqual(expect.objectContaining({ scanRequest: true }));
+
+    expect(updateAgents).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        agentVersion: "1.0.6",
+        scanStatus: { not: "SCANNING" },
+      }),
+      data: expect.objectContaining({
+        scanStatus: "SCANNING",
+        scanRequestedAt: expect.any(Date),
+      }),
+    }));
+  });
+
+  it("reports scan failures without changing Agent update status", async () => {
+    await expect(service.reportInventoryScanFailure("agent-id", "Inventory collection failed"))
+      .resolves.toEqual({ scanStatus: "FAILED" });
+
+    expect(updateAgents).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        scanStatus: "FAILED",
+        scanMessage: "Inventory collection failed",
+      }),
+    }));
+    expect(updateAgent).not.toHaveBeenCalled();
+  });
+
+  it("accepts nullable optional identity fields in Agent heartbeats", async () => {
+    await service.heartbeat("agent-id", {
+      computerName: "WORKSTATION",
+      agentVersion: "1.0.5",
+      macAddresses: [],
+      loggedInUser: null,
+      domain: null,
+      osName: null,
+      osVersion: null,
+    });
+
     expect(updateAgent).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ snapshot: expect.any(Object) }),
+        data: expect.objectContaining({
+          loggedInUser: null,
+          domain: null,
+          osName: null,
+          osVersion: null,
+          agentVersion: "1.0.5",
+        }),
       }),
     );
-    expect(ingestInventory).toHaveBeenCalledWith(
-      expect.objectContaining({ computerName: "WORKSTATION", formFactor: "PC" }),
-      expect.objectContaining({ windowsAgent: expect.any(Object) }),
-    );
+  });
+
+  it("returns an approved targeted update in the next Agent heartbeat", async () => {
+    findAgent
+      .mockResolvedValueOnce({
+        computerName: "TEST-PC",
+        updateStatus: "IDLE",
+        updateTargetVersion: null,
+        updateStatusAt: null,
+      })
+      .mockResolvedValueOnce({
+        updateStatus: "AVAILABLE",
+        updateTargetVersion: "1.0.3",
+      });
+    findTarget.mockResolvedValue({ release: { version: "1.0.3" } });
+
+    await expect(service.heartbeat("agent-id", {
+      computerName: "TEST-PC",
+      agentVersion: "1.0.2",
+      macAddresses: [],
+    })).resolves.toEqual(expect.objectContaining({
+      updateRequest: { version: "1.0.3" },
+    }));
   });
 
   it("rejects re-enrollment of an existing installation without replacing its secret", async () => {
@@ -187,34 +407,37 @@ describe("WindowsAgentService", () => {
     ).rejects.toThrow("This agent installation is already enrolled");
   });
 
-  it("creates a short-lived hashed credential and allows it once for its registered agent", async () => {
-    const issued = await service.createServerChangeCredential("agent-id", "admin-id");
-
-    expect(issued.credential).toHaveLength(43);
-    expect(issued.expiresAt.getTime()).toBeGreaterThan(Date.now());
-    const storedHash = createServerChangeCredential.mock.calls[0][0].data.tokenHash;
-    expect(storedHash).toBe(createHash("sha256").update(issued.credential).digest("hex"));
-    expect(storedHash).not.toBe(issued.credential);
-
+  it("stores a salted password hash and uses the configured password to authorize server changes", async () => {
     await expect(
-      service.authorizeServerChange("e9554ecc-8ea4-4c10-9cba-1690b5acaa10", issued.credential),
+      service.setConfigurationPassword("Agent@1234", "Agent@1234", "admin-id"),
+    ).resolves.toEqual({ configured: true });
+    expect(configurationPasswordRecord).toEqual(expect.objectContaining({
+      id: "global",
+      updatedById: "admin-id",
+      passwordHash: expect.not.stringContaining("Agent@1234"),
+      salt: expect.any(String),
+    }));
+    await expect(
+      service.authorizeServerChange("e9554ecc-8ea4-4c10-9cba-1690b5acaa10", "Agent@1234"),
     ).resolves.toEqual({ authorized: true });
     await expect(
-      service.authorizeServerChange("e9554ecc-8ea4-4c10-9cba-1690b5acaa10", issued.credential),
-    ).rejects.toThrow("Credential is invalid, expired, or not issued for this agent");
-    expect(consumeServerChangeCredential).toHaveBeenCalledTimes(1);
+      service.authorizeServerChange("e9554ecc-8ea4-4c10-9cba-1690b5acaa10", "wrong-pass"),
+    ).rejects.toThrow("Agent management password is incorrect");
   });
 
-  it("does not consume a server-change credential for a different installation", async () => {
-    const issued = await service.createServerChangeCredential("agent-id", "admin-id");
-
+  it("requires matching password confirmation and prevents using a password for an unknown Agent", async () => {
     await expect(
-      service.authorizeServerChange("77777777-7777-4777-8777-777777777777", issued.credential),
-    ).rejects.toThrow("Credential is invalid, expired, or not issued for this agent");
-    expect(consumeServerChangeCredential).not.toHaveBeenCalled();
+      service.setConfigurationPassword("Agent@1234", "different", "admin-id"),
+    ).rejects.toThrow("Password confirmation does not match");
+    await service.setConfigurationPassword("Agent@1234", "Agent@1234", "admin-id");
+    findAgent.mockResolvedValueOnce(null);
+    await expect(
+      service.authorizeServerChange("unknown-install", "Agent@1234"),
+    ).rejects.toThrow("Agent is not registered or enabled");
   });
 
   it("publishes only an MSI whose detached RSA signature is valid", async () => {
+    await service.setConfigurationPassword("Agent@1234", "Agent@1234", "admin-id");
     const bytes = Buffer.from("signed MSI test fixture");
     const signature = sign("sha256", bytes, privateKey).toString("base64");
     await service.publishRelease(
@@ -223,6 +446,7 @@ describe("WindowsAgentService", () => {
       "First release",
       signature,
       "Administrator",
+      "Agent@1234",
     );
 
     const files = await import("node:fs/promises").then((fs) => fs.readdir(releaseDirectory));
@@ -235,7 +459,152 @@ describe("WindowsAgentService", () => {
     );
   });
 
+  it("limits a selected release to the enabled Agents selected during publishing", async () => {
+    await service.setConfigurationPassword("Agent@1234", "Agent@1234", "admin-id");
+    findAgents.mockResolvedValue([{ id: "target-agent" }]);
+    const bytes = Buffer.from("targeted MSI");
+    const signature = sign("sha256", bytes, privateKey).toString("base64");
+
+    await service.publishRelease(
+      { originalname: "agent.msi", size: bytes.length, buffer: bytes },
+      "1.0.2",
+      "",
+      signature,
+      "Administrator",
+      "Agent@1234",
+      false,
+      ["target-agent"],
+    );
+
+    expect(createRelease).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        targetAll: false,
+        targets: { create: [{ agentId: "target-agent" }] },
+      }),
+    }));
+  });
+
+  it("only starts a targeted update for the selected Agent when the admin requests it", async () => {
+    latestReleaseRecord = {
+      id: "release-id",
+      version: "1.0.3",
+      targetAll: false,
+      targets: [{ approvedAt: null }],
+    };
+    findTarget.mockResolvedValue({
+      release: { version: "1.0.3" },
+    });
+
+    await expect(service.startTargetedUpdate("1.0.3", "target-agent")).resolves.toEqual(
+      expect.objectContaining({
+        id: "agent-id",
+        computerName: "TEST-PC",
+      }),
+    );
+
+    expect(updateTarget).toHaveBeenCalledWith({
+      where: { releaseId_agentId: { releaseId: "release-id", agentId: "target-agent" } },
+      data: { approvedAt: expect.any(Date) },
+    });
+    expect(updateAgent).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: "target-agent" },
+      data: expect.objectContaining({
+        updateStatus: "AVAILABLE",
+        updateTargetVersion: "1.0.3",
+      }),
+    }));
+    latestReleaseRecord = {
+      ...latestReleaseRecord,
+      targets: [{
+        agentId: "target-agent",
+        approvedAt: new Date(),
+        agent: { computerName: "TEST-PC" },
+      }],
+    };
+    findAgent.mockResolvedValueOnce({
+      updateStatus: "AVAILABLE",
+      updateTargetVersion: "1.0.3",
+      computerName: "TEST-PC",
+      agentVersion: "1.0.2",
+    });
+    await expect(service.latestRelease("target-agent")).resolves.toEqual(
+      expect.objectContaining({ version: "1.0.3" }),
+    );
+  });
+
+  it("does not offer or serve a targeted release to other Agents", async () => {
+    latestReleaseRecord = {
+      id: "release-id",
+      version: "1.0.3",
+      notes: "",
+      sha256: "hash",
+      signature: "signature",
+      publishedAt: new Date(),
+      targetAll: false,
+      targets: [{ agentId: "target-agent", approvedAt: new Date(), agent: { computerName: "TARGET-PC" } }],
+    };
+    findAgent.mockResolvedValueOnce({
+      updateStatus: "AVAILABLE",
+      updateTargetVersion: "1.0.3",
+      computerName: "TARGET-PC",
+      agentVersion: "1.0.2",
+    });
+
+    await expect(service.latestRelease("target-agent")).resolves.toEqual(expect.objectContaining({
+      version: "1.0.3",
+      targetAgentIds: ["target-agent"],
+    }));
+    await expect(service.latestRelease("other-agent")).resolves.toEqual({ version: null });
+    await expect(service.releasePackage("1.0.3", "other-agent")).rejects.toThrow("Agent release not found");
+  });
+
+  it("does not expose a targeted release to its selected Agent until manually started", async () => {
+    latestReleaseRecord = {
+      version: "1.0.3",
+      notes: "",
+      sha256: "hash",
+      signature: "signature",
+      publishedAt: new Date(),
+      targetAll: false,
+      targets: [{ agentId: "target-agent", approvedAt: null, agent: { computerName: "TARGET-PC" } }],
+    };
+
+    await expect(service.latestRelease("target-agent")).resolves.toEqual({
+      version: null,
+      updateStatus: "WAITING",
+      targetVersion: "1.0.3",
+    });
+    await expect(service.releasePackage("1.0.3", "target-agent")).rejects.toThrow("Agent release not found");
+  });
+
+  it("does not restart an update while the previous install is still in progress", async () => {
+    latestReleaseRecord = {
+      version: "1.0.3",
+      notes: "",
+      sha256: "hash",
+      signature: "signature",
+      publishedAt: new Date(),
+      targetAll: true,
+      targets: [],
+    };
+    findAgent.mockResolvedValue({
+      computerName: "TEST-PC",
+      agentVersion: "1.0.2",
+      updateStatus: "INSTALLING",
+      updateTargetVersion: "1.0.3",
+      updateStatusAt: new Date(),
+    });
+
+    await expect(service.latestRelease("agent-id")).resolves.toEqual({
+      version: null,
+      updateStatus: "INSTALLING",
+      targetVersion: "1.0.3",
+    });
+    expect(updateAgent).not.toHaveBeenCalled();
+  });
+
   it("rejects an MSI with an invalid update signature before storing it", async () => {
+    await service.setConfigurationPassword("Agent@1234", "Agent@1234", "admin-id");
     const bytes = Buffer.from("tampered package");
     const signature = sign("sha256", Buffer.from("different package"), privateKey).toString("base64");
 
@@ -246,6 +615,7 @@ describe("WindowsAgentService", () => {
         "",
         signature,
         "Administrator",
+        "Agent@1234",
       ),
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(createRelease).not.toHaveBeenCalled();

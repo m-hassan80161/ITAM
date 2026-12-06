@@ -36,6 +36,7 @@ export class InventoryService {
           osVersion: payload.osVersion,
           osBuild: payload.osBuild,
           domain: payload.domain,
+          ipAddresses: payload.ipAddresses ?? [],
           formFactor: payload.formFactor,
         },
         update: {
@@ -44,6 +45,7 @@ export class InventoryService {
           osVersion: payload.osVersion,
           osBuild: payload.osBuild,
           domain: payload.domain,
+          ...(payload.ipAddresses !== undefined ? { ipAddresses: payload.ipAddresses } : {}),
           formFactor: payload.formFactor,
           lastSeenAt: new Date(),
         },
@@ -225,32 +227,16 @@ export class InventoryService {
         ? { where: { name: { contains: softwareName, mode: "insensitive" as const } } }
         : true,
     } satisfies Prisma.DeviceInclude;
-    const skip = params.skip ?? 0;
-    const take = params.take ?? 50;
-
-    if (branch) {
-      const devices = await this.prisma.device.findMany({
-        orderBy: { lastSeenAt: "desc" },
-        where,
-        include,
-      });
-      const matchedDevices = devices
-        .map((device) => ({
-          ...device,
-          branch: this.resolveBranch(device, rules),
-        }))
-        .filter((device) => device.branch === branch);
-      return {
-        data: matchedDevices.slice(skip, skip + take),
-        total: matchedDevices.length,
-      };
-    }
+    const safeSkip = Number.isFinite(params.skip) ? params.skip! : 0;
+    const safeTake = Number.isFinite(params.take) ? params.take! : 50;
+    const skip = Math.max(safeSkip, 0);
+    const take = Math.min(Math.max(safeTake, 1), 100);
 
     const [devices, total] = await Promise.all([
       this.prisma.device.findMany({
         skip,
         take,
-        orderBy: { lastSeenAt: "desc" },
+        orderBy: [{ lastSeenAt: "desc" }, { computerName: "asc" }],
         where,
         include,
       }),
@@ -265,7 +251,13 @@ export class InventoryService {
     };
   }
 
-  async exportDevices(branch: string | undefined, role: UserRole, actorBranch: string | null) {
+  async exportDevices(
+    branch: string | undefined,
+    role: UserRole,
+    actorBranch: string | null,
+    softwareName?: string,
+    computerName?: string,
+  ) {
     if (role === UserRole.ADMIN) {
       if (!actorBranch) throw new BadRequestException("Admin account has no assigned branch");
       if (branch && branch !== actorBranch) {
@@ -276,6 +268,42 @@ export class InventoryService {
     const rules = await this.prisma.branchPattern.findMany({
       orderBy: [{ pattern: "desc" }],
     });
+    const filters: Prisma.DeviceWhereInput[] = [];
+    const normalizedComputerName = computerName?.trim();
+    const normalizedSoftwareName = softwareName?.trim();
+    if (normalizedComputerName) {
+      filters.push({
+        computerName: { contains: normalizedComputerName, mode: "insensitive" },
+      });
+    }
+    if (normalizedSoftwareName) {
+      filters.push({
+        software: {
+          some: { name: { contains: normalizedSoftwareName, mode: "insensitive" } },
+        },
+      });
+    }
+    if (branch) {
+      const branchRules = rules.filter((rule) => rule.branch === branch);
+      const matchingRules: Prisma.DeviceWhereInput[] = [
+        ...branchRules
+          .filter((rule) => rule.source === BranchPatternSource.DOMAIN)
+          .map((rule) => ({
+            domain: { contains: rule.pattern, mode: "insensitive" as const },
+          })),
+        ...branchRules
+          .filter((rule) => rule.source === BranchPatternSource.COMPUTER_NAME)
+          .map((rule) => ({
+            AND: [
+              { OR: [{ domain: null }, { domain: "" }] },
+              { computerName: { contains: rule.pattern, mode: "insensitive" as const } },
+            ],
+          })),
+      ];
+      if (!matchingRules.length) return [];
+      filters.push({ OR: matchingRules });
+    }
+    const where = filters.length ? { AND: filters } : undefined;
     const include = {
       cpu: true,
       motherboard: true,
@@ -293,6 +321,7 @@ export class InventoryService {
         skip,
         take: batchSize,
         orderBy: { computerName: "asc" },
+        where,
         include,
       });
       devices.push(...batch);

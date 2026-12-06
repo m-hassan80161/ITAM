@@ -35,6 +35,12 @@ export class LogsController {
     return this.logsService.analytics(request.user);
   }
 
+  @Get("agent-updates")
+  agentUpdates(@Req() request: AuthenticatedRequest) {
+    if (!request.user) throw new UnauthorizedException("Authentication required");
+    return this.logsService.agentUpdateOverview(request.user);
+  }
+
   @Post("client")
   async clientEvent(
     @Req() request: AuthenticatedRequest,

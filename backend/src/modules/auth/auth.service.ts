@@ -35,6 +35,7 @@ import { LogsService } from "../logs/logs.service";
 import { UpdateLocalUserDto } from "./dto/update-local-user.dto";
 import { RequestRegistrationCodeDto } from "./dto/request-registration-code.dto";
 import { CompleteRegistrationDto } from "./dto/complete-registration.dto";
+import { CompletePasswordResetDto } from "./dto/complete-password-reset.dto";
 import { EmailVerificationService } from "./email-verification.service";
 
 const scrypt = promisify(scryptCallback);
@@ -139,24 +140,6 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
 
   async requestRegistrationCode(dto: RequestRegistrationCodeDto) {
     const email = dto.email.trim().toLowerCase();
-    const existingAccount = await this.prisma.adminAccount.findFirst({
-      where: { username: { equals: email, mode: "insensitive" } },
-      select: {
-        role: true,
-        authProvider: true,
-        passwordHash: true,
-        isActive: true,
-      },
-    });
-    const canClaimLegacyAccount =
-      existingAccount?.authProvider === AuthProvider.CPANEL &&
-      existingAccount.role === UserRole.EMPLOYEE &&
-      existingAccount.passwordHash === null &&
-      existingAccount.isActive;
-    if (existingAccount && !canClaimLegacyAccount) {
-      return { message: REGISTRATION_RESPONSE };
-    }
-
     const secret = this.registrationSecret();
     const now = new Date();
     const existingChallenge =
@@ -200,6 +183,169 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     });
     await this.emailVerificationService.sendRegistrationCode(email, codeText);
     return { message: REGISTRATION_RESPONSE };
+  }
+
+  async requestPasswordReset(dto: RequestRegistrationCodeDto) {
+    const email = dto.email.trim().toLowerCase();
+    const account = await this.prisma.adminAccount.findFirst({
+      where: {
+        username: { equals: email, mode: "insensitive" },
+        authProvider: AuthProvider.LOCAL,
+        isActive: true,
+        passwordHash: { not: null },
+      },
+      select: { id: true },
+    });
+
+    if (account) {
+      const now = new Date();
+      const existingChallenge =
+        await this.prisma.passwordResetChallenge.findUnique({ where: { email } });
+      if (
+        existingChallenge &&
+        now.getTime() - existingChallenge.lastSentAt.getTime() < REGISTRATION_RESEND_DELAY_MS
+      ) {
+        throw new HttpException(
+          "Please wait before requesting another code.",
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+
+      const withinWindow =
+        existingChallenge &&
+        now.getTime() - existingChallenge.windowStartedAt.getTime() < REGISTRATION_SEND_WINDOW_MS;
+      const sendsInWindow = withinWindow ? existingChallenge.sendsInWindow : 0;
+      if (sendsInWindow >= REGISTRATION_SEND_LIMIT) {
+        throw new HttpException(
+          "Too many codes requested. Try again later.",
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+
+      const codeText = randomInt(0, 1_000_000).toString().padStart(6, "0");
+      const secret = this.registrationSecret();
+      const challenge = {
+        codeHash: this.passwordResetCodeHash(secret, email, codeText),
+        expiresAt: new Date(now.getTime() + REGISTRATION_CODE_TTL_MS),
+        lastSentAt: now,
+        windowStartedAt: withinWindow ? existingChallenge.windowStartedAt : now,
+        sendsInWindow: sendsInWindow + 1,
+        attempts: 0,
+      };
+
+      await this.prisma.passwordResetChallenge.upsert({
+        where: { email },
+        create: { email, ...challenge },
+        update: challenge,
+      });
+      try {
+        await this.emailVerificationService.sendPasswordResetCode(email, codeText);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        this.logger.error(`Password reset code could not be sent: ${reason}`);
+      }
+    }
+
+    return {
+      message: "If an active account exists for this email, password reset instructions will be sent.",
+    };
+  }
+
+  async completePasswordReset(dto: CompletePasswordResetDto) {
+    const email = dto.email.trim().toLowerCase();
+    const challenge = await this.prisma.passwordResetChallenge.findUnique({
+      where: { email },
+    });
+    const now = new Date();
+    if (!challenge || challenge.expiresAt <= now) {
+      if (challenge) {
+        await this.prisma.passwordResetChallenge.deleteMany({
+          where: { id: challenge.id, codeHash: challenge.codeHash },
+        });
+      }
+      throw new UnauthorizedException("The verification code is invalid or expired.");
+    }
+    if (challenge.attempts >= REGISTRATION_ATTEMPT_LIMIT) {
+      throw new HttpException(
+        "Too many incorrect codes. Request a new code.",
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    const secret = this.registrationSecret();
+    if (!this.matchesPasswordResetCode(secret, email, dto.code, challenge.codeHash)) {
+      const attempt = await this.prisma.passwordResetChallenge.updateMany({
+        where: {
+          id: challenge.id,
+          codeHash: challenge.codeHash,
+          attempts: { lt: REGISTRATION_ATTEMPT_LIMIT },
+        },
+        data: { attempts: { increment: 1 } },
+      });
+      if (!attempt.count) {
+        throw new HttpException(
+          "Too many incorrect codes. Request a new code.",
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+      throw new UnauthorizedException("The verification code is invalid or expired.");
+    }
+
+    const passwordHash = await this.hashPassword(dto.password);
+    const account = await this.prisma.$transaction(async (transaction) => {
+      const currentChallenge =
+        await transaction.passwordResetChallenge.findUnique({ where: { email } });
+      if (
+        !currentChallenge ||
+        currentChallenge.expiresAt <= new Date() ||
+        currentChallenge.attempts >= REGISTRATION_ATTEMPT_LIMIT ||
+        !this.matchesPasswordResetCode(
+          secret,
+          email,
+          dto.code,
+          currentChallenge.codeHash,
+        )
+      ) {
+        throw new UnauthorizedException("The verification code is invalid or expired.");
+      }
+
+      const consumed = await transaction.passwordResetChallenge.deleteMany({
+        where: { id: currentChallenge.id, codeHash: currentChallenge.codeHash },
+      });
+      if (!consumed.count) {
+        throw new UnauthorizedException("The verification code is invalid or expired.");
+      }
+
+      const resetAccount = await transaction.adminAccount.findFirst({
+        where: {
+          username: { equals: email, mode: "insensitive" },
+          authProvider: AuthProvider.LOCAL,
+          isActive: true,
+          passwordHash: { not: null },
+        },
+        select: { id: true, username: true },
+      });
+      if (!resetAccount) {
+        throw new UnauthorizedException("The verification code is invalid or expired.");
+      }
+
+      await transaction.adminAccount.update({
+        where: { id: resetAccount.id },
+        data: { passwordHash },
+      });
+      await transaction.adminSession.deleteMany({
+        where: { adminId: resetAccount.id },
+      });
+      return resetAccount;
+    });
+
+    try {
+      await this.emailVerificationService.sendPasswordResetConfirmation(account.username);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.logger.error(`Password reset notification could not be sent: ${reason}`);
+    }
+    return { status: "password-reset" };
   }
 
   async completeRegistration(dto: CompleteRegistrationDto) {
@@ -285,15 +431,20 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
           existing.passwordHash !== null ||
           !existing.isActive)
       ) {
-        throw new ConflictException("An account already exists for this email address.");
+        return null;
       }
 
       const branch = existing?.branch ?? dto.branch.trim();
+      const department = dto.department.trim();
+      if (!department) {
+        throw new BadRequestException("A department is required.");
+      }
       await this.validateConfiguredBranches(UserRole.EMPLOYEE, branch);
       const accountData = {
         username: email,
         fullName,
         phone: dto.phone?.trim() || null,
+        department,
         passwordHash,
         role: UserRole.EMPLOYEE,
         authProvider: AuthProvider.LOCAL,
@@ -313,6 +464,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
               fullName: true,
               role: true,
               branch: true,
+              department: true,
             },
           })
         : await transaction.adminAccount.create({
@@ -323,12 +475,17 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
               fullName: true,
               role: true,
               branch: true,
+              department: true,
             },
           });
 
       await transaction.adminSession.deleteMany({ where: { adminId: registeredAccount.id } });
       return registeredAccount;
     });
+
+    if (!account) {
+      throw new ConflictException("An account already exists for this email address.");
+    }
 
     await this.logsService.safeRecord(
       this.logsService.audit(account.id, "Account registered via email verification", {
@@ -351,6 +508,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
         username: true,
         fullName: true,
         phone: true,
+        department: true,
         role: true,
         authProvider: true,
         branch: true,
@@ -376,6 +534,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
         username: true,
         fullName: true,
         phone: true,
+        department: true,
         role: true,
         authProvider: true,
         branch: true,
@@ -721,6 +880,12 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     return createHmac("sha256", secret).update(`${email}\0${code}`).digest("hex");
   }
 
+  private passwordResetCodeHash(secret: string, email: string, code: string) {
+    return createHmac("sha256", secret)
+      .update(`password-reset\0${email}\0${code}`)
+      .digest("hex");
+  }
+
   private matchesRegistrationCode(
     secret: string,
     email: string,
@@ -729,6 +894,17 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
   ) {
     const expected = Buffer.from(storedHash, "hex");
     const actual = Buffer.from(this.registrationCodeHash(secret, email, code), "hex");
+    return expected.length === actual.length && timingSafeEqual(expected, actual);
+  }
+
+  private matchesPasswordResetCode(
+    secret: string,
+    email: string,
+    code: string,
+    storedHash: string,
+  ) {
+    const expected = Buffer.from(storedHash, "hex");
+    const actual = Buffer.from(this.passwordResetCodeHash(secret, email, code), "hex");
     return expected.length === actual.length && timingSafeEqual(expected, actual);
   }
 
