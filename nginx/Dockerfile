@@ -1,5 +1,7 @@
 FROM nginx:alpine
 
+RUN apk upgrade --no-cache
+
 # حذف الإعدادات الافتراضية للـ Nginx
 RUN rm /etc/nginx/nginx.conf
 

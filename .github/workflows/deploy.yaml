@@ -1,337 +1,317 @@
 name: CD - ITAM Production
 
 on:
-  push:
-    branches:
-      - main
-  pull_request:
-    branches:
-      - main
-  workflow_dispatch:
+  workflow_run:
+    workflows: ["CI Pipeline - ITAM Platform"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: itam-production-deploy
+  cancel-in-progress: false
 
 jobs:
   deploy:
-    name: Deploy to Production
+    name: Pull and deploy production images
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main'
     runs-on: [self-hosted, linux, x64]
-    
-
+    environment: production
+    timeout-minutes: 60
     steps:
-      # ==========================================
-      # Checkout
-      # ==========================================
-      - name: Checkout Repository
+      - name: Checkout the verified commit
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
-      # ==========================================
-      # Create or validate the production TLS certificate
-      # ==========================================
-      - name: Ensure Production TLS Certificate
+      - name: Resolve the merged development image
+        id: source-image
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const commitSha = context.payload.workflow_run.head_sha;
+            const { data: pullRequests } =
+              await github.rest.repos.listPullRequestsAssociatedWithCommit({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                commit_sha: commitSha,
+              });
+
+            const mergedDevelopmentPrs = pullRequests.filter((pr) =>
+              pr.merged_at &&
+              pr.base.ref === "main" &&
+              pr.head.ref === "devolp"
+            );
+
+            if (mergedDevelopmentPrs.length !== 1) {
+              core.setFailed(
+                `Expected exactly one merged PR from devolp to main for ${commitSha}; found ${mergedDevelopmentPrs.length}.`
+              );
+              return;
+            }
+
+            core.setOutput("tag", mergedDevelopmentPrs[0].head.sha);
+
+      - name: Resolve deployment tag and previous version
+        id: versions
+        env:
+          IMAGE_TAG: ${{ steps.source-image.outputs.tag }}
+        run: |
+          set -euo pipefail
+          image_tag="${IMAGE_TAG:?Expected the image SHA from the merged devolp PR}"
+          state_dir="${HOME}/.local/share/itam"
+          install -d -m 700 "${state_dir}"
+          deployment_dir="${state_dir}/production"
+          install -d -m 700 "${deployment_dir}"
+          echo "PRODUCTION_ENV_FILE=${deployment_dir}/.env" >> "${GITHUB_ENV}"
+          previous_tag=""
+          if [[ -f "${state_dir}/current-image-tag" ]]; then
+            previous_tag="$(tr -d '\r\n' < "${state_dir}/current-image-tag")"
+          fi
+          echo "image_tag=${image_tag}" >> "${GITHUB_OUTPUT}"
+          echo "previous_tag=${previous_tag}" >> "${GITHUB_OUTPUT}"
+
+      - name: Ensure production TLS certificate for the IP
         id: tls
         env:
           PRODUCTION_IP: ${{ vars.PRODUCTION_IP }}
         run: |
           set -euo pipefail
           if [[ -z "${PRODUCTION_IP}" ]]; then
-            echo "::error::Set the PRODUCTION_IP Actions variable to the production server's IPv4 address."
+            echo "::error::Set PRODUCTION_IP in GitHub Actions Variables."
             exit 1
           fi
-
           python3 -c 'import ipaddress, os; ipaddress.IPv4Address(os.environ["PRODUCTION_IP"])'
-          TLS_CERT_DIR="${HOME}/.local/share/itam/certs"
-          install -d -m 700 "${TLS_CERT_DIR}"
-          chmod 700 "${TLS_CERT_DIR}"
-          echo "certificate-path=${TLS_CERT_DIR}/server.crt" >> "${GITHUB_OUTPUT}"
 
-          if [[ -f "${TLS_CERT_DIR}/server.crt" && -f "${TLS_CERT_DIR}/server.key" ]] \
-            && openssl verify -CAfile "${TLS_CERT_DIR}/server.crt" \
-              -verify_ip "${PRODUCTION_IP}" "${TLS_CERT_DIR}/server.crt" \
-            && openssl x509 -in "${TLS_CERT_DIR}/server.crt" -noout -checkend 86400 \
+          tls_dir="${HOME}/.local/share/itam/certs"
+          install -d -m 700 "${tls_dir}"
+          chmod 700 "${tls_dir}"
+          certificate="${tls_dir}/server.crt"
+          private_key="${tls_dir}/server.key"
+          renewed=false
+
+          if [[ -f "${certificate}" && -f "${private_key}" ]] \
+            && openssl verify -CAfile "${certificate}" \
+              -verify_ip "${PRODUCTION_IP}" "${certificate}" \
+            && openssl x509 -in "${certificate}" -noout -checkend 86400 \
             && cmp -s \
-              <(openssl x509 -in "${TLS_CERT_DIR}/server.crt" -pubkey -noout) \
-              <(openssl pkey -in "${TLS_CERT_DIR}/server.key" -pubout); then
-            echo "Existing TLS certificate is valid for the production IP."
+              <(openssl x509 -in "${certificate}" -pubkey -noout) \
+              <(openssl pkey -in "${private_key}" -pubout); then
+            echo "Existing self-signed certificate is valid for this IP."
           else
             cert_dir="$(mktemp -d)"
-            trap 'rm -rf "$cert_dir"' EXIT
-
+            trap 'rm -rf "${cert_dir}"' EXIT
             openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
               -keyout "${cert_dir}/server.key" \
               -out "${cert_dir}/server.crt" \
               -subj "/CN=${PRODUCTION_IP}" \
               -addext "subjectAltName=IP:${PRODUCTION_IP}"
-
-            install -m 600 "${cert_dir}/server.key" "${TLS_CERT_DIR}/server.key"
-            install -m 644 "${cert_dir}/server.crt" "${TLS_CERT_DIR}/server.crt"
-            echo "Generated a self-signed TLS certificate for the production IP."
+            install -m 600 "${cert_dir}/server.key" "${private_key}"
+            install -m 644 "${cert_dir}/server.crt" "${certificate}"
+            renewed=true
+            echo "Generated a new self-signed certificate for the production IP."
           fi
-          chmod 600 "${TLS_CERT_DIR}/server.key"
+          chmod 600 "${private_key}"
+          echo "certificate_path=${certificate}" >> "${GITHUB_OUTPUT}"
+          echo "tls_dir=${tls_dir}" >> "${GITHUB_OUTPUT}"
+          echo "renewed=${renewed}" >> "${GITHUB_OUTPUT}"
 
-      - name: Publish Public TLS Certificate
+      - name: Save public TLS certificate artifact
         uses: actions/upload-artifact@v4
         with:
           name: itam-production-server-certificate
-          path: ${{ steps.tls.outputs.certificate-path }}
+          path: ${{ steps.tls.outputs.certificate_path }}
           if-no-files-found: error
           retention-days: 30
 
-      # ==========================================
-      # Create Production Environment
-      # ==========================================
-      - name: Create Production .env
+      - name: Create production environment file
         env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
           POSTGRES_USER: ${{ secrets.POSTGRES_USER }}
           POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
           POSTGRES_DB: ${{ secrets.POSTGRES_DB }}
           ADMIN_USERNAME: ${{ secrets.ADMIN_USERNAME }}
           ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
-          CPANEL_URL: ${{ secrets.CPANEL_URL }}
-          CPANEL_API_TOKENS_JSON: ${{ secrets.CPANEL_API_TOKENS_JSON }}
-          CPANEL_IMAP_HOST: ${{ secrets.CPANEL_IMAP_HOST }}
+          EMAIL_VERIFICATION_SECRET: ${{ secrets.EMAIL_VERIFICATION_SECRET }}
+          MAIL_HOST: ${{ secrets.MAIL_HOST }}
+          MAIL_PORT: ${{ secrets.MAIL_PORT }}
+          MAIL_SECURE: ${{ secrets.MAIL_SECURE }}
+          MAIL_USER: ${{ secrets.MAIL_USER }}
+          MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
+          MAIL_FROM: ${{ secrets.MAIL_FROM }}
+          AGENT_UPDATE_PUBLIC_KEY: ${{ vars.AGENT_UPDATE_PUBLIC_KEY_PEM }}
           PRODUCTION_IP: ${{ vars.PRODUCTION_IP }}
-          PGADMIN_EMAIL: ${{ secrets.PGADMIN_EMAIL }}
-          PGADMIN_PASSWORD: ${{ secrets.PGADMIN_PASSWORD }}
-          IMAGE_TAG: latest
-        run: |
-          cat > .env <<EOF
-          DOCKERHUB_USERNAME=${DOCKERHUB_USERNAME}
-          POSTGRES_USER=${POSTGRES_USER}
-          POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
-          POSTGRES_DB=${POSTGRES_DB}
-          ADMIN_USERNAME=${ADMIN_USERNAME}
-          ADMIN_PASSWORD=${ADMIN_PASSWORD}
-          CPANEL_URL=${CPANEL_URL}
-          CPANEL_API_TOKENS_JSON=${CPANEL_API_TOKENS_JSON}
-          CPANEL_IMAP_HOST=${CPANEL_IMAP_HOST}
-          CPANEL_API_TIMEOUT_MS=8000
-          CPANEL_SYNC_INTERVAL_MS=3600000
-          FRONTEND_ORIGIN=https://${PRODUCTION_IP}:8443
-          TLS_CERT_DIR=${HOME}/.local/share/itam/certs
-          PGADMIN_EMAIL=${PGADMIN_EMAIL}
-          PGADMIN_PASSWORD=${PGADMIN_PASSWORD}
-          IMAGE_TAG=${IMAGE_TAG}
-          EOF
-
-          chmod 600 .env
-
-      # ==========================================
-      # Login to Docker Hub
-      # ==========================================
-      - name: Login to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      # ==========================================
-      # Pull prebuilt production images from Docker Hub
-      # ==========================================
-      - name: Pull Production Images
+          TLS_CERT_DIR: ${{ steps.tls.outputs.tls_dir }}
+          IMAGE_TAG: ${{ steps.versions.outputs.image_tag }}
         run: |
           set -euo pipefail
-          docker compose \
-            -f docker-compose.prod.yml \
-            pull
+          python3 scripts/write-production-env.py
+          ./scripts/production-compose.sh config --quiet
 
-      # ==========================================
-      # Start PostgreSQL
-      # ==========================================
+      - name: Log in to Docker Hub for pull access
+        uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
+
+      - name: Pull immutable production images
+        run: ./scripts/production-compose.sh pull backend frontend nginx
+
       - name: Start PostgreSQL
-        run: |
-          docker compose \
-            -f docker-compose.prod.yml \
-            up -d postgres
+        run: ./scripts/production-compose.sh up -d postgres
 
-      # ==========================================
-      # Wait for PostgreSQL
-      # ==========================================
-      - name: Wait for PostgreSQL
-        run: |
-          echo "Waiting for PostgreSQL to be healthy..."
-          
-          for i in {1..30}; do
-            if docker inspect \
-              --format='{{.State.Health.Status}}' \
-              itam_postgres 2>/dev/null | grep -q healthy
-            then
-              echo "✅ PostgreSQL is healthy"
-              exit 0
-            fi
-            
-            echo "Attempt $i/30... waiting..."
-            sleep 2
-          done
-          
-          echo "❌ PostgreSQL failed health check"
-          docker logs itam_postgres
-          exit 1
-
-      # ==========================================
-      # Back up production data before changing the schema
-      # ==========================================
-      - name: Back Up Production Database
+      - name: Wait for PostgreSQL and back up production data
+        id: backup
         env:
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
+          for attempt in {1..30}; do
+            if docker inspect --format='{{.State.Health.Status}}' itam_postgres 2>/dev/null \
+              | grep -q healthy; then
+              break
+            fi
+            if [[ "${attempt}" == "30" ]]; then
+              ./scripts/production-compose.sh logs postgres --tail=100
+              echo "::error::PostgreSQL did not become healthy."
+              exit 1
+            fi
+            sleep 2
+          done
+
           backup_dir="${HOME}/.local/share/itam/backups"
           install -d -m 700 "${backup_dir}"
-          backup_file="${backup_dir}/pre-migration-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.sql.gz"
-
-          docker compose \
-            -f docker-compose.prod.yml \
-            exec -T postgres \
+          backup_file="${backup_dir}/pre-deploy-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.sql.gz"
+          ./scripts/production-compose.sh exec -T postgres \
             sh -c 'pg_dump --no-owner --no-privileges -U "$POSTGRES_USER" "$POSTGRES_DB"' \
             | gzip -c > "${backup_file}"
-
           gzip -t "${backup_file}"
           chmod 600 "${backup_file}"
-          echo "Created production database backup: ${backup_file}"
+          echo "backup_file=${backup_file}" >> "${GITHUB_OUTPUT}"
 
-      # ==========================================
-      # Recover only the known interrupted admin-auth migration
-      # ==========================================
-      - name: Recover Interrupted Admin Auth Migration
+      - name: Recover known interrupted admin-auth migration
         run: |
           set -euo pipefail
           migration_table_exists="$(
-            docker compose \
-              -f docker-compose.prod.yml \
-              exec -T postgres \
+            ./scripts/production-compose.sh exec -T postgres \
               sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atq -c "SELECT to_regclass('\''public._prisma_migrations'\'') IS NOT NULL"'
           )"
-
           if [[ "${migration_table_exists}" == "t" ]]; then
             failed_migration="$(
-              docker compose \
-                -f docker-compose.prod.yml \
-                exec -T postgres \
+              ./scripts/production-compose.sh exec -T postgres \
                 sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atq -c "SELECT 1 FROM \"_prisma_migrations\" WHERE migration_name = '\''20261005120000_add_admin_auth'\'' AND finished_at IS NULL AND rolled_back_at IS NULL LIMIT 1"'
             )"
           else
             failed_migration=""
           fi
-
           if [[ "${failed_migration}" == "1" ]]; then
-            echo "Marking the interrupted admin-auth migration rolled back so its idempotent SQL can safely reconcile existing tables."
-            docker compose \
-              -f docker-compose.prod.yml \
-              run --rm --no-deps -T backend \
-              npx prisma migrate resolve --rolled-back 20261005120000_add_admin_auth
-          else
-            echo "No failed admin-auth migration to recover."
+            ./scripts/production-compose.sh run --rm --no-deps -T backend \
+              ./node_modules/.bin/prisma migrate resolve --rolled-back 20261005120000_add_admin_auth
           fi
 
-      # ==========================================
-      # Run Prisma Migrations (للـ schema updates)
-      # ==========================================
-      - name: Run Prisma Migrations
+      - name: Apply Prisma migrations
         run: |
           set -euo pipefail
-          echo "Running Prisma migrations..."
-          
-          docker compose \
-            -f docker-compose.prod.yml \
-            run --rm --no-deps -T backend \
-            npx prisma migrate deploy
-          echo "✅ Migrations completed successfully"
+          ./scripts/production-compose.sh run --rm --no-deps -T backend \
+            ./node_modules/.bin/prisma migrate deploy
 
-      # ==========================================
-      # Start Backend after migrations are applied
-      # ==========================================
-      - name: Start Backend Service
+      - name: Verify required production schema
         run: |
-          docker compose \
-            -f docker-compose.prod.yml \
-            up -d backend
-
-      # ==========================================
-      # Wait for Backend to be ready
-      # ==========================================
-      - name: Wait for Backend Container
-        run: |
-          echo "Waiting for backend container to be ready..."
-
-          for i in {1..20}; do
-            if docker inspect \
-              --format='{{.State.Running}}' \
-              itam_backend 2>/dev/null | grep -q true
-            then
-              echo "✅ Backend container is running"
-              sleep 2
-              exit 0
-            fi
-
-            echo "Attempt $i/20... waiting..."
-            sleep 1
-          done
-
-          echo "❌ Backend container failed to start"
-          docker logs itam_backend
-          exit 1
-
-      # ==========================================
-      # Start All Services
-      # ==========================================
-      - name: Start All Services
-        run: |
-          echo "Starting all services..."
-          
-          docker compose \
-            -f docker-compose.prod.yml \
-            up -d
-
-          docker compose \
-            -f docker-compose.prod.yml \
-            up -d --force-recreate nginx
-          
-          echo "✅ All services started"
-
-      # ==========================================
-      # Check Deployment
-      # ==========================================
-      - name: Check Deployment Status
-        run: |
-          echo "Checking deployment status..."
-          
-          docker compose \
-            -f docker-compose.prod.yml \
-            ps
-          
-          echo "Waiting for services to stabilize..."
-          sleep 5
-          
-          # Check backend health
-          if docker compose \
-            -f docker-compose.prod.yml \
-            exec -T backend curl -f http://localhost:3000/api/health 2>/dev/null
-          then
-            echo "✅ Backend is healthy"
-          else
-            echo "⚠️ Backend might still be initializing"
+          set -euo pipefail
+          schema_check_sql="SELECT
+            to_regclass('public.\"TrackedAsset\"') IS NOT NULL
+            AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='Ticket' AND column_name='ticketNumber')
+            AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='Device' AND column_name='formFactor')
+            AND EXISTS (SELECT 1 FROM pg_type WHERE typname='DeviceFormFactor')
+            AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='WindowsAgent' AND column_name='ipAddresses')
+            AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='WindowsAgent' AND column_name='isDeleted')
+            AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='WindowsAgent' AND column_name='updateStatus')
+            AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='WindowsAgent' AND column_name='updateStatusAt')
+            AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='WindowsAgentRelease' AND column_name='targetAll')
+            AND to_regclass('public.\"WindowsAgentReleaseTarget\"') IS NOT NULL
+            AND to_regclass('public.\"WindowsAgentConfigurationPassword\"') IS NOT NULL
+            AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='Device' AND column_name='ipAddresses');"
+          result="$(
+            ./scripts/production-compose.sh exec -T \
+              -e "SCHEMA_CHECK_SQL=${schema_check_sql}" postgres \
+              sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atq -c "$SCHEMA_CHECK_SQL"'
+          )"
+          if [[ "${result}" != "t" ]]; then
+            echo "::error::Required tables or columns are missing; refusing to start this application version."
+            exit 1
           fi
 
-      # ==========================================
-      # Show Logs (عند الفشل)
-      # ==========================================
-      - name: Show Deployment Logs
+      - name: Start application services
+        run: ./scripts/production-compose.sh up -d
+
+      - name: Reload Nginx after certificate renewal
+        if: steps.tls.outputs.renewed == 'true'
+        run: ./scripts/production-compose.sh up -d --force-recreate nginx
+
+      - name: Verify backend and frontend health
+        env:
+          PRODUCTION_IP: ${{ vars.PRODUCTION_IP }}
+          TLS_CERT_DIR: ${{ steps.tls.outputs.tls_dir }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..30}; do
+            if curl -fsS --max-time 5 http://127.0.0.1:3000/api/v1/auth/registration/branches >/dev/null \
+              && curl --fail --silent --show-error --max-time 5 \
+                --cacert "${TLS_CERT_DIR}/server.crt" \
+                --resolve "${PRODUCTION_IP}:8443:127.0.0.1" \
+                "https://${PRODUCTION_IP}:8443/" >/dev/null; then
+              printf '%s\n' '${{ steps.versions.outputs.image_tag }}' \
+                > "${HOME}/.local/share/itam/current-image-tag"
+              chmod 600 "${HOME}/.local/share/itam/current-image-tag"
+              ./scripts/production-compose.sh ps
+              exit 0
+            fi
+            sleep 2
+          done
+          ./scripts/production-compose.sh logs --tail=100
+          echo "::error::Production health checks failed."
+          exit 1
+
+      - name: Roll back application images after failure
+        if: ${{ failure() && steps.versions.outputs.previous_tag != '' }}
+        env:
+          PREVIOUS_IMAGE_TAG: ${{ steps.versions.outputs.previous_tag }}
+        run: |
+          set -euo pipefail
+          echo "Restoring the previous application image tag."
+          python3 - "${PREVIOUS_IMAGE_TAG}" "${PRODUCTION_ENV_FILE}" <<'PY'
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[2])
+          lines = path.read_text(encoding="utf-8").splitlines()
+          updated = [line for line in lines if not line.startswith("IMAGE_TAG=")]
+          updated.append("IMAGE_TAG='" + sys.argv[1] + "'")
+          path.write_text("\n".join(updated) + "\n", encoding="utf-8")
+          path.chmod(0o600)
+          PY
+          ./scripts/production-compose.sh pull backend frontend nginx
+          ./scripts/production-compose.sh up -d
+          for attempt in {1..30}; do
+            if curl -fsS --max-time 5 http://127.0.0.1:3000/api/v1/auth/registration/branches >/dev/null; then
+              echo "Previous application images are running again."
+              exit 0
+            fi
+            sleep 2
+          done
+          ./scripts/production-compose.sh logs --tail=100
+          echo "::error::Automatic image rollback did not pass the backend health check."
+          exit 1
+
+      - name: Show deployment diagnostics
         if: failure()
         run: |
-          echo "=== Backend Logs ==="
-          docker compose -f docker-compose.prod.yml logs backend --tail=50
-          
-          echo -e "\n=== Database Logs ==="
-          docker compose -f docker-compose.prod.yml logs postgres --tail=50
-          
-          echo -e "\n=== Frontend Logs ==="
-          docker compose -f docker-compose.prod.yml logs frontend --tail=50
-
-      # ==========================================
-      # Notify Success
-      # ==========================================
-      - name: Deployment Success
-        if: success()
-        run: |
-          echo "✅ Deployment completed successfully!"
-          echo "Frontend: https://${{ vars.PRODUCTION_IP }}:8443"
+          ./scripts/production-compose.sh ps || true
+          ./scripts/production-compose.sh logs --tail=100 || true
+          echo "Database backup (if created): ${{ steps.backup.outputs.backup_file }}"

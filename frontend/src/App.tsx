@@ -3,19 +3,32 @@ import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { authApi } from "./lib/api";
 import { AppUser } from "./lib/api";
 import { AdminDashboard } from "./pages/AdminDashboard";
+import { AdminTicketCreate } from "./pages/AdminTicketCreate";
 import { BranchPatternSettings } from "./pages/BranchPatternSettings";
 import { EmployeeTickets } from "./pages/EmployeeTickets";
 import { SystemLogs } from "./pages/SystemLogs";
 import { DeviceDetail } from "./pages/DeviceDetail";
 import { DeviceList } from "./pages/DeviceList";
+import { Assets } from "./pages/Assets";
+import { AssetCreate } from "./pages/AssetCreate";
+import { AssetDetail } from "./pages/AssetDetail";
+import { AssetMaintenance } from "./pages/AssetMaintenance";
+import { AssetsReport } from "./pages/AssetsReport";
+import { WindowsAgents } from "./pages/WindowsAgents";
+import { WindowsAgentUpdates } from "./pages/WindowsAgentUpdates";
 import { Home } from "./pages/Home";
 import { Login } from "./pages/Login";
-import { OnboardingWizard } from "./pages/OnboardingWizard";
+import { ForgotPassword } from "./pages/ForgotPassword";
+import { Register } from "./pages/Register";
 import { Settings } from "./pages/Settings";
 import { SoftwareInventory } from "./pages/SoftwareInventory";
 import { LocalUsers } from "./pages/LocalUsers";
 import { CpanelUsers } from "./pages/CpanelUsers";
+import { KnowledgeBase } from "./pages/KnowledgeBase";
+import { KnowledgeArticleDetail } from "./pages/KnowledgeArticleDetail";
+import { KnowledgeArticleCreate } from "./pages/KnowledgeArticleCreate";
 import { Navigation } from "./components/Navigation";
+import { useLanguage } from "./lib/locale";
 
 type AuthState = "checking" | "authenticated" | "unauthenticated" | "error";
 
@@ -33,6 +46,7 @@ function isAppUser(value: unknown): value is AppUser {
 }
 
 export default function App() {
+  const { isEnglish } = useLanguage();
   const location = useLocation();
   const [authState, setAuthState] = useState<AuthState>("checking");
   const [currentUser, setCurrentUser] = useState<AppUser | null>(null);
@@ -54,7 +68,7 @@ export default function App() {
         if (error.response?.status === 401) {
           setAuthState("unauthenticated");
         } else {
-          setAuthError("تعذر الاتصال بالخادم للتحقق من تسجيل الدخول.");
+          setAuthError(isEnglish ? "Unable to connect to the server to verify your sign-in." : "تعذر الاتصال بالخادم للتحقق من تسجيل الدخول.");
           setAuthState("error");
         }
       });
@@ -64,6 +78,11 @@ export default function App() {
     checkSession();
   }, []);
 
+  useEffect(() => {
+    if (authState !== "authenticated") return;
+    document.getElementById("main-content")?.focus({ preventScroll: true });
+  }, [authState, location.pathname]);
+
   const handleLogout = async () => {
     setLoggingOut(true);
     setAuthError("");
@@ -72,14 +91,23 @@ export default function App() {
       setCurrentUser(null);
       setAuthState("unauthenticated");
     } catch {
-      setAuthError("تعذر تسجيل الخروج. تحقق من اتصال الخادم وحاول مرة أخرى.");
+      setAuthError(isEnglish ? "Unable to sign out. Check your connection and try again." : "تعذر تسجيل الخروج. تحقق من اتصال الخادم وحاول مرة أخرى.");
     } finally {
       setLoggingOut(false);
     }
   };
 
   if (authState === "checking") {
-    return <div className="p-6 text-center">Checking your session...</div>;
+    return (
+      <main className="flex min-h-screen items-center justify-center px-4">
+        <div className="ui-card w-full max-w-sm space-y-3 p-6" role="status" aria-live="polite">
+          <div className="ui-skeleton h-5 w-2/3" />
+          <div className="ui-skeleton h-4 w-full" />
+          <div className="ui-skeleton h-4 w-4/5" />
+          <span className="sr-only">{isEnglish ? "Checking session..." : "جارٍ التحقق من الجلسة..."}</span>
+        </div>
+      </main>
+    );
   }
 
   if (authState === "error") {
@@ -91,7 +119,7 @@ export default function App() {
             onClick={checkSession}
             className="rounded bg-blue-700 px-4 py-2 text-white hover:bg-blue-800"
           >
-            Retry
+            {isEnglish ? "Retry" : "إعادة المحاولة"}
           </button>
         </div>
       </main>
@@ -99,6 +127,12 @@ export default function App() {
   }
 
   if (authState === "unauthenticated") {
+    if (location.pathname === "/register") {
+      return <Register />;
+    }
+    if (location.pathname === "/forgot-password") {
+      return <ForgotPassword />;
+    }
     return (
       <Login
         key={location.pathname}
@@ -106,22 +140,25 @@ export default function App() {
       />
     );
   }
-  if (!currentUser) return <div role="alert" className="p-6 text-center text-red-700">تعذر تحميل بيانات المستخدم.</div>;
+  if (!currentUser) return <div role="alert" className="p-6 text-center text-red-700">{isEnglish ? "Unable to load user profile." : "تعذر تحميل بيانات المستخدم."}</div>;
 
   const isAdmin = currentUser.role === "ADMIN" || currentUser.role === "SUPER_ADMIN";
   const canMonitor = currentUser.role === "MANAGER" || currentUser.role === "SUPER_ADMIN";
 
   return (
     <div className="min-h-screen bg-slate-50">
+      <a className="ui-skip-link" href="#main-content">
+        {isEnglish ? "Skip to main content" : "انتقل إلى المحتوى الرئيسي"}
+      </a>
       <Navigation user={currentUser} loggingOut={loggingOut} onLogout={handleLogout} />
-      <div className="min-h-screen pt-16 md:ml-64 md:pt-0">
+      <div className="app-shell-content min-h-screen pt-16 md:pt-0">
         {authError && (
           <div role="alert" className="mx-auto mt-4 max-w-7xl rounded bg-red-100 p-3 text-red-700">
             {authError}
           </div>
         )}
 
-        <main className="mx-auto max-w-7xl px-4 py-8">
+        <main id="main-content" tabIndex={-1} className="mx-auto max-w-7xl px-4 py-8">
           <Routes>
           <Route path="/" element={<Navigate to={isAdmin || canMonitor ? "/manager/dashboard" : "/tickets"} replace />} />
           <Route path="/tickets" element={
@@ -141,6 +178,14 @@ export default function App() {
               ? <AdminDashboard user={currentUser} />
               : <Navigate to="/tickets" replace />
           } />
+          <Route path="/admin/tickets/new" element={
+            currentUser.role === "ADMIN" || currentUser.role === "SUPER_ADMIN"
+              ? <AdminTicketCreate user={currentUser} />
+              : <Navigate to="/tickets" replace />
+          } />
+          <Route path="/knowledge-base" element={isAdmin || canMonitor ? <KnowledgeBase /> : <Navigate to="/tickets" replace />} />
+          <Route path="/knowledge-base/new" element={isAdmin || canMonitor ? <KnowledgeArticleCreate user={currentUser} /> : <Navigate to="/tickets" replace />} />
+          <Route path="/knowledge-base/:id" element={isAdmin || canMonitor ? <KnowledgeArticleDetail /> : <Navigate to="/tickets" replace />} />
           <Route path="/manager/dashboard" element={isAdmin || canMonitor ? <Home user={currentUser} /> : <Navigate to="/tickets" replace />} />
           <Route path="/manager/logs" element={canMonitor ? <SystemLogs /> : <Navigate to="/tickets" replace />} />
           <Route path="/monitoring" element={<Navigate to="/manager/dashboard" replace />} />
@@ -148,16 +193,27 @@ export default function App() {
             setCurrentUser(null);
             setAuthState("unauthenticated");
           }} />} />
-          <Route path="/users/cpanel" element={currentUser.role === "SUPER_ADMIN" ? <CpanelUsers user={currentUser} /> : <Navigate to="/tickets" replace />} />
+          <Route path="/users/cpanel" element={currentUser.role === "ADMIN" || currentUser.role === "SUPER_ADMIN" ? <CpanelUsers /> : <Navigate to="/tickets" replace />} />
           <Route path="/logs" element={canMonitor ? <Navigate to="/manager/logs" replace /> : <Navigate to="/tickets" replace />} />
           <Route path="/devices/branch-rules" element={currentUser.role === "SUPER_ADMIN" ? <BranchPatternSettings /> : <Navigate to="/devices" replace />} />
+          <Route path="/assets" element={isAdmin ? <Assets /> : <Navigate to="/tickets" replace />} />
+          <Route path="/assets/new" element={isAdmin ? <AssetCreate /> : <Navigate to="/tickets" replace />} />
+          <Route path="/assets/maintenance" element={isAdmin ? <AssetMaintenance /> : <Navigate to="/tickets" replace />} />
+          <Route path="/assets/report" element={isAdmin ? <AssetsReport /> : <Navigate to="/tickets" replace />} />
+          <Route path="/assets/:id" element={isAdmin ? <AssetDetail /> : <Navigate to="/tickets" replace />} />
+          <Route path="/agents" element={isAdmin ? <WindowsAgents /> : <Navigate to="/tickets" replace />} />
+          <Route path="/agent-updates" element={isAdmin ? <WindowsAgentUpdates /> : <Navigate to="/tickets" replace />} />
           <Route path="/devices" element={isAdmin ? <DeviceList user={currentUser} /> : <Navigate to="/tickets" replace />} />
           <Route path="/devices/:id" element={isAdmin ? <DeviceDetail /> : <Navigate to="/tickets" replace />} />
           <Route path="/software" element={isAdmin ? <SoftwareInventory /> : <Navigate to="/tickets" replace />} />
-          <Route path="/onboarding" element={isAdmin ? <OnboardingWizard /> : <Navigate to="/tickets" replace />} />
           <Route
             path="/settings"
-            element={<Settings user={currentUser} onCredentialsChanged={() => setAuthState("unauthenticated")} />}
+            element={
+              <Settings
+                isAdmin={isAdmin}
+                onCredentialsChanged={() => setAuthState("unauthenticated")}
+              />
+            }
           />
           <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

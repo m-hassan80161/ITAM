@@ -61,6 +61,30 @@ export class LogsService {
     });
   }
 
+  agentUpdateEvent(
+    agentId: string,
+    computerName: string,
+    status: string,
+    targetVersion: string | null,
+    message: string | null,
+  ) {
+    const failed = status === "FAILED";
+    return this.write({
+      level: failed ? LogLevel.ERROR : LogLevel.INFO,
+      source: LogSource.BACKEND,
+      endpoint: "Agent update",
+      message: `Agent update ${status.toLowerCase()}: ${computerName}${message ? ` — ${message}` : ""}`,
+      details: {
+        category: "AGENT_UPDATE",
+        agentId,
+        computerName,
+        status,
+        targetVersion,
+        message,
+      },
+    });
+  }
+
   logPerformance(
     endpoint: string,
     duration: number,
@@ -170,6 +194,7 @@ export class LogsService {
         if (log.responseTime !== null) databaseTimes.push(log.responseTime);
         if (log.level === LogLevel.ERROR) databaseErrors += 1;
       }
+
       if (log.source !== LogSource.API) continue;
       const endpoint = log.endpoint ?? "Unknown endpoint";
       const stats = endpoints.get(endpoint) ?? {
@@ -238,6 +263,42 @@ export class LogsService {
     };
   }
 
+  async agentUpdateOverview(actor: AuthenticatedUser) {
+    this.assertCanViewLogs(actor);
+    const [statusCounts, recentAgents] = await Promise.all([
+      this.prisma.windowsAgent.groupBy({
+        by: ["updateStatus"],
+        where: { isDeleted: false },
+        _count: { _all: true },
+      }),
+      this.prisma.windowsAgent.findMany({
+        where: { isDeleted: false },
+        take: 30,
+        orderBy: [
+          { updateStatusAt: { sort: "desc", nulls: "last" } },
+          { lastSeenAt: "desc" },
+        ],
+        select: {
+          id: true,
+          computerName: true,
+          agentVersion: true,
+          lastSeenAt: true,
+          updateStatus: true,
+          updateTargetVersion: true,
+          updateMessage: true,
+          updateStatusAt: true,
+        },
+      }),
+    ]);
+    return {
+      statusCounts: statusCounts.map(({ updateStatus, _count }) => ({
+        status: updateStatus,
+        count: _count._all,
+      })),
+      recentAgents,
+    };
+  }
+
   private async buildWhere(
     actor: AuthenticatedUser,
     query: LogQueryDto,
@@ -289,6 +350,7 @@ export class LogsService {
           OR: [
             { userId: { in: users.map(({ id }) => id) } },
             ...(query.userId ? [] : [{ source: LogSource.DATABASE }]),
+            ...(query.userId ? [] : [{ endpoint: "Agent update" }]),
           ],
         },
       ];

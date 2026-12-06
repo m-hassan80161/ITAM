@@ -4,7 +4,7 @@ import {
   Logger,
   NotFoundException,
 } from "@nestjs/common";
-import { BranchPatternSource, Prisma, UserRole } from "@prisma/client";
+import { BranchPatternSource, DiskType, Prisma, UserRole } from "@prisma/client";
 import { PrismaService } from "../../common/prisma/prisma.service";
 import { DeviceComponentDto } from "./dto/device-component.dto";
 import { InventoryPayloadDto } from "./dto/inventory-payload.dto";
@@ -21,12 +21,12 @@ export class InventoryService {
   ) {}
 
   /**
-   * Full upsert of a device report coming from the PowerShell collector.
+   * Full upsert of a device report coming from a collector or Windows Agent.
    * Runs as a single transaction so a partial failure never leaves the
    * device in a half-updated state.
    */
-  async ingest(payload: InventoryPayloadDto) {
-    const device = await this.prisma.$transaction(async (tx) => {
+  async ingest(payload: InventoryPayloadDto, transaction?: Prisma.TransactionClient) {
+    const upsertInventory = async (tx: Prisma.TransactionClient) => {
       const dev = await tx.device.upsert({
         where: { computerName: payload.computerName },
         create: {
@@ -36,6 +36,8 @@ export class InventoryService {
           osVersion: payload.osVersion,
           osBuild: payload.osBuild,
           domain: payload.domain,
+          ipAddresses: payload.ipAddresses ?? [],
+          formFactor: payload.formFactor,
         },
         update: {
           loggedInUser: payload.loggedInUser,
@@ -43,6 +45,8 @@ export class InventoryService {
           osVersion: payload.osVersion,
           osBuild: payload.osBuild,
           domain: payload.domain,
+          ...(payload.ipAddresses !== undefined ? { ipAddresses: payload.ipAddresses } : {}),
+          formFactor: payload.formFactor,
           lastSeenAt: new Date(),
         },
       });
@@ -73,7 +77,7 @@ export class InventoryService {
         await tx.diskDrive.createMany({
           data: payload.disks.map((d) => ({
             deviceId: dev.id,
-            type: d.type as any,
+            type: d.type as DiskType,
             serialNumber: d.serialNumber,
             totalSpaceGb: d.totalSpaceGb,
             freeSpaceGb: d.freeSpaceGb,
@@ -134,7 +138,10 @@ export class InventoryService {
       }
 
       return dev;
-    });
+    };
+    const device = transaction
+      ? await upsertInventory(transaction)
+      : await this.prisma.$transaction(upsertInventory);
 
     this.logger.log(`Ingested inventory for ${device.computerName}`);
     return { deviceId: device.id, status: "ok" };
@@ -220,32 +227,16 @@ export class InventoryService {
         ? { where: { name: { contains: softwareName, mode: "insensitive" as const } } }
         : true,
     } satisfies Prisma.DeviceInclude;
-    const skip = params.skip ?? 0;
-    const take = params.take ?? 50;
-
-    if (branch) {
-      const devices = await this.prisma.device.findMany({
-        orderBy: { lastSeenAt: "desc" },
-        where,
-        include,
-      });
-      const matchedDevices = devices
-        .map((device) => ({
-          ...device,
-          branch: this.resolveBranch(device, rules),
-        }))
-        .filter((device) => device.branch === branch);
-      return {
-        data: matchedDevices.slice(skip, skip + take),
-        total: matchedDevices.length,
-      };
-    }
+    const safeSkip = Number.isFinite(params.skip) ? params.skip! : 0;
+    const safeTake = Number.isFinite(params.take) ? params.take! : 50;
+    const skip = Math.max(safeSkip, 0);
+    const take = Math.min(Math.max(safeTake, 1), 100);
 
     const [devices, total] = await Promise.all([
       this.prisma.device.findMany({
         skip,
         take,
-        orderBy: { lastSeenAt: "desc" },
+        orderBy: [{ lastSeenAt: "desc" }, { computerName: "asc" }],
         where,
         include,
       }),
@@ -260,7 +251,13 @@ export class InventoryService {
     };
   }
 
-  async exportDevices(branch: string | undefined, role: UserRole, actorBranch: string | null) {
+  async exportDevices(
+    branch: string | undefined,
+    role: UserRole,
+    actorBranch: string | null,
+    softwareName?: string,
+    computerName?: string,
+  ) {
     if (role === UserRole.ADMIN) {
       if (!actorBranch) throw new BadRequestException("Admin account has no assigned branch");
       if (branch && branch !== actorBranch) {
@@ -271,6 +268,42 @@ export class InventoryService {
     const rules = await this.prisma.branchPattern.findMany({
       orderBy: [{ pattern: "desc" }],
     });
+    const filters: Prisma.DeviceWhereInput[] = [];
+    const normalizedComputerName = computerName?.trim();
+    const normalizedSoftwareName = softwareName?.trim();
+    if (normalizedComputerName) {
+      filters.push({
+        computerName: { contains: normalizedComputerName, mode: "insensitive" },
+      });
+    }
+    if (normalizedSoftwareName) {
+      filters.push({
+        software: {
+          some: { name: { contains: normalizedSoftwareName, mode: "insensitive" } },
+        },
+      });
+    }
+    if (branch) {
+      const branchRules = rules.filter((rule) => rule.branch === branch);
+      const matchingRules: Prisma.DeviceWhereInput[] = [
+        ...branchRules
+          .filter((rule) => rule.source === BranchPatternSource.DOMAIN)
+          .map((rule) => ({
+            domain: { contains: rule.pattern, mode: "insensitive" as const },
+          })),
+        ...branchRules
+          .filter((rule) => rule.source === BranchPatternSource.COMPUTER_NAME)
+          .map((rule) => ({
+            AND: [
+              { OR: [{ domain: null }, { domain: "" }] },
+              { computerName: { contains: rule.pattern, mode: "insensitive" as const } },
+            ],
+          })),
+      ];
+      if (!matchingRules.length) return [];
+      filters.push({ OR: matchingRules });
+    }
+    const where = filters.length ? { AND: filters } : undefined;
     const include = {
       cpu: true,
       motherboard: true,
@@ -288,6 +321,7 @@ export class InventoryService {
         skip,
         take: batchSize,
         orderBy: { computerName: "asc" },
+        where,
         include,
       });
       devices.push(...batch);

@@ -2,18 +2,23 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Injectable,
   InternalServerErrorException,
   Logger,
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { PrismaService } from "../../common/prisma/prisma.service";
 import {
+  createHmac,
   createHash,
+  randomInt,
   randomUUID,
   randomBytes,
   scrypt as scryptCallback,
@@ -23,17 +28,27 @@ import { promisify } from "node:util";
 import { REMEMBERED_SESSION_DURATION_MS, SESSION_DURATION_MS } from "./auth.constants";
 import { UpdateSettingsDto } from "./dto/update-settings.dto";
 import { CreateLocalUserDto } from "./dto/create-local-user.dto";
-import { AuthProvider, CpanelAccountStatus, Prisma, UserRole } from "@prisma/client";
+import { AuthProvider, Prisma, UserRole } from "@prisma/client";
 import { AuthenticatedUser } from "./authenticated-user";
 import { UpdateAdminBranchDto } from "./dto/update-admin-branch.dto";
 import { LogsService } from "../logs/logs.service";
 import { UpdateLocalUserDto } from "./dto/update-local-user.dto";
-import { CpanelService } from "./cpanel.service";
+import { RequestRegistrationCodeDto } from "./dto/request-registration-code.dto";
+import { CompleteRegistrationDto } from "./dto/complete-registration.dto";
+import { CompletePasswordResetDto } from "./dto/complete-password-reset.dto";
+import { EmailVerificationService } from "./email-verification.service";
 
 const scrypt = promisify(scryptCallback);
 const ACCOUNT_ID = "admin";
 const PASSWORD_MIN_LENGTH = 12;
 const ACCOUNT_PURGE_DELAY_MS = 30 * 24 * 60 * 60 * 1000;
+const REGISTRATION_CODE_TTL_MS = 10 * 60 * 1000;
+const REGISTRATION_RESEND_DELAY_MS = 60 * 1000;
+const REGISTRATION_SEND_WINDOW_MS = 60 * 60 * 1000;
+const REGISTRATION_SEND_LIMIT = 3;
+const REGISTRATION_ATTEMPT_LIMIT = 5;
+const REGISTRATION_RESPONSE =
+  "If this email address can be registered, a verification code will be sent.";
 
 @Injectable()
 export class AuthService implements OnModuleInit, OnModuleDestroy {
@@ -44,7 +59,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
     private readonly logsService: LogsService,
-    private readonly cpanelService: CpanelService,
+    private readonly emailVerificationService: EmailVerificationService,
   ) {}
 
   async onModuleInit() {
@@ -98,23 +113,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     if (!account || !account.isActive) {
       throw new UnauthorizedException("Invalid username or password");
     }
-    if (account.authProvider === AuthProvider.CPANEL) {
-      const cpanelAccount = await this.prisma.cpanelAccount.findUnique({
-        where: { username: account.username },
-        select: { status: true, itamAccountId: true },
-      });
-      if (
-        !cpanelAccount ||
-        cpanelAccount.status !== CpanelAccountStatus.ACTIVE ||
-        cpanelAccount.itamAccountId !== account.id ||
-        !(await this.cpanelService.verifyMailboxPassword(normalizedUsername, password))
-      ) {
-        throw new UnauthorizedException("Invalid username or password");
-      }
-    } else if (
-      account.role === UserRole.EMPLOYEE ||
-      !(await this.verifyPassword(password, account.passwordHash))
-    ) {
+    if (!(await this.verifyPassword(password, account.passwordHash))) {
       throw new UnauthorizedException("Invalid username or password");
     }
 
@@ -132,6 +131,371 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     return { token, expiresAt, username: account.username };
   }
 
+  async listRegistrationBranches() {
+    return this.prisma.branch.findMany({
+      select: { name: true },
+      orderBy: { name: "asc" },
+    });
+  }
+
+  async requestRegistrationCode(dto: RequestRegistrationCodeDto) {
+    const email = dto.email.trim().toLowerCase();
+    const secret = this.registrationSecret();
+    const now = new Date();
+    const existingChallenge =
+      await this.prisma.emailVerificationChallenge.findUnique({ where: { email } });
+    if (
+      existingChallenge &&
+      now.getTime() - existingChallenge.lastSentAt.getTime() < REGISTRATION_RESEND_DELAY_MS
+    ) {
+      throw new HttpException(
+        "Please wait before requesting another code.",
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    const withinWindow =
+      existingChallenge &&
+      now.getTime() - existingChallenge.windowStartedAt.getTime() < REGISTRATION_SEND_WINDOW_MS;
+    const sendsInWindow = withinWindow ? existingChallenge.sendsInWindow : 0;
+    if (sendsInWindow >= REGISTRATION_SEND_LIMIT) {
+      throw new HttpException(
+        "Too many codes requested. Try again later.",
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    const code = randomInt(0, 1_000_000);
+    const codeText = code.toString().padStart(6, "0");
+    const challenge = {
+      codeHash: this.registrationCodeHash(secret, email, codeText),
+      expiresAt: new Date(now.getTime() + REGISTRATION_CODE_TTL_MS),
+      lastSentAt: now,
+      windowStartedAt: withinWindow ? existingChallenge.windowStartedAt : now,
+      sendsInWindow: sendsInWindow + 1,
+      attempts: 0,
+    };
+
+    await this.prisma.emailVerificationChallenge.upsert({
+      where: { email },
+      create: { email, ...challenge },
+      update: challenge,
+    });
+    await this.emailVerificationService.sendRegistrationCode(email, codeText);
+    return { message: REGISTRATION_RESPONSE };
+  }
+
+  async requestPasswordReset(dto: RequestRegistrationCodeDto) {
+    const email = dto.email.trim().toLowerCase();
+    const account = await this.prisma.adminAccount.findFirst({
+      where: {
+        username: { equals: email, mode: "insensitive" },
+        authProvider: AuthProvider.LOCAL,
+        isActive: true,
+        passwordHash: { not: null },
+      },
+      select: { id: true },
+    });
+
+    if (account) {
+      const now = new Date();
+      const existingChallenge =
+        await this.prisma.passwordResetChallenge.findUnique({ where: { email } });
+      if (
+        existingChallenge &&
+        now.getTime() - existingChallenge.lastSentAt.getTime() < REGISTRATION_RESEND_DELAY_MS
+      ) {
+        throw new HttpException(
+          "Please wait before requesting another code.",
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+
+      const withinWindow =
+        existingChallenge &&
+        now.getTime() - existingChallenge.windowStartedAt.getTime() < REGISTRATION_SEND_WINDOW_MS;
+      const sendsInWindow = withinWindow ? existingChallenge.sendsInWindow : 0;
+      if (sendsInWindow >= REGISTRATION_SEND_LIMIT) {
+        throw new HttpException(
+          "Too many codes requested. Try again later.",
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+
+      const codeText = randomInt(0, 1_000_000).toString().padStart(6, "0");
+      const secret = this.registrationSecret();
+      const challenge = {
+        codeHash: this.passwordResetCodeHash(secret, email, codeText),
+        expiresAt: new Date(now.getTime() + REGISTRATION_CODE_TTL_MS),
+        lastSentAt: now,
+        windowStartedAt: withinWindow ? existingChallenge.windowStartedAt : now,
+        sendsInWindow: sendsInWindow + 1,
+        attempts: 0,
+      };
+
+      await this.prisma.passwordResetChallenge.upsert({
+        where: { email },
+        create: { email, ...challenge },
+        update: challenge,
+      });
+      try {
+        await this.emailVerificationService.sendPasswordResetCode(email, codeText);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        this.logger.error(`Password reset code could not be sent: ${reason}`);
+      }
+    }
+
+    return {
+      message: "If an active account exists for this email, password reset instructions will be sent.",
+    };
+  }
+
+  async completePasswordReset(dto: CompletePasswordResetDto) {
+    const email = dto.email.trim().toLowerCase();
+    const challenge = await this.prisma.passwordResetChallenge.findUnique({
+      where: { email },
+    });
+    const now = new Date();
+    if (!challenge || challenge.expiresAt <= now) {
+      if (challenge) {
+        await this.prisma.passwordResetChallenge.deleteMany({
+          where: { id: challenge.id, codeHash: challenge.codeHash },
+        });
+      }
+      throw new UnauthorizedException("The verification code is invalid or expired.");
+    }
+    if (challenge.attempts >= REGISTRATION_ATTEMPT_LIMIT) {
+      throw new HttpException(
+        "Too many incorrect codes. Request a new code.",
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    const secret = this.registrationSecret();
+    if (!this.matchesPasswordResetCode(secret, email, dto.code, challenge.codeHash)) {
+      const attempt = await this.prisma.passwordResetChallenge.updateMany({
+        where: {
+          id: challenge.id,
+          codeHash: challenge.codeHash,
+          attempts: { lt: REGISTRATION_ATTEMPT_LIMIT },
+        },
+        data: { attempts: { increment: 1 } },
+      });
+      if (!attempt.count) {
+        throw new HttpException(
+          "Too many incorrect codes. Request a new code.",
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+      throw new UnauthorizedException("The verification code is invalid or expired.");
+    }
+
+    const passwordHash = await this.hashPassword(dto.password);
+    const account = await this.prisma.$transaction(async (transaction) => {
+      const currentChallenge =
+        await transaction.passwordResetChallenge.findUnique({ where: { email } });
+      if (
+        !currentChallenge ||
+        currentChallenge.expiresAt <= new Date() ||
+        currentChallenge.attempts >= REGISTRATION_ATTEMPT_LIMIT ||
+        !this.matchesPasswordResetCode(
+          secret,
+          email,
+          dto.code,
+          currentChallenge.codeHash,
+        )
+      ) {
+        throw new UnauthorizedException("The verification code is invalid or expired.");
+      }
+
+      const consumed = await transaction.passwordResetChallenge.deleteMany({
+        where: { id: currentChallenge.id, codeHash: currentChallenge.codeHash },
+      });
+      if (!consumed.count) {
+        throw new UnauthorizedException("The verification code is invalid or expired.");
+      }
+
+      const resetAccount = await transaction.adminAccount.findFirst({
+        where: {
+          username: { equals: email, mode: "insensitive" },
+          authProvider: AuthProvider.LOCAL,
+          isActive: true,
+          passwordHash: { not: null },
+        },
+        select: { id: true, username: true },
+      });
+      if (!resetAccount) {
+        throw new UnauthorizedException("The verification code is invalid or expired.");
+      }
+
+      await transaction.adminAccount.update({
+        where: { id: resetAccount.id },
+        data: { passwordHash },
+      });
+      await transaction.adminSession.deleteMany({
+        where: { adminId: resetAccount.id },
+      });
+      return resetAccount;
+    });
+
+    try {
+      await this.emailVerificationService.sendPasswordResetConfirmation(account.username);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.logger.error(`Password reset notification could not be sent: ${reason}`);
+    }
+    return { status: "password-reset" };
+  }
+
+  async completeRegistration(dto: CompleteRegistrationDto) {
+    const email = dto.email.trim().toLowerCase();
+    const fullName = dto.fullName.trim();
+    if (!fullName) {
+      throw new BadRequestException("A full name is required.");
+    }
+    const challenge = await this.prisma.emailVerificationChallenge.findUnique({
+      where: { email },
+    });
+    const now = new Date();
+    if (!challenge || challenge.expiresAt <= now) {
+      if (challenge) {
+        await this.prisma.emailVerificationChallenge.deleteMany({
+          where: { id: challenge.id, codeHash: challenge.codeHash },
+        });
+      }
+      throw new UnauthorizedException("The verification code is invalid or expired.");
+    }
+    if (challenge.attempts >= REGISTRATION_ATTEMPT_LIMIT) {
+      throw new HttpException(
+        "Too many incorrect codes. Request a new code.",
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    const secret = this.registrationSecret();
+    if (!this.matchesRegistrationCode(secret, email, dto.code, challenge.codeHash)) {
+      const attempt = await this.prisma.emailVerificationChallenge.updateMany({
+        where: {
+          id: challenge.id,
+          codeHash: challenge.codeHash,
+          attempts: { lt: REGISTRATION_ATTEMPT_LIMIT },
+        },
+        data: { attempts: { increment: 1 } },
+      });
+      if (!attempt.count) {
+        const latestChallenge =
+          await this.prisma.emailVerificationChallenge.findUnique({ where: { email } });
+        if (latestChallenge && latestChallenge.codeHash !== challenge.codeHash) {
+          throw new UnauthorizedException("The verification code is invalid or expired.");
+        }
+        throw new HttpException(
+          "Too many incorrect codes. Request a new code.",
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+      throw new UnauthorizedException("The verification code is invalid or expired.");
+    }
+
+    const passwordHash = await this.hashPassword(dto.password);
+    const account = await this.prisma.$transaction(async (transaction) => {
+      const currentChallenge =
+        await transaction.emailVerificationChallenge.findUnique({ where: { email } });
+      if (
+        !currentChallenge ||
+        currentChallenge.expiresAt <= new Date() ||
+        currentChallenge.attempts >= REGISTRATION_ATTEMPT_LIMIT ||
+        !this.matchesRegistrationCode(
+          secret,
+          email,
+          dto.code,
+          currentChallenge.codeHash,
+        )
+      ) {
+        throw new UnauthorizedException("The verification code is invalid or expired.");
+      }
+      const consumed = await transaction.emailVerificationChallenge.deleteMany({
+        where: { id: currentChallenge.id },
+      });
+      if (!consumed.count) {
+        throw new UnauthorizedException("The verification code is invalid or expired.");
+      }
+
+      const existing = await transaction.adminAccount.findFirst({
+        where: { username: { equals: email, mode: "insensitive" } },
+      });
+      if (
+        existing &&
+        (existing.authProvider !== AuthProvider.CPANEL ||
+          existing.role !== UserRole.EMPLOYEE ||
+          existing.passwordHash !== null ||
+          !existing.isActive)
+      ) {
+        return null;
+      }
+
+      const branch = existing?.branch ?? dto.branch.trim();
+      const department = dto.department.trim();
+      if (!department) {
+        throw new BadRequestException("A department is required.");
+      }
+      await this.validateConfiguredBranches(UserRole.EMPLOYEE, branch);
+      const accountData = {
+        username: email,
+        fullName,
+        phone: dto.phone?.trim() || null,
+        department,
+        passwordHash,
+        role: UserRole.EMPLOYEE,
+        authProvider: AuthProvider.LOCAL,
+        branch,
+        managedBranches: [],
+        isActive: true,
+        deleteAfter: null,
+      };
+
+      const registeredAccount = existing
+        ? await transaction.adminAccount.update({
+            where: { id: existing.id },
+            data: accountData,
+            select: {
+              id: true,
+              username: true,
+              fullName: true,
+              role: true,
+              branch: true,
+              department: true,
+            },
+          })
+        : await transaction.adminAccount.create({
+            data: { id: randomUUID(), ...accountData },
+            select: {
+              id: true,
+              username: true,
+              fullName: true,
+              role: true,
+              branch: true,
+              department: true,
+            },
+          });
+
+      await transaction.adminSession.deleteMany({ where: { adminId: registeredAccount.id } });
+      return registeredAccount;
+    });
+
+    if (!account) {
+      throw new ConflictException("An account already exists for this email address.");
+    }
+
+    await this.logsService.safeRecord(
+      this.logsService.audit(account.id, "Account registered via email verification", {
+        role: account.role,
+        branch: account.branch,
+      }),
+    );
+    return { status: "created", account };
+  }
+
   async getSettings(sessionId: string) {
     const session = await this.prisma.adminSession.findUniqueOrThrow({
       where: { id: sessionId },
@@ -144,6 +508,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
         username: true,
         fullName: true,
         phone: true,
+        department: true,
         role: true,
         authProvider: true,
         branch: true,
@@ -169,6 +534,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
         username: true,
         fullName: true,
         phone: true,
+        department: true,
         role: true,
         authProvider: true,
         branch: true,
@@ -226,10 +592,14 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     if (!target) throw new NotFoundException("Account not found");
     if (
       target.authProvider === AuthProvider.CPANEL &&
-      ((dto.username !== undefined && dto.username.trim() !== target.username) ||
-        dto.password !== undefined)
+      !target.passwordHash &&
+      dto.username !== undefined &&
+      dto.username.trim() !== target.username &&
+      !dto.password
     ) {
-      throw new ForbiddenException("cPanel-linked usernames and passwords must be changed in cPanel");
+      throw new BadRequestException(
+        "Set a local password before changing the username of a legacy account.",
+      );
     }
 
     if (actor.role === UserRole.EMPLOYEE) {
@@ -278,6 +648,11 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     const passwordHash = dto.password
       ? await this.hashPassword(dto.password)
       : undefined;
+    const useLocalCredentials =
+      Boolean(passwordHash) ||
+      (username !== undefined &&
+        username !== target.username &&
+        Boolean(target.passwordHash));
     const updated = await this.prisma.$transaction(async (transaction) => {
       const account = await transaction.adminAccount.update({
         where: { id: target.id },
@@ -286,6 +661,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
           fullName: dto.fullName?.trim(),
           phone: dto.phone === undefined ? undefined : dto.phone?.trim() || null,
           passwordHash,
+          ...(useLocalCredentials ? { authProvider: AuthProvider.LOCAL } : {}),
           ...(actor.role === UserRole.SUPER_ADMIN
             ? {
                 role: newRole,
@@ -457,9 +833,6 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     const account = await this.prisma.adminAccount.findUniqueOrThrow({
       where: { id: session.adminId },
     });
-    if (account.authProvider === AuthProvider.CPANEL) {
-      throw new ForbiddenException("cPanel-linked credentials must be managed in cPanel");
-    }
     if (!(await this.verifyPassword(settings.currentPassword, account.passwordHash))) {
       throw new UnauthorizedException("Current password is incorrect");
     }
@@ -471,7 +844,11 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     await this.prisma.$transaction([
       this.prisma.adminAccount.update({
         where: { id: account.id },
-        data: { username: settings.username, passwordHash },
+        data: {
+          username: settings.username,
+          passwordHash,
+          authProvider: AuthProvider.LOCAL,
+        },
       }),
       this.prisma.adminSession.deleteMany({ where: { adminId: account.id } }),
     ]);
@@ -487,6 +864,48 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     if (role !== UserRole.SUPER_ADMIN) {
       throw new ForbiddenException("Super administrator access required");
     }
+  }
+
+  private registrationSecret() {
+    const secret = this.config.get<string>("EMAIL_VERIFICATION_SECRET");
+    if (!secret || secret.length < 32) {
+      throw new ServiceUnavailableException(
+        "Set EMAIL_VERIFICATION_SECRET to a random value of at least 32 characters.",
+      );
+    }
+    return secret;
+  }
+
+  private registrationCodeHash(secret: string, email: string, code: string) {
+    return createHmac("sha256", secret).update(`${email}\0${code}`).digest("hex");
+  }
+
+  private passwordResetCodeHash(secret: string, email: string, code: string) {
+    return createHmac("sha256", secret)
+      .update(`password-reset\0${email}\0${code}`)
+      .digest("hex");
+  }
+
+  private matchesRegistrationCode(
+    secret: string,
+    email: string,
+    code: string,
+    storedHash: string,
+  ) {
+    const expected = Buffer.from(storedHash, "hex");
+    const actual = Buffer.from(this.registrationCodeHash(secret, email, code), "hex");
+    return expected.length === actual.length && timingSafeEqual(expected, actual);
+  }
+
+  private matchesPasswordResetCode(
+    secret: string,
+    email: string,
+    code: string,
+    storedHash: string,
+  ) {
+    const expected = Buffer.from(storedHash, "hex");
+    const actual = Buffer.from(this.passwordResetCodeHash(secret, email, code), "hex");
+    return expected.length === actual.length && timingSafeEqual(expected, actual);
   }
 
   private async ensureAnotherActiveSuperAdmin(excludedId: string) {
