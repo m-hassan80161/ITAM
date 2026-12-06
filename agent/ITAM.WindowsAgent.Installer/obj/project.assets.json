@@ -1,0 +1,105 @@
+{
+  "version": 3,
+  "targets": {
+    "native,Version=v0.0": {
+      "WixToolset.Iis.wixext/5.0.2": {
+        "type": "package",
+        "build": {
+          "build/WixToolset.Iis.wixext.targets": {}
+        }
+      },
+      "WixToolset.UI.wixext/5.0.2": {
+        "type": "package",
+        "build": {
+          "build/WixToolset.UI.wixext.targets": {}
+        }
+      }
+    }
+  },
+  "libraries": {
+    "WixToolset.Iis.wixext/5.0.2": {
+      "sha512": "laMKev+07kVZChWF5YEkdhfZ7qJY6dyp8JS1mbERyJ/knBBgqplkPXk4Wf4sSBlDTCZzKLNJXlbTrpVpEJDRZg==",
+      "type": "package",
+      "path": "wixtoolset.iis.wixext/5.0.2",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "build/WixToolset.Iis.wixext.targets",
+        "wix.png",
+        "wixext5/WixToolset.Iis.wixext.dll",
+        "wixtoolset.iis.wixext.5.0.2.nupkg.sha512",
+        "wixtoolset.iis.wixext.nuspec"
+      ]
+    },
+    "WixToolset.UI.wixext/5.0.2": {
+      "sha512": "BP2IonPN5/0csF1esRb1A834aknY+wO421hXOP+Ix730YxQvSXgk6kV9uFnVHlrVMXxunXpuqEf2qqOQuvWoQw==",
+      "type": "package",
+      "path": "wixtoolset.ui.wixext/5.0.2",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "build/WixToolset.UI.wixext.targets",
+        "wix.png",
+        "wixext5/WixToolset.UI.wixext.dll",
+        "wixtoolset.ui.wixext.5.0.2.nupkg.sha512",
+        "wixtoolset.ui.wixext.nuspec"
+      ]
+    }
+  },
+  "projectFileDependencyGroups": {
+    "native,Version=v0.0": [
+      "WixToolset.Iis.wixext >= 5.0.2",
+      "WixToolset.UI.wixext >= 5.0.2"
+    ]
+  },
+  "packageFolders": {
+    "/home/mohamed/.nuget/packages/": {}
+  },
+  "project": {
+    "version": "1.0.0",
+    "restore": {
+      "projectUniqueName": "/home/mohamed/Projects/ITAM-V2.1/it-asset/agent/ITAM.WindowsAgent.Installer/ITAM.WindowsAgent.Installer.wixproj",
+      "projectName": "ITAM.WindowsAgent",
+      "projectPath": "/home/mohamed/Projects/ITAM-V2.1/it-asset/agent/ITAM.WindowsAgent.Installer/ITAM.WindowsAgent.Installer.wixproj",
+      "packagesPath": "/home/mohamed/.nuget/packages/",
+      "outputPath": "/home/mohamed/Projects/ITAM-V2.1/it-asset/agent/ITAM.WindowsAgent.Installer/obj/",
+      "projectStyle": "PackageReference",
+      "UsingMicrosoftNETSdk": false,
+      "configFilePaths": [
+        "/home/mohamed/.nuget/NuGet/NuGet.Config"
+      ],
+      "originalTargetFrameworks": [
+        "native"
+      ],
+      "sources": {
+        "https://api.nuget.org/v3/index.json": {}
+      },
+      "frameworks": {
+        "native": {
+          "targetAlias": "native",
+          "projectReferences": {}
+        }
+      },
+      "restoreAuditProperties": {
+        "enableAudit": "true",
+        "auditLevel": "low",
+        "auditMode": "direct"
+      }
+    },
+    "frameworks": {
+      "native": {
+        "targetAlias": "native",
+        "dependencies": {
+          "WixToolset.Iis.wixext": {
+            "target": "Package",
+            "version": "[5.0.2, )"
+          },
+          "WixToolset.UI.wixext": {
+            "target": "Package",
+            "version": "[5.0.2, )"
+          }
+        }
+      }
+    }
+  }
+}

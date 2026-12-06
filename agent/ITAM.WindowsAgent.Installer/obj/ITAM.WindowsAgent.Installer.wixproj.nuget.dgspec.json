@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "restore": {
+    "/home/mohamed/Projects/ITAM-V2.1/it-asset/agent/ITAM.WindowsAgent.Installer/ITAM.WindowsAgent.Installer.wixproj": {}
+  },
+  "projects": {
+    "/home/mohamed/Projects/ITAM-V2.1/it-asset/agent/ITAM.WindowsAgent.Installer/ITAM.WindowsAgent.Installer.wixproj": {
+      "version": "1.0.0",
+      "restore": {
+        "projectUniqueName": "/home/mohamed/Projects/ITAM-V2.1/it-asset/agent/ITAM.WindowsAgent.Installer/ITAM.WindowsAgent.Installer.wixproj",
+        "projectName": "ITAM.WindowsAgent",
+        "projectPath": "/home/mohamed/Projects/ITAM-V2.1/it-asset/agent/ITAM.WindowsAgent.Installer/ITAM.WindowsAgent.Installer.wixproj",
+        "packagesPath": "/home/mohamed/.nuget/packages/",
+        "outputPath": "/home/mohamed/Projects/ITAM-V2.1/it-asset/agent/ITAM.WindowsAgent.Installer/obj/",
+        "projectStyle": "PackageReference",
+        "UsingMicrosoftNETSdk": false,
+        "configFilePaths": [
+          "/home/mohamed/.nuget/NuGet/NuGet.Config"
+        ],
+        "originalTargetFrameworks": [
+          "native"
+        ],
+        "sources": {
+          "https://api.nuget.org/v3/index.json": {}
+        },
+        "frameworks": {
+          "native": {
+            "targetAlias": "native",
+            "projectReferences": {}
+          }
+        },
+        "restoreAuditProperties": {
+          "enableAudit": "true",
+          "auditLevel": "low",
+          "auditMode": "direct"
+        }
+      },
+      "frameworks": {
+        "native": {
+          "targetAlias": "native",
+          "dependencies": {
+            "WixToolset.Iis.wixext": {
+              "target": "Package",
+              "version": "[5.0.2, )"
+            },
+            "WixToolset.UI.wixext": {
+              "target": "Package",
+              "version": "[5.0.2, )"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,1 @@
+/home/mohamed/Projects/ITAM-V2.1/it-asset/agent/ITAM.WindowsAgent.Installer/obj/Release/ITAM.WindowsAgent.Installer.wixproj.CoreCompileInputs.cache
