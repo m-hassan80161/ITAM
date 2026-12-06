@@ -1,0 +1,98 @@
+name: CI/CD - Windows Agent Build
+
+on:
+  push:
+    branches: ["agent"]
+    paths:
+      - "agent/**"
+      - ".github/workflows/agent-build.yaml"
+  workflow_dispatch:
+    inputs:
+      agent_version:
+        description: "New MSI version; increase it for every release (x.y.z)"
+        required: true
+        default: "2.0.5"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: itam-windows-agent-build
+  cancel-in-progress: false
+
+jobs:
+  build-agent:
+    name: Build Windows Agent MSI
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Validate configuration and write public certificate files
+        shell: pwsh
+        env:
+          AGENT_UPDATE_PUBLIC_KEY_PEM: ${{ vars.AGENT_UPDATE_PUBLIC_KEY_PEM }}
+          AGENT_SERVER_CERTIFICATE_PEM: ${{ vars.AGENT_SERVER_CERTIFICATE_PEM }}
+          AGENT_SERVER_URL: ${{ vars.AGENT_SERVER_URL }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($name in @("AGENT_UPDATE_PUBLIC_KEY_PEM", "AGENT_SERVER_CERTIFICATE_PEM", "AGENT_SERVER_URL")) {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+              throw "Set the $name repository variable before running this workflow."
+            }
+          }
+
+          $keyPath = Join-Path $env:GITHUB_WORKSPACE "agent/agent-update-public.pem"
+          $certificatePath = Join-Path $env:GITHUB_WORKSPACE "agent/server.crt"
+          $utf8 = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::WriteAllText($keyPath, $env:AGENT_UPDATE_PUBLIC_KEY_PEM, $utf8)
+          [System.IO.File]::WriteAllText($certificatePath, $env:AGENT_SERVER_CERTIFICATE_PEM, $utf8)
+
+          if ($env:AGENT_UPDATE_PUBLIC_KEY_PEM -notmatch "-----BEGIN PUBLIC KEY-----" -or
+              $env:AGENT_UPDATE_PUBLIC_KEY_PEM -match "-----BEGIN [^-]*PRIVATE KEY-----") {
+            throw "AGENT_UPDATE_PUBLIC_KEY_PEM must contain only the RSA public key."
+          }
+          if ($env:AGENT_SERVER_CERTIFICATE_PEM -match "-----BEGIN [^-]*PRIVATE KEY-----") {
+            throw "AGENT_SERVER_CERTIFICATE_PEM must not contain a private key."
+          }
+
+      - name: Build signed-update-ready MSI
+        shell: pwsh
+        env:
+          AGENT_VERSION: ${{ github.event.inputs.agent_version || '1.0.5' }}
+          AGENT_SERVER_URL: ${{ vars.AGENT_SERVER_URL }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          & ./agent/build-agent.ps1 `
+            -AgentUpdatePublicKeyFile "./agent/agent-update-public.pem" `
+            -ServerCertificateFile "./agent/server.crt" `
+            -ServerUrl $env:AGENT_SERVER_URL `
+            -Version $env:AGENT_VERSION `
+            -NoPause
+          if ($LASTEXITCODE -ne 0) {
+            throw "Windows Agent MSI build failed."
+          }
+
+          $msiPath = "./agent/dist/ITAM.WindowsAgent.msi"
+          if (-not (Test-Path -LiteralPath $msiPath -PathType Leaf)) {
+            throw "Expected MSI was not produced."
+          }
+          Get-FileHash -Algorithm SHA256 -LiteralPath $msiPath |
+            ForEach-Object { "$($_.Hash)  ITAM.WindowsAgent.msi" } |
+            Set-Content -Encoding ascii "./agent/dist/SHA256SUMS.txt"
+
+      - name: Upload MSI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ITAM-Windows-Agent-${{ github.event.inputs.agent_version || '1.0.5' }}-${{ github.sha }}
+          path: |
+            agent/dist/ITAM.WindowsAgent.msi
+            agent/dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 90
