@@ -5,7 +5,12 @@
 The development branch is named `devolp` in this repository.
 
 1. Push changes to `devolp`. Backend migrations/tests, frontend type-check/build, and Nginx configuration checks run on GitHub-hosted runners.
-2. Only after all three checks succeed, the `devolp` workflow builds the Backend, Frontend, and Nginx images, scans them, then pushes them to Docker Hub using both the immutable source commit SHA and the moving `devolp-latest` tag. A HIGH or CRITICAL Trivy finding with a fix available fails the scan and prevents publishing.
+2. Only after all three checks succeed, the `devolp` workflow runs three separate Docker jobs:
+   - `Build Docker images` builds Backend, Frontend, and Nginx, then uploads one short-lived GitHub Artifact containing those exact images.
+   - `Scan built Docker images` downloads and loads that Artifact, then scans each image. All image scans run so the report includes each image, even if an earlier scan fails.
+   - `Push scanned Docker images` runs only if both previous jobs succeeded. It downloads the same Artifact and pushes those exact images to Docker Hub using both the immutable source commit SHA and the moving `devolp-latest` tag.
+
+   Trivy currently fails on HIGH/CRITICAL findings that have fixes available; when any image scan fails, the push job is blocked.
 3. Open a Pull Request from `devolp` into `main`. The checks run again on GitHub-hosted runners. PR code does not run on the production server and does not receive production secrets. No images are built or pushed by the `main` workflow.
 4. After the PR is merged, CI checks the resulting `main` commit. Only after CI succeeds does production CD run on the self-hosted Linux runner. CD resolves the merged PR, takes its `devolp` head SHA, and pulls the three images tagged with that exact SHA—the images already built, scanned, and pushed after the development checks. It then backs up PostgreSQL, applies migrations, starts services, and checks health.
 

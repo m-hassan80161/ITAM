@@ -116,23 +116,15 @@ jobs:
             -v "${cert_dir}:/etc/nginx/certs:ro" \
             nginx:alpine nginx -t
 
-  docker-images:
-    name: Build, scan, and publish Docker images
+  build-images:
+    name: Build Docker images
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     needs: [backend-ci, frontend-ci, nginx-ci]
     if: github.event_name == 'push' && github.ref == 'refs/heads/devolp'
-    outputs:
-      tag: ${{ steps.mode.outputs.tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Set immutable image tag
-        id: mode
-        run: |
-          set -euo pipefail
-          echo "tag=${GITHUB_SHA}" >> "${GITHUB_OUTPUT}"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -143,7 +135,7 @@ jobs:
           context: ./backend
           file: ./backend/Dockerfile.prod
           load: true
-          tags: itam-backend:${{ steps.mode.outputs.tag }}
+          tags: itam-backend:${{ github.sha }}
           cache-from: type=gha,scope=itam-backend
           cache-to: type=gha,mode=max,scope=itam-backend
 
@@ -154,7 +146,7 @@ jobs:
           build-args: |
             VITE_API_BASE_URL=/api/v1
           load: true
-          tags: itam-frontend:${{ steps.mode.outputs.tag }}
+          tags: itam-frontend:${{ github.sha }}
           cache-from: type=gha,scope=itam-frontend
           cache-to: type=gha,mode=max,scope=itam-frontend
 
@@ -164,36 +156,9 @@ jobs:
           context: ./nginx
           file: ./nginx/Dockerfile
           load: true
-          tags: itam-nginx:${{ steps.mode.outputs.tag }}
+          tags: itam-nginx:${{ github.sha }}
           cache-from: type=gha,scope=itam-nginx
           cache-to: type=gha,mode=max,scope=itam-nginx
-
-      - name: Scan backend image
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: itam-backend:${{ steps.mode.outputs.tag }}
-          format: table
-          exit-code: "1"
-          ignore-unfixed: true
-          severity: CRITICAL,HIGH
-
-      - name: Scan frontend image
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: itam-frontend:${{ steps.mode.outputs.tag }}
-          format: table
-          exit-code: "1"
-          ignore-unfixed: true
-          severity: CRITICAL,HIGH
-
-      - name: Scan Nginx image
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: itam-nginx:${{ steps.mode.outputs.tag }}
-          format: table
-          exit-code: "1"
-          ignore-unfixed: true
-          severity: CRITICAL,HIGH
 
       - name: Validate backend image contents
         run: |
@@ -204,6 +169,86 @@ jobs:
             test -f /app/dist/main.js
           '
 
+      - name: Save built images
+        run: |
+          docker save \
+            "itam-backend:${GITHUB_SHA}" \
+            "itam-frontend:${GITHUB_SHA}" \
+            "itam-nginx:${GITHUB_SHA}" \
+            --output itam-images.tar
+
+      - name: Upload built images
+        uses: actions/upload-artifact@v4
+        with:
+          name: itam-images-${{ github.sha }}
+          path: itam-images.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  scan-images:
+    name: Scan built Docker images
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs: [build-images]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/devolp'
+    steps:
+      - name: Download built images
+        uses: actions/download-artifact@v4
+        with:
+          name: itam-images-${{ github.sha }}
+
+      - name: Load built images
+        run: docker load --input itam-images.tar
+
+      - name: Scan backend image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: itam-backend:${{ github.sha }}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+
+      - name: Scan frontend image
+        if: always() && !cancelled()
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: itam-frontend:${{ github.sha }}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+
+      - name: Scan Nginx image
+        if: always() && !cancelled()
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: itam-nginx:${{ github.sha }}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+
+  push-images:
+    name: Push scanned Docker images
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [build-images, scan-images]
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/devolp' &&
+      needs.build-images.result == 'success' &&
+      needs.scan-images.result == 'success'
+    steps:
+      - name: Download built images
+        uses: actions/download-artifact@v4
+        with:
+          name: itam-images-${{ github.sha }}
+
+      - name: Load built images
+        run: docker load --input itam-images.tar
+
       - name: Log in to Docker Hub
         uses: docker/login-action@v3
         with:
@@ -213,7 +258,7 @@ jobs:
       - name: Tag and push immutable images
         env:
           DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
-          IMAGE_TAG: ${{ steps.mode.outputs.tag }}
+          IMAGE_TAG: ${{ github.sha }}
         run: |
           set -euo pipefail
           test -n "${DOCKERHUB_USERNAME}" || {
