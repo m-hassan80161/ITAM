@@ -30,6 +30,11 @@ export class CompleteRegistrationDto {
   @MaxLength(120)
   branch: string;
 
+  @IsString()
+  @MinLength(1)
+  @MaxLength(120)
+  department: string;
+
   @IsOptional()
   @IsString()
   @Matches(/^[+0-9().\-\s]{7,32}$/)

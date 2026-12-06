@@ -5,7 +5,7 @@ export class AuthorizeServerChangeDto {
   installId: string;
 
   @IsString()
-  @MinLength(32)
-  @MaxLength(100)
-  credential: string;
+  @MinLength(8)
+  @MaxLength(128)
+  password: string;
 }

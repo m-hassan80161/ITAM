@@ -171,7 +171,11 @@ jobs:
             test -f /app/prisma/migrations/20261123120000_ticket_display_number/migration.sql &&
             test -f /app/prisma/migrations/20261123130000_asset_registry/migration.sql &&
             test -f /app/prisma/migrations/20261123180000_device_form_factor/migration.sql &&
-            test -f /app/prisma/migrations/20261124100000_reconcile_device_form_factor/migration.sql
+            test -f /app/prisma/migrations/20261124100000_reconcile_device_form_factor/migration.sql &&
+            test -f /app/prisma/migrations/20261124110000_agent_ip_addresses/migration.sql &&
+            test -f /app/prisma/migrations/20261124120000_agent_configuration_password/migration.sql &&
+            test -f /app/prisma/migrations/20261124130000_agent_update_targets_and_retirement/migration.sql &&
+            test -f /app/prisma/migrations/20261124140000_agent_update_status/migration.sql
           '
 
       - name: Pull Commit-Pinned Production Images
@@ -308,6 +312,44 @@ jobs:
             AND EXISTS (
               SELECT 1 FROM pg_type
               WHERE typname = 'DeviceFormFactor'
+            )
+            AND EXISTS (
+              SELECT 1 FROM information_schema.columns
+              WHERE table_schema = 'public'
+                AND table_name = 'WindowsAgent'
+                AND column_name = 'ipAddresses'
+            )
+            AND EXISTS (
+              SELECT 1 FROM information_schema.columns
+              WHERE table_schema = 'public'
+                AND table_name = 'WindowsAgent'
+                AND column_name = 'isDeleted'
+            )
+            AND EXISTS (
+              SELECT 1 FROM information_schema.columns
+              WHERE table_schema = 'public'
+                AND table_name = 'WindowsAgent'
+                AND column_name = 'updateStatus'
+            )
+            AND EXISTS (
+              SELECT 1 FROM information_schema.columns
+              WHERE table_schema = 'public'
+                AND table_name = 'WindowsAgent'
+                AND column_name = 'updateStatusAt'
+            )
+            AND EXISTS (
+              SELECT 1 FROM information_schema.columns
+              WHERE table_schema = 'public'
+                AND table_name = 'WindowsAgentRelease'
+                AND column_name = 'targetAll'
+            )
+            AND to_regclass('public."WindowsAgentReleaseTarget"') IS NOT NULL
+            AND to_regclass('public."WindowsAgentConfigurationPassword"') IS NOT NULL
+            AND EXISTS (
+              SELECT 1 FROM information_schema.columns
+              WHERE table_schema = 'public'
+                AND table_name = 'Device'
+                AND column_name = 'ipAddresses'
             );"
 
           schema_ready="$(
@@ -320,7 +362,7 @@ jobs:
           )"
 
           if [[ "${schema_ready}" != "t" ]]; then
-            echo "::error::Database schema is missing required ticket, asset, or Windows-Agent inventory migrations. Backend startup is blocked."
+            echo "::error::Database schema is missing required ticket, asset, or Windows-Agent migrations. Backend startup is blocked."
             exit 1
           fi
 

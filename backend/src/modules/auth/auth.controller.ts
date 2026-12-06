@@ -31,6 +31,7 @@ import { UserRole } from "@prisma/client";
 import { CpanelArchiveService } from "./cpanel-archive.service";
 import { RequestRegistrationCodeDto } from "./dto/request-registration-code.dto";
 import { CompleteRegistrationDto } from "./dto/complete-registration.dto";
+import { CompletePasswordResetDto } from "./dto/complete-password-reset.dto";
 import { CreateCpanelAccountDto } from "./dto/create-cpanel-account.dto";
 
 interface AuthenticatedRequest extends Request {
@@ -77,6 +78,18 @@ export class AuthController {
   @Post("registration/complete")
   completeRegistration(@Body() dto: CompleteRegistrationDto) {
     return this.authService.completeRegistration(dto);
+  }
+
+  @Public()
+  @Post("password-reset/request")
+  requestPasswordReset(@Body() dto: RequestRegistrationCodeDto) {
+    return this.authService.requestPasswordReset(dto);
+  }
+
+  @Public()
+  @Post("password-reset/complete")
+  completePasswordReset(@Body() dto: CompletePasswordResetDto) {
+    return this.authService.completePasswordReset(dto);
   }
 
   @Get("me")

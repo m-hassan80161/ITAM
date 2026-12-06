@@ -58,6 +58,7 @@ export class InventoryPayloadDto {
   @IsOptional() @IsString() osVersion?: string;
   @IsOptional() @IsString() osBuild?: string;
   @IsOptional() @IsString() domain?: string;
+  @IsOptional() @IsArray() @IsString({ each: true }) ipAddresses?: string[];
   @IsOptional() @IsIn(["LAPTOP", "PC", "UNKNOWN"])
   formFactor?: "LAPTOP" | "PC" | "UNKNOWN";
 

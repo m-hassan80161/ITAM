@@ -49,6 +49,7 @@ export class AuthGuard implements CanActivate {
             username: true,
             fullName: true,
             phone: true,
+            department: true,
             role: true,
             branch: true,
             managedBranches: true,

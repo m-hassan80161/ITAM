@@ -252,10 +252,10 @@ above.
 ## Email verification and registration
 
 The registration page first requests an email code, then collects the code,
-full name, branch, and password. Codes expire after 10 minutes. A code can be
-resent after 60 seconds, up to three requests per email per hour; verification
-is limited to five attempts. The backend stores an HMAC of the code, never the
-plain code.
+full name, branch, department, and password. Codes expire after 10 minutes. A
+code can be resent after 60 seconds, up to three requests per email per hour;
+verification is limited to five attempts. The backend stores an HMAC of the
+code, never the plain code.
 
 If registration fails, check:
 
@@ -285,8 +285,9 @@ PowerShell endpoint and its computer-name identity are unchanged.
 
 The new .NET 10 Worker Service is isolated from the PowerShell collector. It
 registers a stable installation ID, records active MAC addresses as the
-device lookup identity, sends a heartbeat every minute, and refreshes the
-hardware/software snapshot every six hours. The dashboard considers a device
+device lookup identity, and sends a lightweight heartbeat every minute. The
+full hardware/software snapshot is sent at enrollment and only again when an
+administrator requests an on-demand scan. The dashboard considers a device
 online when its last heartbeat was within five minutes. Hardware/software
 snapshots include CPU, motherboard, memory, logical disks, and machine-wide
 installed software; the signed-in user and Windows domain are also reported.
@@ -318,8 +319,13 @@ server URL:
   -AgentUpdatePublicKeyFile C:\secure\agent-update-public.pem `
   -ServerCertificateFile C:\secure\server.crt `
   -ServerUrl https://itam.example.com:8443 `
-  -Version 1.0.1
+  -Version 1.0.5
 ```
+
+You can also run `build-agent.ps1` without parameters and enter the paths when
+prompted. Provide the **public** `agent-update-public.pem` file path, not the
+private release-signing key. The script displays build errors and waits for
+Enter before closing; pass `-NoPause` when running it from automation.
 
 `ServerCertificateFile` must be a single public PEM X.509 certificate whose
 SAN covers the build-time server URL. The build rejects private-key material,
@@ -363,6 +369,14 @@ opens. Closing the status window hides it while leaving the tray icon active;
 exiting the tray app stops only the UI, not the Windows service. The tray app
 starts automatically at the next interactive sign-in; launch
 `Tray\ITAM.WindowsAgent.Tray.exe` from the install folder to open it sooner.
+The tray status combines service health and server reachability. Its **About**
+section reads the installed service assembly version from the service's
+registered executable, and **Search for updates** asks the running service to
+check the configured release immediately. The web console confirms installation
+only after the new version reports its first heartbeat.
+System logs are retained for 90 days. The backend prunes older records in
+batches at startup and once per day to keep the database from accumulating
+unbounded request and error history.
 
 The server URL must be HTTPS with a certificate trusted by Windows. HTTP is
 allowed only for loopback development. The current production workflow
@@ -377,31 +391,46 @@ the service account. An installation ID can enroll only once, preventing an
 unauthenticated re-enrollment from replacing an existing agent credential.
 The admin console can disable an agent and reject its credential.
 
-On enrollment and every six hours, the Agent also writes its complete inventory
-to the same device, hardware, disk, and installed-software tables used by the
-PowerShell collector. Apply the checked-in Prisma migrations before deploying
+On enrollment and when an administrator requests a scan, the Agent writes its
+complete inventory to the same device, hardware, disk, and installed-software
+tables used by the PowerShell collector. The inventory page provides **Scan for
+all** and **Scan selected** controls for enabled Agents. Offline Agents keep the
+request until they reconnect; batch scans are staggered over up to 15 minutes
+to reduce network load. Apply the checked-in Prisma migrations before deploying
 the backend update. New builds identify laptop/PC form factor and report
 physical disk model type, serial number, capacity, and free space.
 
-The installed server URL can be changed locally in
-`HKLM\SOFTWARE\ITAM\WindowsAgent\ServerUrl`, but use the included
-`Change-ITAMAgentServer.ps1` helper so the change is authorized. In the Agent
-console, create a one-time server-change credential for the target device.
-On that device, open an elevated PowerShell window and run:
+Set an Agent management password in the web console before changing the
+installed server URL. The password is stored as a salted scrypt hash and is
+required to change the server URL, enable/disable or remove an Agent, and publish
+an update. On the target device, open an elevated PowerShell window and run:
 
 ```powershell
 .\Change-ITAMAgentServer.ps1 -ServerUrl https://new-itam.example.com:8443
 ```
 
-The helper prompts for the credential without echoing it, validates it with
-the current server over HTTPS, and only then updates the URL and restarts the
-service. If the new URL points to a different database, the Agent automatically
+The helper prompts for the management password without echoing it, validates it
+with the current server over HTTPS, and only then updates the URL and restarts
+the service. If the new URL points to a different database, the Agent automatically
 enrolls there and receives a new per-agent credential; if it is the same
-database, its existing credential continues to work. Credentials are bound to one
-registered Agent, stored hashed, usable once, and expire after 15 minutes.
-The new server URL must be an HTTPS origin trusted by Windows. The web console
-can disable an Agent, which also prevents issuing or using a server-change
-credential.
+database, its existing credential continues to work. The new server URL must be
+an HTTPS origin trusted by Windows. Updates can be published to all enabled
+Agents or to a selected set; a targeted release is only offered to and
+downloadable by those selected Agents. Targeted releases are held until an
+administrator clicks **ابدأ التحديث** beside an individual device in the
+Agent update table. The Agent receives that approval on its next heartbeat
+(normally within one minute); offline devices keep the authorization until
+they reconnect. Approve the next device after the previous one reports the
+new version installed to run a controlled sequential rollout.
+
+Agent update progress is reported to the server as the package becomes
+available, downloads, passes hash/signature verification, and enters
+installation. The System Logs page shows the current status for recent Agents
+and records failed updates as system errors. An installation is marked
+successful only after the new Agent version checks in; a device that stops
+reporting during installation is shown with a potentially stale status.
+Deployment applies the additive
+`20261124140000_agent_update_status` migration before starting the backend.
 
 #### Deploying through Group Policy
 
@@ -423,6 +452,11 @@ only its own credential and inventory access. Keep the enrollment endpoint
 reachable only on networks where you intend to install agents, since machines
 outside that trust boundary can also attempt to register themselves.
 
+The Windows Agent reports usable IPv4 and IPv6 addresses from active network
+interfaces. The console shows them on both the connected-Agent list and device
+inventory; loopback, link-local IPv6, and IPv4 auto-configuration addresses are
+excluded.
+
 To publish an update, increment the MSI version, rebuild it, and sign the
 exact MSI bytes with the offline private key:
 
@@ -431,12 +465,26 @@ openssl dgst -sha256 -sign agent-release-private.pem -out agent.msi.sig agent.ms
 openssl base64 -A -in agent.msi.sig -out agent.msi.sig.txt
 ```
 
-Upload the MSI and `.sig.txt` from the web console. The server verifies the
-detached RSA/SHA-256 signature before saving the package. Agents check for
-releases every ten minutes, download over HTTPS, verify both SHA-256 and the
-signature against the embedded public key, and only then invoke Windows
-Installer. Do not publish private signing keys or MSI files containing
-secrets in source control. Authenticode-signing the MSI
+Open **Agent update**, then upload the MSI and `.sig.txt`. The server verifies the
+detached RSA/SHA-256 signature before saving the package. Preserve this release
+contract when changing the Agent or server: use the same release-signing key
+pair, embed its public key in the Agent, sign the exact MSI bytes with the
+matching private key, and upload the MSI with its matching Base64 `.sig.txt`.
+The server validates the signature at upload; each Agent verifies both SHA-256
+and the signature against its embedded public key before running the installer.
+Do not replace this flow with an unsigned upload or change the signature format
+without coordinating the server and every Agent release.
+
+Agents check for a release immediately when the service starts and then hourly.
+When an Agent detects a newer release, it waits a random interval of up to one
+hour before downloading, spreading package traffic across the rollout window.
+The hourly check is lightweight; heartbeats continue every minute. A powered-off
+Agent checks immediately after its service starts again, regardless of how long
+it was offline. The tray UI may require the next user sign-in to show the
+updated interface; Windows itself does not need to restart.
+
+Do not publish private signing keys or MSI files containing secrets in source
+control. Authenticode-signing the MSI
 with your organization’s Windows code-signing certificate is also recommended.
 
 The MSI installer itself is a Windows artifact and must be built and tested on
@@ -472,7 +520,8 @@ Production deployment:
   checked-out commit, then deploys those immutable commit-tagged images.
 - Backs up PostgreSQL before applying Prisma migrations.
 - Applies migrations before starting the application and verifies that the
-  ticket-number, tracked-asset, and Agent form-factor schema is present.
+  ticket-number, tracked-asset, Agent form-factor, and Agent update-status
+  schema is present.
 - Fails before starting the backend if the migrations are missing or the
   database schema does not match the application release.
 - Does not run `prisma db push` against the production database.
@@ -502,7 +551,14 @@ changes.
 - `POST /api/v1/windows-agent/enroll` — One-time-token enrollment for the new
   Windows Agent.
 - `/api/v1/windows-agent/heartbeat` — Per-agent authenticated heartbeat and
-  inventory snapshot.
+  lightweight identity/status update; it returns a pending scan command when
+  requested.
+- `POST /api/v1/windows-agent/inventory-scan` — Per-agent authenticated
+  full-inventory response to an outstanding scan request.
+- `POST /api/v1/windows-agent/inventory-scan/failure` — Per-agent authenticated
+  report of a failed requested scan.
+- `POST /api/v1/agent-management/scans` — Admin-only request to scan all enabled
+  Agents or the selected Agent IDs.
 
 Example request sequence:
 

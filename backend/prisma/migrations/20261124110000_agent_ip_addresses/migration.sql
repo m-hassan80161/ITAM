@@ -1,0 +1,5 @@
+ALTER TABLE "Device"
+ADD COLUMN "ipAddresses" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
+
+ALTER TABLE "WindowsAgent"
+ADD COLUMN "ipAddresses" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];

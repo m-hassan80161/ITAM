@@ -55,8 +55,13 @@ export const authApi = {
     fullName: string;
     password: string;
     branch: string;
+    department: string;
     phone?: string;
   }) => api.post("/auth/registration/complete", registration),
+  requestPasswordReset: (email: string) =>
+    api.post("/auth/password-reset/request", { email }),
+  completePasswordReset: (input: { email: string; code: string; password: string }) =>
+    api.post("/auth/password-reset/complete", input),
   me: () => api.get("/auth/me"),
   logout: () => api.post("/auth/logout"),
   settings: () => api.get("/auth/settings"),
@@ -115,6 +120,7 @@ export interface AppUser {
   username: string;
   fullName: string;
   phone?: string | null;
+  department?: string | null;
   role: UserRole;
   authProvider?: "LOCAL" | "CPANEL";
   branch: string | null;
@@ -172,6 +178,7 @@ export interface Ticket {
   remoteSupportType: RemoteSupportType | null;
   remoteSupportId: string | null;
   branch: string;
+  department: string;
   requesterId: string | null;
   requesterName: string;
   requesterEmail: string | null;
@@ -270,8 +277,14 @@ export const inventoryApi = {
   removeComponent: (deviceId: string, componentId: string) =>
     api.delete(`/inventory/${deviceId}/components/${componentId}`),
   ingest: (payload: any) => api.post("/inventory", payload),
-  exportDevices: (branch?: string) =>
-    api.get<ExportDevice[]>("/inventory/export", { params: branch ? { branch } : {} }),
+  exportDevices: (branch?: string, softwareName?: string, computerName?: string) =>
+    api.get<ExportDevice[]>("/inventory/export", {
+      params: {
+        branch: branch || undefined,
+        softwareName: softwareName?.trim() || undefined,
+        computerName: computerName?.trim() || undefined,
+      },
+    }),
   branchPatterns: () => api.get<BranchPattern[]>("/inventory/branch-patterns"),
   branches: () => api.get<Array<{ name: string }>>("/inventory/branches"),
   createBranch: (name: string) => api.post<{ name: string }>("/inventory/branches", { name }),
@@ -294,6 +307,7 @@ export interface BranchPattern {
 export interface InventoryListItem {
   id: string;
   computerName: string;
+  ipAddresses: string[];
   loggedInUser?: string | null;
   osName?: string | null;
   osVersion?: string | null;
@@ -407,14 +421,22 @@ export interface WindowsAgent {
   id: string;
   computerName: string;
   primaryMac: string | null;
-  macAddresses: string[];
+  ipAddresses: string[];
   loggedInUser: string | null;
   domain: string | null;
   osName: string | null;
   osVersion: string | null;
   agentVersion: string;
+  updateStatus: string;
+  updateTargetVersion: string | null;
+  updateMessage: string | null;
+  updateStatusAt: string | null;
   lastSeenAt: string;
   lastInventoryAt: string | null;
+  scanStatus: "IDLE" | "QUEUED" | "SCANNING" | "COMPLETED" | "FAILED";
+  scanMessage: string | null;
+  scanStatusAt: string | null;
+  scanRequestedAt: string | null;
   isEnabled: boolean;
   enrolledAt: string;
   online: boolean;
@@ -425,6 +447,9 @@ export interface WindowsAgentRelease {
   notes?: string;
   sha256?: string;
   publishedAt?: string;
+  targetAll?: boolean;
+  targetAgentIds?: string[];
+  targets?: Array<{ id: string; computerName: string; approvedAt?: string | null }>;
 }
 
 export const assetsApi = {
@@ -487,24 +512,40 @@ export const assetsApi = {
 
 export const windowsAgentApi = {
   list: () => api.get<WindowsAgent[]>("/agent-management"),
-  createServerChangeCredential: (id: string) =>
-    api.post<{ credential: string; expiresAt: string }>(
-      `/agent-management/${id}/server-change-credentials`,
-    ),
-  setEnabled: (id: string, isEnabled: boolean) =>
-    api.patch<{ id: string; isEnabled: boolean }>(`/agent-management/${id}/enabled`, { isEnabled }),
+  requestInventoryScans: (agentIds?: string[]) =>
+    api.post<{ queued: number; skipped: number; staggeredForMinutes: number }>("/agent-management/scans", {
+      ...(agentIds ? { agentIds } : {}),
+    }),
+  configurationPasswordStatus: () =>
+    api.get<{ configured: boolean }>("/agent-management/configuration-password/status"),
+  setConfigurationPassword: (password: string, confirmation: string) =>
+    api.put<{ configured: boolean }>("/agent-management/configuration-password", { password, confirmation }),
+  setEnabled: (id: string, isEnabled: boolean, password: string) =>
+    api.patch<{ id: string; isEnabled: boolean }>(`/agent-management/${id}/enabled`, { isEnabled, password }),
+  delete: (id: string, password: string) =>
+    api.post<{ id: string; isDeleted: boolean }>(`/agent-management/${id}/delete`, { password }),
   latestRelease: () => api.get<WindowsAgentRelease>("/agent-management/releases/latest"),
+  startTargetedUpdate: (version: string, agentId: string) =>
+    api.post<{ id: string; updateStatus: string; updateTargetVersion: string }>(
+      `/agent-management/releases/${encodeURIComponent(version)}/targets/${encodeURIComponent(agentId)}/start`,
+    ),
   publishRelease: async (input: {
     packageFile: File;
     signatureFile: File;
     version: string;
     notes?: string;
+    password: string;
+    targetAll: boolean;
+    targetAgentIds: string[];
   }) => {
     const form = new FormData();
     form.append("package", input.packageFile);
     form.append("version", input.version);
     form.append("notes", input.notes ?? "");
     form.append("signature", await input.signatureFile.text());
+    form.append("password", input.password);
+    form.append("targetAll", String(input.targetAll));
+    form.append("targetAgentIds", JSON.stringify(input.targetAgentIds));
     return api.post<WindowsAgentRelease>("/agent-management/releases", form, {
       headers: { "Content-Type": "multipart/form-data" },
     });
@@ -514,6 +555,7 @@ export const windowsAgentApi = {
 export interface ExportDevice {
   id: string;
   computerName: string;
+  ipAddresses: string[];
   domain: string | null;
   branch: string | null;
   osName: string | null;

@@ -6,6 +6,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Req,
   UploadedFile,
   UseGuards,
@@ -18,6 +19,7 @@ import { UserRole } from "@prisma/client";
 import { AuthenticatedUser } from "../auth/authenticated-user";
 import { Roles } from "../auth/roles.decorator";
 import { RolesGuard } from "../auth/roles.guard";
+import { SetAgentConfigurationPasswordDto } from "./dto/set-agent-configuration-password.dto";
 import { WindowsAgentService } from "./windows-agent.service";
 
 interface AuthenticatedRequest extends Request {
@@ -36,26 +38,66 @@ export class WindowsAgentManagementController {
     return this.windowsAgentService.listAgents();
   }
 
+  @Post("scans")
+  requestInventoryScans(@Body() body: { agentIds?: unknown } | undefined) {
+    const agentIds = body?.agentIds;
+    if (agentIds !== undefined &&
+      (!Array.isArray(agentIds) || agentIds.some((id) => typeof id !== "string"))) {
+      throw new BadRequestException("agentIds must be an array of strings");
+    }
+    return this.windowsAgentService.requestInventoryScans(
+      agentIds === undefined ? undefined : agentIds,
+    );
+  }
+
+  @Get("configuration-password/status")
+  configurationPasswordStatus() {
+    return this.windowsAgentService.configurationPasswordStatus();
+  }
+
+  @Put("configuration-password")
+  setConfigurationPassword(
+    @Body() dto: SetAgentConfigurationPasswordDto,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    if (!request.user) throw new BadRequestException("Authentication required");
+    return this.windowsAgentService.setConfigurationPassword(
+      dto.password,
+      dto.confirmation,
+      request.user.id,
+    );
+  }
+
   @Get("releases/latest")
   latestRelease() {
     return this.windowsAgentService.latestRelease();
   }
 
-  @Post(":id/server-change-credentials")
-  createServerChangeCredential(
-    @Param("id") id: string,
-    @Req() request: AuthenticatedRequest,
+  @Post("releases/:version/targets/:agentId/start")
+  startTargetedUpdate(
+    @Param("version") version: string,
+    @Param("agentId") agentId: string,
   ) {
-    if (!request.user) throw new BadRequestException("Authentication required");
-    return this.windowsAgentService.createServerChangeCredential(id, request.user.id);
+    return this.windowsAgentService.startTargetedUpdate(version, agentId);
   }
 
   @Patch(":id/enabled")
-  setEnabled(@Param("id") id: string, @Body("isEnabled") isEnabled: unknown) {
-    if (typeof isEnabled !== "boolean") {
-      throw new BadRequestException("isEnabled must be a boolean");
+  setEnabled(
+    @Param("id") id: string,
+    @Body() body: { isEnabled?: unknown; password?: unknown } | undefined,
+  ) {
+    if (!body || typeof body.isEnabled !== "boolean" || typeof body.password !== "string") {
+      throw new BadRequestException("isEnabled and password are required");
     }
-    return this.windowsAgentService.setAgentEnabled(id, isEnabled);
+    return this.windowsAgentService.setAgentEnabled(id, body.isEnabled, body.password);
+  }
+
+  @Post(":id/delete")
+  deleteAgent(@Param("id") id: string, @Body("password") password: unknown) {
+    if (typeof password !== "string") {
+      throw new BadRequestException("password is required");
+    }
+    return this.windowsAgentService.deleteAgent(id, password);
   }
 
   @Post("releases")
@@ -74,10 +116,40 @@ export class WindowsAgentManagementController {
     @Body("version") version: string,
     @Body("notes") notes: string | undefined,
     @Body("signature") signature: string,
+    @Body("password") password: string,
+    @Body("targetAll") targetAllValue: unknown,
+    @Body("targetAgentIds") targetAgentIdsValue: unknown,
     @UploadedFile() file?: { originalname: string; size: number; buffer: Buffer },
   ) {
     if (!request.user) throw new BadRequestException("Authentication required");
     if (!file) throw new BadRequestException("An MSI package is required");
-    return this.windowsAgentService.publishRelease(file, version, notes, signature, request.user.fullName);
+    const targetAll = targetAllValue === "true" || targetAllValue === true
+      ? true
+      : targetAllValue === "false" || targetAllValue === false
+        ? false
+        : undefined;
+    if (targetAll === undefined) throw new BadRequestException("targetAll must be true or false");
+    let targetAgentIds: string[];
+    try {
+      const parsed = typeof targetAgentIdsValue === "string"
+        ? JSON.parse(targetAgentIdsValue)
+        : targetAgentIdsValue;
+      if (!Array.isArray(parsed) || parsed.some((id) => typeof id !== "string")) {
+        throw new Error("Invalid target IDs");
+      }
+      targetAgentIds = parsed;
+    } catch {
+      throw new BadRequestException("targetAgentIds must be a JSON array of Agent IDs");
+    }
+    return this.windowsAgentService.publishRelease(
+      file,
+      version,
+      notes,
+      signature,
+      request.user.fullName,
+      password,
+      targetAll,
+      targetAgentIds,
+    );
   }
 }

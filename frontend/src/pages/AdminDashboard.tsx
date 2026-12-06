@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { AppUser, Ticket, TicketCategory, TicketPriority, TicketStatus } from "../lib/api";
+import { AppUser, authApi, ManagedAdmin, Ticket, TicketCategory, TicketPriority, TicketStatus } from "../lib/api";
 import { TicketFilters, ticketsApi } from "../lib/ticketsApi";
 import { TicketCard } from "../components/TicketCard";
-import { ManagedAdmin } from "../lib/api";
+import { EmptyState, ErrorState, PageHeader, Skeleton } from "../components/Ui";
+import { useLanguage } from "../lib/locale";
+import { usePagination } from "../hooks/usePagination";
+import { Pagination } from "../components/ui/Pagination";
 
 interface AdminDashboardProps {
   user: AppUser;
@@ -12,8 +15,30 @@ interface AdminDashboardProps {
 const priorities: TicketPriority[] = ["LOW", "MEDIUM", "HIGH", "URGENT"];
 const categories: TicketCategory[] = ["HARDWARE", "SOFTWARE", "NETWORK", "PRINTER", "OTHER"];
 const statuses: TicketStatus[] = ["OPEN", "IN_PROGRESS", "WAITING_USER"];
+const priorityLabels: Record<TicketPriority, [string, string]> = {
+  LOW: ["منخفضة", "Low"],
+  MEDIUM: ["متوسطة", "Medium"],
+  HIGH: ["عالية", "High"],
+  URGENT: ["عاجلة", "Urgent"],
+};
+const categoryLabels: Record<TicketCategory, [string, string]> = {
+  HARDWARE: ["أجهزة", "Hardware"],
+  SOFTWARE: ["برامج", "Software"],
+  NETWORK: ["شبكة", "Network"],
+  PRINTER: ["طابعة", "Printer"],
+  OTHER: ["أخرى", "Other"],
+};
+const statusLabels: Record<TicketStatus, [string, string]> = {
+  OPEN: ["مفتوحة", "Open"],
+  IN_PROGRESS: ["قيد المعالجة", "In Progress"],
+  WAITING_USER: ["بانتظار الموظف", "Waiting for User"],
+  RESOLVED: ["مغلقة", "Closed"],
+  CLOSED: ["مغلقة", "Closed"],
+};
 
 export function AdminDashboard({ user }: AdminDashboardProps) {
+  const { isEnglish } = useLanguage();
+  const text = (arabic: string, english: string) => isEnglish ? english : arabic;
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [dashboard, setDashboard] = useState({
     branch: null as string | null,
@@ -28,8 +53,10 @@ export function AdminDashboard({ user }: AdminDashboardProps) {
   const [category, setCategory] = useState<TicketCategory | "">("");
   const [sortBy, setSortBy] = useState<TicketFilters["sortBy"]>("ticketNumber");
   const [sortOrder, setSortOrder] = useState<TicketFilters["sortOrder"]>("desc");
-  const [skip, setSkip] = useState(0);
   const [total, setTotal] = useState(0);
+  const [supportAdmins, setSupportAdmins] = useState<ManagedAdmin[]>([]);
+  const [supportAdminsError, setSupportAdminsError] = useState("");
+  const [supportAdminsLoading, setSupportAdminsLoading] = useState(false);
   const [transferTargets, setTransferTargets] = useState<Array<Pick<ManagedAdmin, "id" | "username" | "fullName" | "branch">>>([]);
   const [transferInbox, setTransferInbox] = useState<Array<{
     id: string;
@@ -41,14 +68,45 @@ export function AdminDashboard({ user }: AdminDashboardProps) {
   }>>([]);
   const [transferTargetByTicket, setTransferTargetByTicket] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [newOpenTickets, setNewOpenTickets] = useState(0);
   const [loading, setLoading] = useState(true);
   const [showTickets, setShowTickets] = useState(true);
   const [closedOnly, setClosedOnly] = useState(false);
   const previousOpen = useRef<number | null>(null);
+  const transferPagination = usePagination(transferInbox, {
+    storageKey: "admin-transfer-inbox",
+    defaultSize: 10,
+    queryKey: "adminTransfers",
+  });
+  const ticketPagination = usePagination(tickets, {
+    storageKey: "admin-tickets",
+    defaultSize: 10,
+    total,
+    serverSide: true,
+    queryKey: "adminTickets",
+  });
+  const skip = (ticketPagination.page - 1) * ticketPagination.pageSize;
+
+  const loadSupportAdmins = useCallback(async () => {
+    if (user.role !== "SUPER_ADMIN") return;
+    setSupportAdminsLoading(true);
+    setSupportAdminsError("");
+    try {
+      const { data } = await authApi.admins();
+      setSupportAdmins(data.filter((admin) => admin.isActive));
+    } catch {
+      setSupportAdminsError(
+        isEnglish ? "Unable to load support administrators." : "تعذر تحميل مسؤولي الدعم.",
+      );
+    } finally {
+      setSupportAdminsLoading(false);
+    }
+  }, [isEnglish, user.role]);
 
   const loadData = useCallback(async () => {
     setError("");
+    setLoadError("");
     const filters = {
       status: status || undefined,
       priority: priority || undefined,
@@ -57,7 +115,7 @@ export function AdminDashboard({ user }: AdminDashboardProps) {
       sortBy,
       sortOrder,
       skip,
-      take: 25,
+      take: ticketPagination.pageSize,
     } satisfies TicketFilters;
     try {
       const listCall = user.role === "ADMIN"
@@ -79,11 +137,16 @@ export function AdminDashboard({ user }: AdminDashboardProps) {
       setTransferInbox(inboxResponse.data);
       setTransferTargets(targetsResponse.data);
     } catch {
-      setError("تعذر تحميل تيكتس الفرع أو إحصائياته.");
+      setLoadError("branch-load-error");
     } finally {
       setLoading(false);
     }
-  }, [category, closedOnly, priority, skip, sortBy, sortOrder, status, user.branch, user.role]);
+  }, [category, closedOnly, priority, skip, sortBy, sortOrder, status, ticketPagination.pageSize, user.branch, user.role]);
+
+  const retryLoad = () => {
+    setLoading(true);
+    void loadData();
+  };
 
   useEffect(() => {
     void loadData();
@@ -91,12 +154,16 @@ export function AdminDashboard({ user }: AdminDashboardProps) {
     return () => window.clearInterval(interval);
   }, [loadData]);
 
+  useEffect(() => {
+    void loadSupportAdmins();
+  }, [loadSupportAdmins]);
+
   const cards = [
-    ["مفتوحة", dashboard.open],
-    ["قيد المعالجة", dashboard.inProgress],
-    ["بانتظار الموظف", dashboard.waitingUser],
-    ["أولوية عالية", dashboard.high],
-    ["عاجلة", dashboard.urgent],
+    [text("مفتوحة", "Open"), dashboard.open],
+    [text("قيد المعالجة", "In Progress"), dashboard.inProgress],
+    [text("بانتظار الموظف", "Awaiting User"), dashboard.waitingUser],
+    [text("أولوية عالية", "High Priority"), dashboard.high],
+    [text("عاجلة", "Urgent"), dashboard.urgent],
   ];
 
   const transferTicket = async (ticket: Ticket) => {
@@ -108,7 +175,7 @@ export function AdminDashboard({ user }: AdminDashboardProps) {
       setTransferTargetByTicket((current) => ({ ...current, [ticket.id]: "" }));
       await loadData();
     } catch {
-      setError("تعذر إرسال طلب النقل إلى الأدمن المحدد.");
+      setError(text("تعذر إرسال طلب النقل إلى الأدمن المحدد.", "Unable to send the transfer request to the selected administrator."));
     }
   };
 
@@ -118,18 +185,18 @@ export function AdminDashboard({ user }: AdminDashboardProps) {
       await ticketsApi.respondToTransfer(requestId, approve);
       await loadData();
     } catch {
-      setError("تعذر الرد على طلب نقل التيكت.");
+      setError(text("تعذر الرد على طلب نقل التيكت.", "Unable to respond to the ticket transfer request."));
     }
   };
 
   return (
     <section className="space-y-6">
-      <header>
-        <h1 className="text-3xl font-bold">إدارة تيكتس الفرع</h1>
-        <p className="mt-2 text-slate-600">الفرع: {dashboard.branch ?? user.branch ?? "كل الفروع"}</p>
-        <div className="mt-3 flex flex-wrap gap-2">
+      <PageHeader
+        title={text("إدارة تيكتس الفرع", "Branch Ticket Management")}
+        description={text(`الفرع: ${dashboard.branch ?? user.branch ?? "كل الفروع"}`, `Branch: ${dashboard.branch ?? user.branch ?? "All branches"}`)}
+        actions={<>
           <Link to="/admin/tickets/new" className="rounded bg-blue-700 px-4 py-2 text-white hover:bg-blue-800">
-            فتح تيكت لموظف
+            {text("فتح تيكت لموظف", "Create a Ticket for an Employee")}
           </Link>
           <button
             type="button"
@@ -137,109 +204,130 @@ export function AdminDashboard({ user }: AdminDashboardProps) {
             onClick={() => setShowTickets((visible) => !visible)}
             className="rounded border px-4 py-2 hover:bg-slate-50"
           >
-            {showTickets ? "إخفاء التيكتس المعروضة" : "عرض التيكتس"}
+            {showTickets ? text("إخفاء التيكتس المعروضة", "Hide tickets") : text("عرض التيكتس", "Show tickets")}
           </button>
-        </div>
-      </header>
+        </>}
+      />
+      {loadError && <ErrorState description={text("تعذر تحميل تيكتس الفرع أو إحصائياته.", "Unable to load branch tickets or statistics.")} onRetry={retryLoad} />}
+      {user.role === "SUPER_ADMIN" && supportAdminsError && (
+        <ErrorState
+          description={supportAdminsError}
+          onRetry={() => void loadSupportAdmins()}
+        />
+      )}
       {error && <p role="alert" className="rounded bg-red-100 p-3 text-red-800">{error}</p>}
       {newOpenTickets > 0 && (
         <p role="status" className="rounded bg-amber-100 p-3 text-amber-900">
-          وصل {newOpenTickets} طلب جديد إلى نطاق الفرع خلال آخر تحديث.
+          {text(`وصل ${newOpenTickets} طلب جديد إلى نطاق الفرع خلال آخر تحديث.`, `${newOpenTickets} new ticket${newOpenTickets === 1 ? "" : "s"} arrived for this branch during the last refresh.`)}
         </p>
       )}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         {cards.map(([label, value]) => (
-          <div key={label} className="rounded-lg bg-white p-5 shadow">
+          <div key={label} className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <p className="text-sm text-slate-500">{label}</p>
             <p className="mt-2 text-3xl font-bold text-blue-800">{value}</p>
           </div>
         ))}
       </div>
       {user.role === "ADMIN" && transferInbox.length > 0 && (
-        <section className="space-y-3 rounded-lg border border-amber-200 bg-amber-50 p-5">
-          <h2 className="text-lg font-semibold">تيكتات بانتظار تأكيد استلامك ({transferInbox.length})</h2>
-          {transferInbox.map((request) => (
-            <article key={request.id} className="flex flex-wrap items-center justify-between gap-3 rounded bg-white p-4">
+        <section className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4 sm:p-5">
+          <h2 className="text-lg font-semibold">{text(`تيكتات بانتظار تأكيد استلامك (${transferInbox.length})`, `Tickets Awaiting Your Acceptance (${transferInbox.length})`)}</h2>
+          {transferPagination.pageItems.map((request) => (
+            <article key={request.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-100 bg-white p-4">
               <div>
                 <p className="font-semibold">{request.ticket.title} · {request.ticket.branch}</p>
                 <p className="text-sm text-slate-600">
-                  من {request.requesterName} ({request.requesterUsername}) · {new Date(request.createdAt).toLocaleString()}
+                  {text("من", "From")} {request.requesterName} (<bdi dir="ltr">{request.requesterUsername}</bdi>) · {new Date(request.createdAt).toLocaleString(isEnglish ? "en-US" : undefined)}
                 </p>
                 {request.message && <p className="mt-1 text-sm">{request.message}</p>}
               </div>
-              <div className="flex gap-2">
-                <button onClick={() => void respondToTransfer(request.id, true)} className="rounded bg-green-700 px-3 py-1 text-white">تأكيد استلام التيكت</button>
-                <button onClick={() => void respondToTransfer(request.id, false)} className="rounded border border-red-300 px-3 py-1 text-red-700">رفض الاستلام</button>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={() => void respondToTransfer(request.id, true)} className="min-h-11 rounded-lg bg-green-700 px-4 py-2 text-white hover:bg-green-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-green-700">{text("تأكيد استلام التيكت", "Accept Ticket")}</button>
+                <button type="button" onClick={() => void respondToTransfer(request.id, false)} className="min-h-11 rounded-lg border border-red-300 px-4 py-2 text-red-800 hover:bg-red-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700">{text("رفض الاستلام", "Decline")}</button>
               </div>
             </article>
           ))}
+          <Pagination
+            page={transferPagination.page}
+            pageCount={transferPagination.pageCount}
+            pageSize={transferPagination.pageSize}
+            total={transferPagination.total}
+            from={transferPagination.from}
+            to={transferPagination.to}
+            onPage={transferPagination.setPage}
+            onPageSize={transferPagination.setPageSize}
+          />
         </section>
       )}
       {showTickets && <>
-      <div className="flex gap-2" role="tablist" aria-label="تقسيم التيكتس">
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label={text("تقسيم التيكتس", "Ticket views")}>
         <button
           role="tab"
           aria-selected={!closedOnly}
-          onClick={() => { setClosedOnly(false); setStatus(""); setSkip(0); }}
-          className={`rounded px-4 py-2 ${!closedOnly ? "bg-blue-700 text-white" : "border bg-white"}`}
-        >التيكتس الفعالة</button>
+          onClick={() => { setClosedOnly(false); setStatus(""); ticketPagination.setPage(1); }}
+          className={`min-h-11 rounded-lg px-4 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${!closedOnly ? "bg-blue-700 text-white" : "border border-slate-300 bg-white hover:bg-slate-50"}`}
+        >{text("التيكتس الفعالة", "Active Tickets")}</button>
         <button
           role="tab"
           aria-selected={closedOnly}
-          onClick={() => { setClosedOnly(true); setStatus(""); setSkip(0); }}
-          className={`rounded px-4 py-2 ${closedOnly ? "bg-slate-700 text-white" : "border bg-white"}`}
-        >الأرشيف · المغلقة</button>
+          onClick={() => { setClosedOnly(true); setStatus(""); ticketPagination.setPage(1); }}
+          className={`min-h-11 rounded-lg px-4 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700 ${closedOnly ? "bg-slate-700 text-white" : "border border-slate-300 bg-white hover:bg-slate-50"}`}
+        >{text("الأرشيف · المغلقة", "Archive · Closed")}</button>
       </div>
-      <div className="grid gap-3 rounded-lg bg-white p-4 shadow sm:grid-cols-2 lg:grid-cols-5">
-        <select aria-label="تصفية الحالة" disabled={closedOnly} value={status} onChange={(event) => { setSkip(0); setStatus(event.target.value as TicketStatus | ""); }} className="rounded border px-3 py-2 disabled:bg-slate-100">
-          <option value="">{closedOnly ? "الأرشيف: مغلقة" : "كل الحالات"}</option>
-          {statuses.map((value) => <option key={value}>{value}</option>)}
+      <div className="grid gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-2 lg:grid-cols-5">
+        <select dir="ltr" aria-label={text("تصفية الحالة", "Filter by status")} disabled={closedOnly} value={status} onChange={(event) => { ticketPagination.setPage(1); setStatus(event.target.value as TicketStatus | ""); }} className="min-h-11 rounded-lg border border-slate-300 px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:bg-slate-100">
+          <option value="">{closedOnly ? text("الأرشيف: مغلقة", "Archive: Closed") : text("كل الحالات", "All statuses")}</option>
+          {statuses.map((value) => <option key={value} value={value}>{text(...statusLabels[value])}</option>)}
         </select>
-        <select aria-label="تصفية الأولوية" value={priority} onChange={(event) => { setSkip(0); setPriority(event.target.value as TicketPriority | ""); }} className="rounded border px-3 py-2">
-          <option value="">كل الأولويات</option>
-          {priorities.map((value) => <option key={value}>{value}</option>)}
+        <select dir="ltr" aria-label={text("تصفية الأولوية", "Filter by priority")} value={priority} onChange={(event) => { ticketPagination.setPage(1); setPriority(event.target.value as TicketPriority | ""); }} className="min-h-11 rounded-lg border border-slate-300 px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">
+          <option value="">{text("كل الأولويات", "All priorities")}</option>
+          {priorities.map((value) => <option key={value} value={value}>{text(...priorityLabels[value])}</option>)}
         </select>
-        <select aria-label="تصفية التصنيف" value={category} onChange={(event) => { setSkip(0); setCategory(event.target.value as TicketCategory | ""); }} className="rounded border px-3 py-2">
-          <option value="">كل التصنيفات</option>
-          {categories.map((value) => <option key={value}>{value}</option>)}
+        <select dir="ltr" aria-label={text("تصفية التصنيف", "Filter by category")} value={category} onChange={(event) => { ticketPagination.setPage(1); setCategory(event.target.value as TicketCategory | ""); }} className="min-h-11 rounded-lg border border-slate-300 px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">
+          <option value="">{text("كل التصنيفات", "All categories")}</option>
+          {categories.map((value) => <option key={value} value={value}>{text(...categoryLabels[value])}</option>)}
         </select>
-        <select aria-label="ترتيب حسب" value={sortBy} onChange={(event) => setSortBy(event.target.value as TicketFilters["sortBy"])} className="rounded border px-3 py-2">
-          <option value="ticketNumber">رقم التيكت</option>
-          <option value="createdAt">تاريخ الإنشاء</option>
-          <option value="priority">الأولوية</option>
+        <select aria-label={text("ترتيب حسب", "Sort by")} value={sortBy} onChange={(event) => { ticketPagination.setPage(1); setSortBy(event.target.value as TicketFilters["sortBy"]); }} className="min-h-11 rounded-lg border border-slate-300 px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">
+          <option value="ticketNumber">{text("رقم التيكت", "Ticket Number")}</option>
+          <option value="createdAt">{text("تاريخ الإنشاء", "Creation Date")}</option>
+          <option value="priority">{text("الأولوية", "Priority")}</option>
         </select>
-        <select aria-label="اتجاه الترتيب" value={sortOrder} onChange={(event) => setSortOrder(event.target.value as TicketFilters["sortOrder"])} className="rounded border px-3 py-2">
-          <option value="desc">تنازلي</option>
-          <option value="asc">تصاعدي</option>
+        <select aria-label={text("اتجاه الترتيب", "Sort direction")} value={sortOrder} onChange={(event) => { ticketPagination.setPage(1); setSortOrder(event.target.value as TicketFilters["sortOrder"]); }} className="min-h-11 rounded-lg border border-slate-300 px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">
+          <option value="desc">{text("تنازلي", "Descending")}</option>
+          <option value="asc">{text("تصاعدي", "Ascending")}</option>
         </select>
       </div>
-      <div className="flex items-center justify-between">
-        <h2 className="text-xl font-semibold">{closedOnly ? "أرشيف التيكتس المغلقة" : "تيكتس الفرع"} ({total})</h2>
-        <div className="flex gap-2">
-          <button disabled={!skip} onClick={() => setSkip(Math.max(0, skip - 25))} className="rounded border px-3 py-1 disabled:opacity-50">السابق</button>
-          <button disabled={skip + tickets.length >= total} onClick={() => setSkip(skip + 25)} className="rounded border px-3 py-1 disabled:opacity-50">التالي</button>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-xl font-semibold">{closedOnly ? text("أرشيف التيكتس المغلقة", "Closed Tickets Archive") : text("تيكتس الفرع", "Branch Tickets")} ({total})</h2>
       </div>
-      {loading ? <p>جارٍ تحميل التيكتس...</p> : tickets.length === 0 ? (
-        <p className="rounded-lg bg-white p-6 text-slate-600 shadow">لا توجد تيكتس مطابقة.</p>
+      {loading ? <div className="ui-card p-5"><Skeleton label={text("جارٍ تحميل التيكتس...", "Loading tickets...")} /></div> : tickets.length === 0 ? (
+        <EmptyState title={text("لا توجد تيكتس مطابقة", "No matching tickets")} />
       ) : (
         <div className="space-y-4">
           {tickets.map((ticket) => (
             <div key={ticket.id} className="space-y-3">
-              <TicketCard ticket={ticket} user={user} mode="admin" onRefresh={loadData} onError={setError} />
+              <TicketCard
+                ticket={ticket}
+                user={user}
+                mode="admin"
+                assignableAdmins={supportAdmins}
+                assignableAdminsLoading={supportAdminsLoading}
+                onRefresh={loadData}
+                onError={setError}
+              />
               {user.role === "ADMIN" && (
                 <div className="flex flex-wrap items-center gap-2 rounded-lg bg-white p-3 shadow">
-                  <label className="text-sm">طلب نقل إلى أي أدمن (يتطلب موافقته)
+                  <label className="text-sm">{text("طلب نقل إلى أي أدمن (يتطلب موافقته)", "Transfer to an administrator (requires their approval)")}
                     <select
-                      aria-label={`أدمن مستلم للتيكت ${ticket.id}`}
+                      aria-label={text(`أدمن مستلم للتيكت ${ticket.id}`, `Ticket recipient administrator ${ticket.id}`)}
                       value={transferTargetByTicket[ticket.id] ?? ""}
                       onChange={(event) => setTransferTargetByTicket((current) => ({ ...current, [ticket.id]: event.target.value }))}
                       className="ml-2 rounded border px-2 py-1"
                     >
-                      <option value="">اختر الأدمن</option>
+                      <option value="">{text("اختر الأدمن", "Select an administrator")}</option>
                       {transferTargets.filter((target) => target.id !== user.id && target.id !== ticket.assignedAdminId).map((target) => (
                         <option key={target.id} value={target.id}>
-                          {target.fullName} ({target.branch ?? "بدون فرع"})
+                          {target.fullName} ({target.branch ?? text("بدون فرع", "No branch")})
                         </option>
                       ))}
                     </select>
@@ -249,9 +337,12 @@ export function AdminDashboard({ user }: AdminDashboardProps) {
                     onClick={() => void transferTicket(ticket)}
                     className="rounded border border-amber-700 px-3 py-1 text-amber-800 disabled:opacity-50"
                   >
-                    إرسال طلب نقل
+                    {text("إرسال طلب نقل", "Request Transfer")}
                   </button>
                 </div>
+              )}
+              {!loading && tickets.length > 0 && (
+                <Pagination {...ticketPagination} onPage={ticketPagination.setPage} onPageSize={ticketPagination.setPageSize} />
               )}
             </div>
           ))}

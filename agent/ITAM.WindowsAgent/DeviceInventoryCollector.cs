@@ -1,7 +1,9 @@
 using System.Globalization;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Management;
 using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using Microsoft.Extensions.Logging;
 using Microsoft.Win32;
 
@@ -28,6 +30,7 @@ public sealed class DeviceInventoryCollector
             .Select(address => string.Join(':', Enumerable.Range(0, 6).Select(index => address.Substring(index * 2, 2))).ToLowerInvariant())
             .Distinct(StringComparer.Ordinal)
             .ToArray();
+        var ipAddresses = CollectIpAddresses();
 
         using var osKey = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
         var osName = osKey?.GetValue("ProductName") as string ?? "Windows";
@@ -42,7 +45,8 @@ public sealed class DeviceInventoryCollector
             osName,
             string.IsNullOrWhiteSpace(osVersion) ? Environment.OSVersion.Version.ToString() : osVersion,
             agentVersion,
-            macAddresses);
+            macAddresses,
+            ipAddresses);
     }
 
     public AgentSnapshot CollectInventory(string agentVersion)
@@ -105,6 +109,7 @@ public sealed class DeviceInventoryCollector
             osVersion = identity.OsVersion,
             osBuild,
             domain = identity.Domain,
+            ipAddresses = identity.IpAddresses,
             formFactor = GetFormFactor(system),
             cpu = new
             {
@@ -126,6 +131,40 @@ public sealed class DeviceInventoryCollector
         };
 
         return new AgentSnapshot(identity, snapshot);
+    }
+
+    private static string[] CollectIpAddresses() =>
+        NetworkInterface.GetAllNetworkInterfaces()
+            .Where(adapter =>
+                adapter.OperationalStatus == OperationalStatus.Up &&
+                adapter.NetworkInterfaceType is not NetworkInterfaceType.Loopback and not NetworkInterfaceType.Tunnel)
+            .SelectMany(adapter => adapter.GetIPProperties().UnicastAddresses)
+            .Select(unicast => unicast.Address)
+            .Where(IsUsableIpAddress)
+            .Select(address => address.ToString())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(address =>
+                IPAddress.TryParse(address, out var parsed) &&
+                parsed.AddressFamily == AddressFamily.InterNetwork ? 0 : 1)
+            .ThenBy(address => address, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+    private static bool IsUsableIpAddress(IPAddress address)
+    {
+        if (IPAddress.IsLoopback(address) ||
+            address.Equals(IPAddress.Any) ||
+            address.Equals(IPAddress.IPv6Any) ||
+            address.IsIPv6LinkLocal ||
+            address.IsIPv6Multicast ||
+            address.IsIPv4MappedToIPv6)
+        {
+            return false;
+        }
+
+        if (address.AddressFamily != AddressFamily.InterNetwork) return true;
+        var bytes = address.GetAddressBytes();
+        return !(bytes[0] == 169 && bytes[1] == 254) &&
+            !(bytes[0] >= 224);
     }
 
     private static object[] ReadInstalledSoftware()
@@ -286,6 +325,7 @@ public sealed record AgentIdentity(
     string OsName,
     string OsVersion,
     string AgentVersion,
-    string[] MacAddresses);
+    string[] MacAddresses,
+    string[] IpAddresses);
 
 public sealed record AgentSnapshot(AgentIdentity Identity, object Snapshot);

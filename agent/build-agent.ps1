@@ -1,35 +1,41 @@
 param(
-    [Parameter(Mandatory = $true)]
     [string]$AgentUpdatePublicKeyFile,
-    [Parameter(Mandatory = $true)]
     [string]$ServerCertificateFile,
-    [string]$Version = "1.0.1",
-    [Parameter(Mandatory = $true)]
-    [string]$ServerUrl
+    [string]$ServerUrl,
+    [string]$Version = "1.0.5",
+    [switch]$NoPause
 )
 
 $ErrorActionPreference = "Stop"
 $exitCode = 1
+$OutputDirectory = Join-Path $PSScriptRoot "dist"
 
 try {
+    Write-Host ""
+    Write-Host "ITAM Windows Agent MSI build" -ForegroundColor Cyan
+    Write-Host "Project folder: $PSScriptRoot"
+    Write-Host "Use the path to the RSA public PEM file, not the private signing key."
+    Write-Host ""
+
+    if ([string]::IsNullOrWhiteSpace($AgentUpdatePublicKeyFile)) {
+        $AgentUpdatePublicKeyFile = Read-Host "Path to agent-update-public.pem"
+    }
+    if ([string]::IsNullOrWhiteSpace($ServerCertificateFile)) {
+        $ServerCertificateFile = Read-Host "Path to the server public certificate PEM (server.crt)"
+    }
+    if ([string]::IsNullOrWhiteSpace($ServerUrl)) {
+        $ServerUrl = Read-Host "Default server URL (for example https://itam.example.com:8443)"
+    }
+
     $AgentProject = Join-Path $PSScriptRoot "ITAM.WindowsAgent/ITAM.WindowsAgent.csproj"
     $TrayProject = Join-Path $PSScriptRoot "ITAM.WindowsAgent.Tray/ITAM.WindowsAgent.Tray.csproj"
     $InstallerProject = Join-Path $PSScriptRoot "ITAM.WindowsAgent.Installer/ITAM.WindowsAgent.Installer.wixproj"
     $PublishDirectory = Join-Path $PSScriptRoot "ITAM.WindowsAgent.Installer/publish"
-    $OutputDirectory = Join-Path $PSScriptRoot "dist"
 
-    Write-Host ""
-    Write-Host "ITAM Windows Agent build" -ForegroundColor Cyan
-    Write-Host "Project folder: $PSScriptRoot"
-
-    if (-not (Test-Path -LiteralPath $AgentProject -PathType Leaf)) {
-        throw "Agent project was not found: $AgentProject"
-    }
-    if (-not (Test-Path -LiteralPath $InstallerProject -PathType Leaf)) {
-        throw "WiX installer project was not found: $InstallerProject"
-    }
-    if (-not (Test-Path -LiteralPath $TrayProject -PathType Leaf)) {
-        throw "Agent tray project was not found: $TrayProject"
+    foreach ($project in @($AgentProject, $TrayProject, $InstallerProject)) {
+        if (-not (Test-Path -LiteralPath $project -PathType Leaf)) {
+            throw "Required project file was not found: $project"
+        }
     }
     if (-not (Test-Path -LiteralPath $AgentUpdatePublicKeyFile -PathType Leaf)) {
         throw "Public key file was not found: $AgentUpdatePublicKeyFile"
@@ -48,14 +54,17 @@ try {
     if (-not $dotnetCommand) {
         throw ".NET SDK was not found in PATH. Install .NET 10 SDK and reopen PowerShell."
     }
-
-    Write-Host "Checking .NET SDK..."
-    & dotnet --version
-    if ($LASTEXITCODE -ne 0) {
-        throw "dotnet --version failed."
+    if ($env:OS -ne "Windows_NT") {
+        throw "Build the Windows MSI on a Windows computer with the .NET 10 SDK installed."
     }
 
     $publicKeyPath = (Resolve-Path -LiteralPath $AgentUpdatePublicKeyFile).Path
+    $publicKeyText = [System.IO.File]::ReadAllText($publicKeyPath)
+    if ($publicKeyText -notmatch "-----BEGIN PUBLIC KEY-----" -or
+        $publicKeyText -match "-----BEGIN [^-]*PRIVATE KEY-----") {
+        throw "AgentUpdatePublicKeyFile must contain the RSA public PEM only. Never provide the private signing key."
+    }
+
     $serverCertificatePath = (Resolve-Path -LiteralPath $ServerCertificateFile).Path
     $certificateText = [System.IO.File]::ReadAllText($serverCertificatePath)
     if ($certificateText -match "-----BEGIN [^-]*PRIVATE KEY-----" -or
@@ -84,28 +93,13 @@ try {
     if ((Get-Date) -lt $serverCertificate.NotBefore -or (Get-Date) -gt $serverCertificate.NotAfter) {
         throw "ServerCertificateFile is not currently valid."
     }
+
     Write-Host "Public key: $publicKeyPath"
     Write-Host "TLS certificate: $serverCertificatePath"
     Write-Host "Version: $Version"
     Write-Host "Default server: $ServerUrl"
 
-    $generatedDirectories = @(
-        (Join-Path $PSScriptRoot "ITAM.WindowsAgent/bin"),
-        (Join-Path $PSScriptRoot "ITAM.WindowsAgent/obj"),
-        (Join-Path $PSScriptRoot "ITAM.WindowsAgent.Tray/bin"),
-        (Join-Path $PSScriptRoot "ITAM.WindowsAgent.Tray/obj"),
-        (Join-Path $PSScriptRoot "ITAM.WindowsAgent.Installer/bin"),
-        (Join-Path $PSScriptRoot "ITAM.WindowsAgent.Installer/obj")
-    )
-    foreach ($directory in $generatedDirectories) {
-        if (Test-Path -LiteralPath $directory -PathType Container) {
-            Write-Host "Removing machine-specific build cache: $directory"
-            Remove-Item -LiteralPath $directory -Recurse -Force
-        }
-    }
-
     New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
-
     Write-Host "Publishing Windows x64 agent..." -ForegroundColor Yellow
     & dotnet publish $AgentProject -c Release -r win-x64 --self-contained true `
         -p:PublishSingleFile=false `
@@ -117,16 +111,14 @@ try {
 
     $AgentOutput = Join-Path $PSScriptRoot "ITAM.WindowsAgent/bin/Release/net10.0-windows/win-x64/publish"
     if (-not (Test-Path -LiteralPath $AgentOutput -PathType Container)) {
-        throw "Published output was not found: $AgentOutput"
+        throw "Published agent output was not found: $AgentOutput"
     }
-
     if (Test-Path -LiteralPath $PublishDirectory) {
         Remove-Item -LiteralPath $PublishDirectory -Recurse -Force
     }
     New-Item -ItemType Directory -Force -Path $PublishDirectory | Out-Null
     Copy-Item -Path (Join-Path $AgentOutput "*") -Destination $PublishDirectory -Recurse -Force
-    $installerCertificatePath = Join-Path $PublishDirectory "server.cer"
-    [System.IO.File]::WriteAllBytes($installerCertificatePath, $certificateBytes)
+    [System.IO.File]::WriteAllBytes((Join-Path $PublishDirectory "server.cer"), $certificateBytes)
 
     $TrayPublishDirectory = Join-Path $PublishDirectory "Tray"
     New-Item -ItemType Directory -Force -Path $TrayPublishDirectory | Out-Null
@@ -146,7 +138,7 @@ try {
         "-p:ServerUrl=$ServerUrl" `
         "-p:OutputPath=$OutputDirectory/"
     if ($LASTEXITCODE -ne 0) {
-        throw "Windows MSI build failed. WiX MSI builds must run on Windows."
+        throw "Windows MSI build failed. Read the error above."
     }
 
     $MsiPath = Join-Path $OutputDirectory "ITAM.WindowsAgent.msi"
@@ -160,8 +152,7 @@ try {
     Write-Host "Size: $((Get-Item -LiteralPath $MsiPath).Length) bytes"
     Write-Host "Default server: $ServerUrl (can be overridden during installation)."
     Write-Host "The MSI installs the bundled public certificate into the Local Computer Trusted Root store."
-    Write-Host ""
-    Write-Host 'Install with the SERVER_URL MSI property; enrollment is automatic.'
+    Write-Host "Enrollment happens automatically after installation."
     $exitCode = 0
 }
 catch {
@@ -175,8 +166,9 @@ catch {
 finally {
     Write-Host ""
     Write-Host "Output folder: $OutputDirectory"
-    Write-Host "Press Enter to close this window..."
-    Read-Host | Out-Null
+    if (-not $NoPause) {
+        Read-Host "Press Enter to close this window..." | Out-Null
+    }
 }
 
 exit $exitCode

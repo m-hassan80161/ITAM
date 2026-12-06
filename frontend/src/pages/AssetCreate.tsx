@@ -1,6 +1,8 @@
 import { FormEvent, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AssetEmployee, AssetType, assetsApi } from "../lib/api";
+import { PageHeader } from "../components/Ui";
+import { useLanguage } from "../lib/locale";
 
 const ASSET_TYPE_LABELS: Record<AssetType, string> = {
   PRINTER: "طابعة — PRN",
@@ -10,7 +12,22 @@ const ASSET_TYPE_LABELS: Record<AssetType, string> = {
   OTHER: "أخرى — OTH",
 };
 
+const ASSET_TYPE_LABELS_EN: Record<AssetType, string> = {
+  PRINTER: "Printer — PRN",
+  SCANNER: "Scanner — SCN",
+  PC: "Computer — PC",
+  MONITOR: "Monitor — MON",
+  OTHER: "Other — OTH",
+};
+
+const ENGLISH_ERRORS: Record<string, string> = {
+  "تعذر تحميل الفروع والموظفين المسجلين.": "Could not load the saved branches and employees.",
+  "تعذر تسجيل الجهاز. راجع البيانات وحاول مرة أخرى.": "Could not register the device. Check the information and try again.",
+};
+
 export function AssetCreate() {
+  const { isEnglish } = useLanguage();
+  const t = (arabic: string, english: string) => isEnglish ? english : arabic;
   const navigate = useNavigate();
   const [type, setType] = useState<AssetType>("PRINTER");
   const [modelName, setModelName] = useState("");
@@ -62,62 +79,62 @@ export function AssetCreate() {
   };
 
   return (
-    <section className="mx-auto max-w-2xl space-y-6">
-      <header>
-        <Link to="/assets" className="text-sm text-blue-700 hover:underline">العودة إلى سجل الأصول</Link>
-        <h1 className="mt-3 text-3xl font-bold">تسجيل جهاز جديد</h1>
-        <p className="mt-2 text-slate-600">سيُنشأ كود فريد تلقائيًا حسب نوع الجهاز، وسيكون هو الرقم التسلسلي والباركود.</p>
-      </header>
-      {error && <p role="alert" className="rounded bg-red-100 p-3 text-red-800">{error}</p>}
-      <form onSubmit={(event) => void submit(event)} className="space-y-4 rounded-lg bg-white p-6 shadow">
+    <section className="mx-auto max-w-3xl space-y-6">
+      <PageHeader
+        title={t("تسجيل جهاز جديد", "Register a Device")}
+        description={t("سيُنشأ كود فريد تلقائيًا حسب نوع الجهاز، وسيكون هو الرقم التسلسلي والباركود.", "A unique code will be generated based on the device type and used as its serial number and barcode.")}
+        actions={<Link to="/assets" className="inline-flex min-h-11 items-center justify-center rounded-xl border border-slate-300 px-4 py-2 text-center font-medium text-slate-700 transition hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">{t("العودة إلى سجل الأصول", "Back to the asset register")}</Link>}
+      />
+      {error && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-red-800">{isEnglish ? ENGLISH_ERRORS[error] ?? error : error}</p>}
+      <form onSubmit={(event) => void submit(event)} className="space-y-5 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
         <label className="block text-sm font-medium">
-          نوع الجهاز
-          <select value={type} onChange={(event) => setType(event.target.value as AssetType)} className="mt-1 w-full rounded border px-3 py-2">
-            {(Object.keys(ASSET_TYPE_LABELS) as AssetType[]).map((value) => <option key={value} value={value}>{ASSET_TYPE_LABELS[value]}</option>)}
+          {t("نوع الجهاز", "Device type")}
+          <select value={type} onChange={(event) => setType(event.target.value as AssetType)} className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">
+            {(Object.keys(ASSET_TYPE_LABELS) as AssetType[]).map((value) => <option key={value} value={value}>{isEnglish ? ASSET_TYPE_LABELS_EN[value] : ASSET_TYPE_LABELS[value]}</option>)}
           </select>
         </label>
         <label className="block text-sm font-medium">
-          الموديل
-          <input required value={modelName} onChange={(event) => setModelName(event.target.value)} maxLength={160} className="mt-1 w-full rounded border px-3 py-2" placeholder="مثال: HP LaserJet Pro M404" />
+          {t("الموديل", "Model")}
+          <input required value={modelName} onChange={(event) => setModelName(event.target.value)} maxLength={160} className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" placeholder={t("مثال: HP LaserJet Pro M404", "e.g. HP LaserJet Pro M404")} />
         </label>
         <label className="block text-sm font-medium">
-          الفرع
-          <select required disabled={optionsLoading || branches.length === 0} value={branch} onChange={(event) => setBranch(event.target.value)} className="mt-1 w-full rounded border px-3 py-2 disabled:bg-slate-100">
-            <option value="">اختر الفرع</option>
+          {t("الفرع", "Branch")}
+          <select required disabled={optionsLoading || branches.length === 0} value={branch} onChange={(event) => setBranch(event.target.value)} className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:bg-slate-100">
+            <option value="">{t("اختر الفرع", "Select a branch")}</option>
             {branches.map(({ name }) => <option key={name} value={name}>{name}</option>)}
           </select>
-          {!optionsLoading && branches.length === 0 && <span className="mt-1 block text-sm text-amber-700">لا توجد فروع مسجلة. أضف فرعًا أولًا من إعدادات الفروع.</span>}
+          {!optionsLoading && branches.length === 0 && <span className="mt-1 block text-sm text-amber-700">{t("لا توجد فروع مسجلة. أضف فرعًا أولًا من إعدادات الفروع.", "No branches are available. Add a branch in Branch Settings first.")}</span>}
         </label>
         <label className="block text-sm font-medium">
-          الإدارة (اختياري)
-          <input value={department} onChange={(event) => setDepartment(event.target.value)} maxLength={160} className="mt-1 w-full rounded border px-3 py-2" />
+          {t("الإدارة (اختياري)", "Department (optional)")}
+          <input value={department} onChange={(event) => setDepartment(event.target.value)} maxLength={160} className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" />
         </label>
         <label className="block text-sm font-medium">
-          الموظف المسؤول (اختياري)
-          <select value={employeeId || (isNewEmployee ? "new" : "")} onChange={(event) => { setIsNewEmployee(event.target.value === "new"); setEmployeeId(event.target.value === "new" ? "" : event.target.value); setEmployeeName(""); setEmployeeEmail(""); }} className="mt-1 w-full rounded border px-3 py-2">
-            <option value="">بدون موظف مرتبط</option>
-            {employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.name}{employee.email ? ` — ${employee.email}` : ""}</option>)}
-            <option value="new">تسجيل موظف جديد</option>
+          {t("الموظف المسؤول (اختياري)", "Assigned employee (optional)")}
+          <select value={employeeId || (isNewEmployee ? "new" : "")} onChange={(event) => { setIsNewEmployee(event.target.value === "new"); setEmployeeId(event.target.value === "new" ? "" : event.target.value); setEmployeeName(""); setEmployeeEmail(""); }} className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">
+            <option value="">{t("بدون موظف مرتبط", "No employee assigned")}</option>
+            {employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.name}{employee.email ? ` — \u2066${employee.email}\u2069` : ""}</option>)}
+            <option value="new">{t("تسجيل موظف جديد", "Register a new employee")}</option>
           </select>
         </label>
         {isNewEmployee && (
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="block text-sm font-medium">
-              اسم الموظف
-              <input value={employeeName} onChange={(event) => setEmployeeName(event.target.value)} maxLength={160} className="mt-1 w-full rounded border px-3 py-2" />
+              {t("اسم الموظف", "Employee name")}
+              <input value={employeeName} onChange={(event) => setEmployeeName(event.target.value)} maxLength={160} className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" />
             </label>
             <label className="block text-sm font-medium">
-              بريد الموظف
-              <input type="email" value={employeeEmail} onChange={(event) => setEmployeeEmail(event.target.value)} maxLength={254} className="mt-1 w-full rounded border px-3 py-2" dir="ltr" />
+              {t("بريد الموظف", "Employee email")}
+              <input type="email" value={employeeEmail} onChange={(event) => setEmployeeEmail(event.target.value)} maxLength={254} className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" dir="ltr" />
             </label>
-            <p className="text-xs text-slate-500 sm:col-span-2">إدخال الاسم والبريد معًا يسجل الموظف لاستخدامه لاحقًا. إذا كان البريد مسجلًا، سيُربط بالسجل الموجود.</p>
+            <p className="text-xs text-slate-500 sm:col-span-2">{t("إدخال الاسم والبريد معًا يسجل الموظف لاستخدامه لاحقًا. إذا كان البريد مسجلًا، سيُربط بالسجل الموجود.", "Enter both a name and email to save this employee for future use. If the email is already registered, it will be linked to the existing employee.")}</p>
           </div>
         )}
-        <div className="flex flex-wrap gap-3 pt-2">
-          <button type="submit" disabled={saving || optionsLoading || !branch || (isNewEmployee && (!employeeName.trim() || !employeeEmail.trim()))} className="rounded bg-blue-700 px-5 py-2 font-medium text-white hover:bg-blue-800 disabled:opacity-50">
-            {saving ? "جارٍ التسجيل..." : "إنشاء ID الجهاز"}
+        <div className="flex flex-wrap gap-3 border-t border-slate-100 pt-4">
+          <button type="submit" disabled={saving || optionsLoading || !branch || (isNewEmployee && (!employeeName.trim() || !employeeEmail.trim()))} className="inline-flex min-h-11 items-center justify-center rounded-xl bg-blue-700 px-5 py-2 text-center font-medium text-white transition hover:bg-blue-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-50">
+            {saving ? t("جارٍ التسجيل...", "Registering...") : t("إنشاء ID الجهاز", "Create device ID")}
           </button>
-          <Link to="/assets" className="rounded border px-5 py-2">إلغاء</Link>
+          <Link to="/assets" className="inline-flex min-h-11 items-center justify-center rounded-xl border border-slate-300 px-5 py-2 text-center text-slate-700 transition hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">{t("إلغاء", "Cancel")}</Link>
         </div>
       </form>
     </section>

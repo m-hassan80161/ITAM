@@ -3,7 +3,7 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <AgentVersion Condition="'$(AgentVersion)' == ''">1.0.0</AgentVersion>
+    <AgentVersion Condition="'$(AgentVersion)' == ''">1.0.2</AgentVersion>
     <Version>$(AgentVersion)</Version>
     <AssemblyName>ITAM.WindowsAgent</AssemblyName>
     <RootNamespace>ITAM.WindowsAgent</RootNamespace>

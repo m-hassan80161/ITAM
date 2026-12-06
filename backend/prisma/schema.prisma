@@ -17,17 +17,18 @@ datasource db {
 // ---------------------------------------------------------
 
 model Device {
-  id           String   @id @default(uuid())
-  computerName String   @unique
+  id           String            @id @default(uuid())
+  computerName String            @unique
   loggedInUser String?
   osName       String?
   osVersion    String?
   osBuild      String?
   domain       String?
+  ipAddresses  String[]          @default([])
   formFactor   DeviceFormFactor?
-  lastSeenAt   DateTime @default(now())
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  lastSeenAt   DateTime          @default(now())
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
 
   cpu              CpuInfo?
   motherboard      MotherboardInfo?
@@ -43,42 +44,47 @@ model Device {
 }
 
 model WindowsAgent {
-  id              String   @id @default(uuid())
-  installId       String   @unique
-  computerName    String
-  primaryMac      String?
-  macAddresses    String[] @default([])
-  loggedInUser    String?
-  domain          String?
-  osName          String?
-  osVersion       String?
-  agentVersion    String
-  snapshot        Json?
-  secretHash      String   @unique
-  lastSeenAt      DateTime @default(now())
-  lastInventoryAt DateTime?
-  isEnabled       Boolean  @default(true)
-  enrolledAt      DateTime @default(now())
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
-  serverChangeCredentials WindowsAgentServerChangeCredential[]
+  id                  String                      @id @default(uuid())
+  installId           String                      @unique
+  computerName        String
+  primaryMac          String?
+  macAddresses        String[]                    @default([])
+  ipAddresses         String[]                    @default([])
+  loggedInUser        String?
+  domain              String?
+  osName              String?
+  osVersion           String?
+  agentVersion        String
+  updateStatus        String                      @default("IDLE")
+  updateTargetVersion String?
+  updateMessage       String?
+  updateStatusAt      DateTime?
+  snapshot            Json?
+  scanStatus          String                      @default("IDLE")
+  scanMessage         String?
+  scanStatusAt        DateTime?
+  scanRequestedAt     DateTime?
+  secretHash          String                      @unique
+  lastSeenAt          DateTime                    @default(now())
+  lastInventoryAt     DateTime?
+  isEnabled           Boolean                     @default(true)
+  isDeleted           Boolean                     @default(false)
+  enrolledAt          DateTime                    @default(now())
+  createdAt           DateTime                    @default(now())
+  updatedAt           DateTime                    @updatedAt
+  releaseTargets      WindowsAgentReleaseTarget[]
 
   @@index([lastSeenAt])
   @@index([primaryMac])
 }
 
-model WindowsAgentServerChangeCredential {
-  id            String       @id @default(uuid())
-  tokenHash     String       @unique
-  windowsAgentId String
-  agent          WindowsAgent @relation(fields: [windowsAgentId], references: [id], onDelete: Cascade)
-  createdById   String
-  expiresAt     DateTime
-  consumedAt    DateTime?
-  createdAt     DateTime     @default(now())
-
-  @@index([windowsAgentId, expiresAt])
-  @@index([expiresAt, consumedAt])
+model WindowsAgentConfigurationPassword {
+  id           String   @id
+  passwordHash String
+  salt         String
+  updatedById  String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 }
 
 model WindowsAgentEnrollment {
@@ -95,17 +101,30 @@ model WindowsAgentEnrollment {
 }
 
 model WindowsAgentRelease {
-  id          String   @id @default(uuid())
-  version     String   @unique
-  notes       String   @default("")
+  id          String                      @id @default(uuid())
+  version     String                      @unique
+  notes       String                      @default("")
   fileName    String
   storagePath String
   sha256      String
   signature   String
   publishedBy String
-  publishedAt DateTime @default(now())
+  publishedAt DateTime                    @default(now())
+  targetAll   Boolean                     @default(true)
+  targets     WindowsAgentReleaseTarget[]
 
   @@index([publishedAt])
+}
+
+model WindowsAgentReleaseTarget {
+  releaseId String
+  agentId   String
+  approvedAt DateTime?
+  release   WindowsAgentRelease @relation(fields: [releaseId], references: [id], onDelete: Cascade)
+  agent     WindowsAgent        @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@id([releaseId, agentId])
+  @@index([agentId])
 }
 
 enum BranchPatternSource {
@@ -138,6 +157,7 @@ model AdminAccount {
   passwordHash             String?
   fullName                 String                  @default("System Administrator")
   phone                    String?
+  department               String?
   dashboardPreferences     Json?
   role                     UserRole                @default(SUPER_ADMIN)
   authProvider             AuthProvider            @default(LOCAL)
@@ -158,8 +178,8 @@ model AdminAccount {
   transferRequestsSent     TicketTransferRequest[] @relation("TicketTransferRequester")
   transferRequestsReceived TicketTransferRequest[] @relation("TicketTransferRecipient")
   trackedAssetsCreated     TrackedAsset[]          @relation("TrackedAssetCreator")
-  assetLocationChanges    AssetLocationHistory[]  @relation("AssetLocationChanger")
-  assetMaintenanceCreated AssetMaintenance[]      @relation("AssetMaintenanceCreator")
+  assetLocationChanges     AssetLocationHistory[]  @relation("AssetLocationChanger")
+  assetMaintenanceCreated  AssetMaintenance[]      @relation("AssetMaintenanceCreator")
 
   @@index([isActive, deleteAfter])
 }
@@ -212,6 +232,21 @@ model AdminSession {
 }
 
 model EmailVerificationChallenge {
+  id              String   @id @default(uuid())
+  email           String   @unique
+  codeHash        String
+  expiresAt       DateTime
+  lastSentAt      DateTime
+  windowStartedAt DateTime
+  sendsInWindow   Int      @default(1)
+  attempts        Int      @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([expiresAt])
+}
+
+model PasswordResetChallenge {
   id              String   @id @default(uuid())
   email           String   @unique
   codeHash        String
@@ -306,25 +341,25 @@ model AssetCodeCounter {
 }
 
 model TrackedAsset {
-  id            String                 @id @default(uuid())
-  assetCode     String                 @unique
-  type          AssetType
-  modelName     String
-  serialNumber  String?
+  id                       String                 @id @default(uuid())
+  assetCode                String                 @unique
+  type                     AssetType
+  modelName                String
+  serialNumber             String?
   manufacturerSerialNumber String?
-  location      String
-  branch        String?
-  department    String?
-  employeeId    String?
-  employee      AssetEmployee?         @relation(fields: [employeeId], references: [id], onDelete: SetNull)
-  createdById   String?
-  createdBy     AdminAccount?          @relation("TrackedAssetCreator", fields: [createdById], references: [id], onDelete: SetNull)
-  createdByName String
-  createdAt     DateTime               @default(now())
-  updatedAt     DateTime               @updatedAt
-  locationHistory AssetLocationHistory[]
-  maintenance   AssetMaintenance[]
-  photos        AssetPhoto[]
+  location                 String
+  branch                   String?
+  department               String?
+  employeeId               String?
+  employee                 AssetEmployee?         @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+  createdById              String?
+  createdBy                AdminAccount?          @relation("TrackedAssetCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdByName            String
+  createdAt                DateTime               @default(now())
+  updatedAt                DateTime               @updatedAt
+  locationHistory          AssetLocationHistory[]
+  maintenance              AssetMaintenance[]
+  photos                   AssetPhoto[]
 
   @@index([type, modelName])
   @@index([serialNumber])
@@ -344,37 +379,37 @@ model AssetEmployee {
 }
 
 model AssetLocationHistory {
-  id             String        @id @default(uuid())
-  assetId        String
-  asset          TrackedAsset  @relation(fields: [assetId], references: [id], onDelete: Cascade)
-  fromLocation   String?
-  toLocation     String
-  fromDepartment String?
-  toDepartment   String?
+  id                String        @id @default(uuid())
+  assetId           String
+  asset             TrackedAsset  @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  fromLocation      String?
+  toLocation        String
+  fromDepartment    String?
+  toDepartment      String?
   fromEmployeeName  String?
   fromEmployeeEmail String?
   toEmployeeName    String?
   toEmployeeEmail   String?
-  changedById    String?
-  changedBy      AdminAccount? @relation("AssetLocationChanger", fields: [changedById], references: [id], onDelete: SetNull)
-  changedByName  String
-  changedAt      DateTime      @default(now())
+  changedById       String?
+  changedBy         AdminAccount? @relation("AssetLocationChanger", fields: [changedById], references: [id], onDelete: SetNull)
+  changedByName     String
+  changedAt         DateTime      @default(now())
 
   @@index([assetId, changedAt])
 }
 
 model AssetMaintenance {
-  id                 String        @id @default(uuid())
-  assetId            String
-  asset              TrackedAsset  @relation(fields: [assetId], references: [id], onDelete: Cascade)
-  maintenanceDate    DateTime      @default(now())
-  summary            String
-  details            String?
-  createdById        String?
-  createdBy          AdminAccount? @relation("AssetMaintenanceCreator", fields: [createdById], references: [id], onDelete: SetNull)
-  createdByName      String
-  createdAt          DateTime      @default(now())
-  invoices           AssetMaintenanceInvoice[]
+  id              String                    @id @default(uuid())
+  assetId         String
+  asset           TrackedAsset              @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  maintenanceDate DateTime                  @default(now())
+  summary         String
+  details         String?
+  createdById     String?
+  createdBy       AdminAccount?             @relation("AssetMaintenanceCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdByName   String
+  createdAt       DateTime                  @default(now())
+  invoices        AssetMaintenanceInvoice[]
 
   @@index([assetId, maintenanceDate])
 }
@@ -393,20 +428,20 @@ model AssetMaintenanceInvoice {
 }
 
 model AssetPhoto {
-  id               String       @id @default(uuid())
-  assetId          String
-  asset            TrackedAsset @relation(fields: [assetId], references: [id], onDelete: Cascade)
-  fileName         String
-  fileData         String       @db.Text
-  mimeType         String
-  fileSize         Int
-  caption          String?
-  location         String
-  department       String?
-  employeeName     String?
-  employeeEmail    String?
-  uploadedByName   String
-  createdAt        DateTime     @default(now())
+  id             String       @id @default(uuid())
+  assetId        String
+  asset          TrackedAsset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  fileName       String
+  fileData       String       @db.Text
+  mimeType       String
+  fileSize       Int
+  caption        String?
+  location       String
+  department     String?
+  employeeName   String?
+  employeeEmail  String?
+  uploadedByName String
+  createdAt      DateTime     @default(now())
 
   @@index([assetId, createdAt])
 }

@@ -1,4 +1,4 @@
-import { IsArray, IsMACAddress, IsObject, IsOptional, IsString, IsUUID, MaxLength } from "class-validator";
+import { IsArray, IsIP, IsMACAddress, IsObject, IsOptional, IsString, IsUUID, MaxLength } from "class-validator";
 import { Prisma } from "@prisma/client";
 
 export class EnrollAgentDto {
@@ -36,6 +36,11 @@ export class EnrollAgentDto {
   @IsArray()
   @IsMACAddress(undefined, { each: true })
   macAddresses: string[];
+
+  @IsOptional()
+  @IsArray()
+  @IsIP(undefined, { each: true })
+  ipAddresses?: string[];
 
   @IsOptional()
   @IsObject()
