@@ -11,6 +11,8 @@ The development branch is named `devolp` in this repository.
    - `Push scanned Docker images` runs only if both previous jobs succeeded. It downloads the same Artifact and pushes those exact images to Docker Hub using both the immutable source commit SHA and the moving `devolp-latest` tag.
 
    Trivy currently fails on HIGH/CRITICAL findings that have fixes available; when any image scan fails, the push job is blocked.
+
+   Production images refresh OS packages during the build. The Backend image installs production dependencies only and removes npm/npx after generating Prisma Client; CD runs the local Prisma executable directly for migrations. The Frontend uses the supported Node 24 image and lockfile-based installs. Re-run the workflow when Trivy's database changes, since new advisories can appear after a release was built.
 3. Open a Pull Request from `devolp` into `main`. The checks run again on GitHub-hosted runners. PR code does not run on the production server and does not receive production secrets. No images are built or pushed by the `main` workflow.
 4. After the PR is merged, CI checks the resulting `main` commit. Only after CI succeeds does production CD run on the self-hosted Linux runner. CD resolves the merged PR, takes its `devolp` head SHA, and pulls the three images tagged with that exact SHA—the images already built, scanned, and pushed after the development checks. It then backs up PostgreSQL, applies migrations, starts services, and checks health.
 
