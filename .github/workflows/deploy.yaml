@@ -212,14 +212,14 @@ jobs:
           fi
           if [[ "${failed_migration}" == "1" ]]; then
             ./scripts/production-compose.sh run --rm --no-deps -T backend \
-              npx prisma migrate resolve --rolled-back 20261005120000_add_admin_auth
+              ./node_modules/.bin/prisma migrate resolve --rolled-back 20261005120000_add_admin_auth
           fi
 
       - name: Apply Prisma migrations
         run: |
           set -euo pipefail
           ./scripts/production-compose.sh run --rm --no-deps -T backend \
-            npx prisma migrate deploy
+            ./node_modules/.bin/prisma migrate deploy
 
       - name: Verify required production schema
         run: |
