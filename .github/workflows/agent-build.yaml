@@ -64,12 +64,18 @@ jobs:
 
       - name: Build signed-update-ready MSI
         shell: pwsh
+        working-directory: ${{ github.workspace }}
         env:
           AGENT_VERSION: ${{ github.event.inputs.agent_version || '1.0.5' }}
           AGENT_SERVER_URL: ${{ vars.AGENT_SERVER_URL }}
         run: |
           $ErrorActionPreference = "Stop"
-          & ./agent/build-agent.ps1 `
+          $buildScript = Join-Path $env:GITHUB_WORKSPACE "agent/build-agent.ps1"
+          if (-not (Test-Path -LiteralPath $buildScript -PathType Leaf)) {
+            throw "Agent build script was not found in the checked-out repository: $buildScript"
+          }
+
+          & $buildScript `
             -AgentUpdatePublicKeyFile "./agent/agent-update-public.pem" `
             -ServerCertificateFile "./agent/server.crt" `
             -ServerUrl $env:AGENT_SERVER_URL `
