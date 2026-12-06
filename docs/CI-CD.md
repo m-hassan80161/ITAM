@@ -5,24 +5,13 @@
 The development branch is named `devolp` in this repository.
 
 1. Push changes to `devolp`. Backend migrations/tests, frontend type-check/build, and Nginx configuration checks run on GitHub-hosted runners.
-2. Docker image actions on `devolp` are selected by a lowercase word in the commit message:
-   - `scan`: build and scan the three images; do not push them.
-   - `build`: build and push the three images to Docker Hub, tagged with the commit SHA and `devolp-latest`.
-   - `scan build`: do both. A HIGH or CRITICAL Trivy finding with a fix available fails the scan and prevents publishing.
-3. Open a Pull Request into `main`. The same tests and checks run on GitHub-hosted runners. PR code does not run on the production server and does not receive production secrets.
-4. After the PR is merged, CI builds, scans, and pushes immutable production images tagged with the new `main` commit SHA. Only after CI succeeds does the production CD workflow run on the self-hosted Linux runner. It logs in to Docker Hub with a read-only token, pulls those exact image tags, backs up PostgreSQL, applies migrations, starts the services, and checks their health.
+2. Only after all three checks succeed, the `devolp` workflow builds the Backend, Frontend, and Nginx images, scans them, then pushes them to Docker Hub using both the immutable source commit SHA and the moving `devolp-latest` tag. A HIGH or CRITICAL Trivy finding with a fix available fails the scan and prevents publishing.
+3. Open a Pull Request from `devolp` into `main`. The checks run again on GitHub-hosted runners. PR code does not run on the production server and does not receive production secrets. No images are built or pushed by the `main` workflow.
+4. After the PR is merged, CI checks the resulting `main` commit. Only after CI succeeds does production CD run on the self-hosted Linux runner. CD resolves the merged PR, takes its `devolp` head SHA, and pulls the three images tagged with that exact SHA—the images already built, scanned, and pushed after the development checks. It then backs up PostgreSQL, applies migrations, starts services, and checks health.
 
 The frontend's existing ESLint 9 setup uses a legacy `.eslintrc.cjs` file, so this workflow currently relies on the TypeScript/Vite production build rather than a lint step. Migrate the ESLint config to flat config before making lint a required CI check.
 
-For example:
-
-```text
-git commit -m "fix: validate device scan"
-git commit -m "build: publish application images"
-git commit -m "scan build: verify and publish release"
-```
-
-Image builds on `main` are automatic for each push so a merged commit always has the exact images that CD needs. `newdevelop` remains supported for the existing development branch and publishes tags such as `newdevelop-latest`.
+The `build` / `scan` words in commit messages no longer control application-image publishing. The `newdevelop` and `main` branches run checks but do not build or push application images. Production CD expects a merged Pull Request whose head branch is exactly `devolp` and whose commit image exists in Docker Hub. Direct pushes to `main`, PRs from other branches, or missing development images stop safely before deployment.
 
 ## GitHub Actions settings
 
