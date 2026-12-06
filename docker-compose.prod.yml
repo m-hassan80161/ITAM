@@ -33,7 +33,7 @@ services:
     restart: unless-stopped
 
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?schema=public
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in the deployment environment}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in the deployment environment}
       EMAIL_VERIFICATION_SECRET: ${EMAIL_VERIFICATION_SECRET:-}
@@ -52,7 +52,7 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     volumes:
       - agent_release_data:/data/agent-releases
 
@@ -69,7 +69,7 @@ services:
       - backend
 
     ports:
-      - "5173:5173"
+      - "127.0.0.1:5173:5173"
 
     networks:
       - itam_net

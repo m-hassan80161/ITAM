@@ -60,6 +60,8 @@ See [docs/SETUP.md](./docs/SETUP.md) for SMTP configuration, API endpoints,
 production deployment, and troubleshooting. See
 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) for runtime boundaries and
 legacy data-retention details.
+See [docs/CI-CD.md](./docs/CI-CD.md) for the GitHub Actions release flow,
+required secrets and variables, Windows Agent builds, TLS renewal, and rollback.
 
 ## Email registration settings
 
