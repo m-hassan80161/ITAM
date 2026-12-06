@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: itam-production-deploy
@@ -28,13 +29,41 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
+      - name: Resolve the merged development image
+        id: source-image
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const commitSha = context.payload.workflow_run.head_sha;
+            const { data: pullRequests } =
+              await github.rest.repos.listPullRequestsAssociatedWithCommit({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                commit_sha: commitSha,
+              });
+
+            const mergedDevelopmentPrs = pullRequests.filter((pr) =>
+              pr.merged_at &&
+              pr.base.ref === "main" &&
+              pr.head.ref === "devolp"
+            );
+
+            if (mergedDevelopmentPrs.length !== 1) {
+              core.setFailed(
+                `Expected exactly one merged PR from devolp to main for ${commitSha}; found ${mergedDevelopmentPrs.length}.`
+              );
+              return;
+            }
+
+            core.setOutput("tag", mergedDevelopmentPrs[0].head.sha);
+
       - name: Resolve deployment tag and previous version
         id: versions
         env:
-          WORKFLOW_RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          IMAGE_TAG: ${{ steps.source-image.outputs.tag }}
         run: |
           set -euo pipefail
-          image_tag="${WORKFLOW_RUN_SHA:?Expected successful CI run SHA}"
+          image_tag="${IMAGE_TAG:?Expected the image SHA from the merged devolp PR}"
           state_dir="${HOME}/.local/share/itam"
           install -d -m 700 "${state_dir}"
           deployment_dir="${state_dir}/production"

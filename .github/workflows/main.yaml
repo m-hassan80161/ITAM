@@ -121,46 +121,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     needs: [backend-ci, frontend-ci, nginx-ci]
-    if: >-
-      github.event_name == 'push' &&
-      (
-        github.ref == 'refs/heads/main' ||
-        contains(github.event.head_commit.message, 'scan') ||
-        contains(github.event.head_commit.message, 'build')
-      )
+    if: github.event_name == 'push' && github.ref == 'refs/heads/devolp'
     outputs:
-      publish: ${{ steps.mode.outputs.publish }}
       tag: ${{ steps.mode.outputs.tag }}
-      registry_suffix: ${{ steps.mode.outputs.registry_suffix }}
-      scan: ${{ steps.mode.outputs.scan }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Determine image actions
+      - name: Set immutable image tag
         id: mode
-        env:
-          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           set -euo pipefail
-          publish=false
-          scan=false
-          tag="${GITHUB_SHA}"
-          registry_suffix="${GITHUB_REF_NAME}"
-
-          if [[ "${GITHUB_REF}" == "refs/heads/main" ]]; then
-            publish=true
-            scan=true
-            registry_suffix=""
-          else
-            [[ "${COMMIT_MESSAGE}" == *build* ]] && publish=true
-            [[ "${COMMIT_MESSAGE}" == *scan* ]] && scan=true
-          fi
-
-          echo "publish=${publish}" >> "${GITHUB_OUTPUT}"
-          echo "scan=${scan}" >> "${GITHUB_OUTPUT}"
-          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
-          echo "registry_suffix=${registry_suffix}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${GITHUB_SHA}" >> "${GITHUB_OUTPUT}"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -197,8 +169,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=itam-nginx
 
       - name: Scan backend image
-        if: steps.mode.outputs.scan == 'true'
-        uses: aquasecurity/trivy-action@0.33.1
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: itam-backend:${{ steps.mode.outputs.tag }}
           format: table
@@ -207,8 +178,7 @@ jobs:
           severity: CRITICAL,HIGH
 
       - name: Scan frontend image
-        if: steps.mode.outputs.scan == 'true'
-        uses: aquasecurity/trivy-action@0.33.1
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: itam-frontend:${{ steps.mode.outputs.tag }}
           format: table
@@ -217,8 +187,7 @@ jobs:
           severity: CRITICAL,HIGH
 
       - name: Scan Nginx image
-        if: steps.mode.outputs.scan == 'true'
-        uses: aquasecurity/trivy-action@0.33.1
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: itam-nginx:${{ steps.mode.outputs.tag }}
           format: table
@@ -226,8 +195,7 @@ jobs:
           ignore-unfixed: true
           severity: CRITICAL,HIGH
 
-      - name: Validate production image contents
-        if: github.ref == 'refs/heads/main'
+      - name: Validate backend image contents
         run: |
           set -euo pipefail
           docker run --rm --entrypoint sh "itam-backend:${GITHUB_SHA}" -c '
@@ -237,18 +205,15 @@ jobs:
           '
 
       - name: Log in to Docker Hub
-        if: steps.mode.outputs.publish == 'true'
         uses: docker/login-action@v3
         with:
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_PUSH_TOKEN }}
 
       - name: Tag and push immutable images
-        if: steps.mode.outputs.publish == 'true'
         env:
           DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
           IMAGE_TAG: ${{ steps.mode.outputs.tag }}
-          REGISTRY_SUFFIX: ${{ steps.mode.outputs.registry_suffix }}
         run: |
           set -euo pipefail
           test -n "${DOCKERHUB_USERNAME}" || {
@@ -262,11 +227,7 @@ jobs:
             docker tag "${local_image}" "${remote_image}"
             docker push "${remote_image}"
 
-            if [[ -n "${REGISTRY_SUFFIX}" ]]; then
-              latest_image="${DOCKERHUB_USERNAME}/itam-${image}:${REGISTRY_SUFFIX}-latest"
-            else
-              latest_image="${DOCKERHUB_USERNAME}/itam-${image}:latest"
-            fi
+            latest_image="${DOCKERHUB_USERNAME}/itam-${image}:devolp-latest"
             docker tag "${local_image}" "${latest_image}"
             docker push "${latest_image}"
           done
