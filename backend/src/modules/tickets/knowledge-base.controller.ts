@@ -1,7 +1,9 @@
 import {
   BadRequestException,
   Controller,
+  Delete,
   Get,
+  Patch,
   Param,
   Post,
   Body,
@@ -16,6 +18,7 @@ import { FileInterceptor } from "@nestjs/platform-express";
 import { ApiTags } from "@nestjs/swagger";
 import { AuthenticatedUser } from "../auth/authenticated-user";
 import { CreateKnowledgeArticleDto } from "./dto/create-knowledge-article.dto";
+import { UpdateKnowledgeArticleDto } from "./dto/update-knowledge-article.dto";
 import { KnowledgeQueryDto } from "./dto/knowledge-query.dto";
 import { KnowledgeBaseService } from "./knowledge-base.service";
 
@@ -47,6 +50,20 @@ export class KnowledgeBaseController {
     @Body() dto: CreateKnowledgeArticleDto,
   ) {
     return this.knowledgeBaseService.create(this.requireUser(request), dto);
+  }
+
+  @Patch(":id")
+  update(
+    @Req() request: AuthenticatedRequest,
+    @Param("id") id: string,
+    @Body() dto: UpdateKnowledgeArticleDto,
+  ) {
+    return this.knowledgeBaseService.update(this.requireUser(request), id, dto);
+  }
+
+  @Delete(":id")
+  delete(@Req() request: AuthenticatedRequest, @Param("id") id: string) {
+    return this.knowledgeBaseService.delete(this.requireUser(request), id);
   }
 
   @Post(":id/attachments")

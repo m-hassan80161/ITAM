@@ -183,6 +183,7 @@ export function Modal({
   children,
   className = "max-w-3xl",
   closeDisabled = false,
+  contentArea = false,
 }: {
   open: boolean;
   title: string;
@@ -190,6 +191,7 @@ export function Modal({
   children: ReactNode;
   className?: string;
   closeDisabled?: boolean;
+  contentArea?: boolean;
 }) {
   const { isEnglish } = useLanguage();
   const titleId = useId();
@@ -242,7 +244,7 @@ export function Modal({
   if (!open) return null;
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 p-3 sm:p-5"
+      className={`fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 p-3 sm:p-5 ${contentArea ? "md:start-64 md:w-[calc(100%_-_16rem)]" : ""}`}
       role="presentation"
       onMouseDown={(event) => {
         if (!closeDisabled && event.target === event.currentTarget) onClose();

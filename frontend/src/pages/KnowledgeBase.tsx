@@ -98,6 +98,11 @@ export function KnowledgeBase() {
               </section>
               {article.keywords && <p className="text-sm text-slate-500">{t("كلمات مفتاحية: ", "Keywords: ")}{article.keywords}</p>}
               <p className="text-xs text-slate-500">{t("أضافه ", "Added by ")}{article.authorName}{article.attachments.length ? ` · ${t(`${article.attachments.length} مرفق`, `${article.attachments.length} attachment(s)`)}` : ""}</p>
+              {article.lastEditedByName && (
+                <p className="text-xs text-slate-500">
+                  {t("آخر تعديل بواسطة ", "Last edited by ")}{article.lastEditedByName}
+                </p>
+              )}
               <Link
                 to={`/knowledge-base/${article.id}`}
                 state={{ article }}

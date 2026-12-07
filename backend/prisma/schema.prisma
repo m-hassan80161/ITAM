@@ -730,6 +730,7 @@ model KnowledgeArticle {
   authorId    String?
   author      AdminAccount?         @relation("KnowledgeArticleAuthor", fields: [authorId], references: [id], onDelete: SetNull)
   authorName  String
+  lastEditedByName String?
   attachments KnowledgeAttachment[]
   createdAt   DateTime              @default(now())
   updatedAt   DateTime              @updatedAt

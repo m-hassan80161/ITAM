@@ -1,14 +1,13 @@
 name: CD - ITAM Production
 
 on:
-  workflow_run:
-    workflows: ["CI Pipeline - ITAM Platform"]
-    types: [completed]
+  pull_request:
+    types: [closed]
     branches: [main]
 
 permissions:
   contents: read
-  pull-requests: read
+  actions: read
 
 concurrency:
   group: itam-production-deploy
@@ -18,8 +17,9 @@ jobs:
   deploy:
     name: Pull and deploy production images
     if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.head_branch == 'main'
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.head.ref == 'devolp'
     runs-on: [self-hosted, linux, x64]
     environment: production
     timeout-minutes: 60
@@ -27,35 +27,57 @@ jobs:
       - name: Checkout the verified commit
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
 
-      - name: Resolve the merged development image
+      - name: Wait for successful development checks and image publishing
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const sourceSha = context.payload.pull_request.head.sha;
+            const deadline = Date.now() + 25 * 60 * 1000;
+
+            while (Date.now() < deadline) {
+              const { data } = await github.rest.actions.listWorkflowRuns({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                workflow_id: "main.yaml",
+                head_sha: sourceSha,
+                per_page: 20,
+              });
+
+              const sourceRun = data.workflow_runs
+                .filter((run) => run.head_branch === "devolp" && run.event === "push")
+                .sort((left, right) =>
+                  new Date(right.created_at).getTime() - new Date(left.created_at).getTime()
+                )[0];
+
+              if (sourceRun?.status === "completed") {
+                if (sourceRun.conclusion !== "success") {
+                  core.setFailed(
+                    `Development CI/build/scan/image publishing failed for ${sourceSha}: ${sourceRun.conclusion}.`
+                  );
+                  return;
+                }
+                core.info(`Development workflow ${sourceRun.id} succeeded for ${sourceSha}.`);
+                return;
+              }
+
+              core.info(
+                sourceRun
+                  ? `Development workflow ${sourceRun.id} is ${sourceRun.status}; waiting.`
+                  : `Waiting for the development workflow for ${sourceSha} to start.`
+              );
+              await new Promise((resolve) => setTimeout(resolve, 30_000));
+            }
+
+            core.setFailed(`Timed out waiting for successful development checks for ${sourceSha}.`);
+
+      - name: Select the merged development image
         id: source-image
         uses: actions/github-script@v7
         with:
           script: |
-            const commitSha = context.payload.workflow_run.head_sha;
-            const { data: pullRequests } =
-              await github.rest.repos.listPullRequestsAssociatedWithCommit({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                commit_sha: commitSha,
-              });
-
-            const mergedDevelopmentPrs = pullRequests.filter((pr) =>
-              pr.merged_at &&
-              pr.base.ref === "main" &&
-              pr.head.ref === "devolp"
-            );
-
-            if (mergedDevelopmentPrs.length !== 1) {
-              core.setFailed(
-                `Expected exactly one merged PR from devolp to main for ${commitSha}; found ${mergedDevelopmentPrs.length}.`
-              );
-              return;
-            }
-
-            core.setOutput("tag", mergedDevelopmentPrs[0].head.sha);
+            core.setOutput("tag", context.payload.pull_request.head.sha);
 
       - name: Resolve deployment tag and previous version
         id: versions
