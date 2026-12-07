@@ -95,6 +95,25 @@ export class CpanelArchiveService {
     }
   }
 
+  async importAccounts(actor: AuthenticatedUser, emails: string[]) {
+    this.assertSupportStaff(actor);
+    const normalizedEmails = emails.map((email) => email.trim().toLowerCase());
+    const uniqueEmails = [...new Set(normalizedEmails)];
+    const result = await this.prisma.cpanelAccount.createMany({
+      data: uniqueEmails.map((username) => ({
+        username,
+        domain: username.slice(username.lastIndexOf("@") + 1),
+        status: "MISSING" as const,
+      })),
+      skipDuplicates: true,
+    });
+
+    return {
+      imported: result.count,
+      skipped: emails.length - result.count,
+    };
+  }
+
   async deleteAccount(actor: AuthenticatedUser, username: string) {
     this.assertSupportStaff(actor);
     const account = await this.prisma.cpanelAccount.findUnique({

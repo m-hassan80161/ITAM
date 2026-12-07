@@ -2,9 +2,7 @@ name: CI Pipeline - ITAM Platform
 
 on:
   push:
-    branches: ["devolp", "newdevelop", "main"]
-  pull_request:
-    branches: ["main"]
+    branches: ["devolp"]
 
 permissions:
   contents: read

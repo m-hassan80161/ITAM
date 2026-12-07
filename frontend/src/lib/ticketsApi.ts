@@ -113,6 +113,12 @@ export const ticketsApi = {
     solution: string;
     keywords?: string;
   }) => apiClient.post<KnowledgeArticle>("/knowledge-base", input),
+  knowledgeUpdate: (
+    articleId: string,
+    input: { title: string; problem: string; solution: string; keywords?: string },
+  ) => apiClient.patch<KnowledgeArticle>(`/knowledge-base/${articleId}`, input),
+  knowledgeDelete: (articleId: string) =>
+    apiClient.delete<{ id: string }>(`/knowledge-base/${articleId}`),
   knowledgeUpload: (articleId: string, file: File) => {
     const form = new FormData();
     form.append("file", file);

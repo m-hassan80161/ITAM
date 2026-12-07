@@ -33,6 +33,7 @@ import { RequestRegistrationCodeDto } from "./dto/request-registration-code.dto"
 import { CompleteRegistrationDto } from "./dto/complete-registration.dto";
 import { CompletePasswordResetDto } from "./dto/complete-password-reset.dto";
 import { CreateCpanelAccountDto } from "./dto/create-cpanel-account.dto";
+import { ImportCpanelAccountsDto } from "./dto/import-cpanel-accounts.dto";
 
 interface AuthenticatedRequest extends Request {
   adminSessionId?: string;
@@ -131,6 +132,17 @@ export class AuthController {
   ) {
     if (!request.user) throw new UnauthorizedException("Authentication required");
     return this.cpanelArchiveService.addAccount(request.user, dto.email);
+  }
+
+  @Post("cpanel/accounts/import")
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
+  importCpanelAccounts(
+    @Req() request: AuthenticatedRequest,
+    @Body() dto: ImportCpanelAccountsDto,
+  ) {
+    if (!request.user) throw new UnauthorizedException("Authentication required");
+    return this.cpanelArchiveService.importAccounts(request.user, dto.emails);
   }
 
   @Delete("cpanel/accounts/:username")

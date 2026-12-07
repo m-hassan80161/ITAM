@@ -44,6 +44,12 @@ export class WindowsAgentController {
   }
 
   @Public()
+  @Post("configuration/authorize-exit")
+  authorizeExit(@Body() dto: AuthorizeServerChangeDto) {
+    return this.windowsAgentService.authorizeExit(dto.installId, dto.password);
+  }
+
+  @Public()
   @UseGuards(WindowsAgentGuard)
   @Post("heartbeat")
   heartbeat(@Req() request: AgentRequest, @Body() dto: AgentHeartbeatDto) {

@@ -87,6 +87,8 @@ export const authApi = {
     }),
   addCpanelAccount: (email: string) =>
     api.post<CpanelAccount>("/auth/cpanel/accounts", { email }),
+  importCpanelAccounts: (emails: string[]) =>
+    api.post<{ imported: number; skipped: number }>("/auth/cpanel/accounts/import", { emails }),
   deleteCpanelAccount: (username: string) =>
     api.delete<{ username: string }>(`/auth/cpanel/accounts/${encodeURIComponent(username)}`),
 };
@@ -214,6 +216,7 @@ export interface KnowledgeArticle {
   solution: string;
   keywords: string;
   authorName: string;
+  lastEditedByName: string | null;
   createdAt: string;
   updatedAt: string;
   attachments: Array<{
@@ -394,6 +397,38 @@ export interface AssetPhoto extends AssetFileMetadata {
   uploadedByName: string;
 }
 
+export interface AssetMaintenanceReportAsset {
+  id: string;
+  assetCode: string;
+  modelName: string;
+  location: string;
+  branch: string | null;
+  department: string | null;
+  employee: Pick<AssetEmployee, "id" | "name" | "email"> | null;
+  maintenance: Array<Pick<AssetMaintenance, "id" | "assetId" | "maintenanceDate" | "summary" | "details" | "createdByName">>;
+  locationHistory: Array<Pick<AssetLocationHistory,
+    | "id"
+    | "assetId"
+    | "fromLocation"
+    | "toLocation"
+    | "fromDepartment"
+    | "toDepartment"
+    | "fromEmployeeName"
+    | "fromEmployeeEmail"
+    | "toEmployeeName"
+    | "toEmployeeEmail"
+    | "changedByName"
+    | "changedAt"
+  >>;
+}
+
+export interface AssetMaintenanceReportResponse {
+  data: AssetMaintenanceReportAsset[];
+  total: number;
+  skip: number;
+  take: number;
+}
+
 export interface AssetReport {
   totalAssets: number;
   assetsWithMaintenance: number;
@@ -452,6 +487,25 @@ export interface WindowsAgentRelease {
   targets?: Array<{ id: string; computerName: string; approvedAt?: string | null }>;
 }
 
+export interface WindowsAgentStoredRelease {
+  id: string;
+  version: string;
+  notes: string;
+  fileName: string;
+  publishedAt: string;
+  sizeBytes: number;
+  fileAvailable: boolean;
+  sha256: string;
+  isLatest: boolean;
+}
+
+export interface WindowsAgentReleaseList {
+  data: WindowsAgentStoredRelease[];
+  total: number;
+  skip: number;
+  take: number;
+}
+
 export const assetsApi = {
   options: () =>
     api.get<{ branches: Array<{ name: string }>; employees: AssetEmployee[] }>("/assets/options"),
@@ -469,6 +523,7 @@ export const assetsApi = {
     employeeEmail?: string;
   }) => api.post<TrackedAsset>("/assets", asset),
   detail: (id: string) => api.get<TrackedAsset>(`/assets/${id}`),
+  delete: (id: string) => api.delete<{ id: string; assetCode: string; deleted: boolean }>(`/assets/${id}`),
   updateAssignment: (id: string, assignment: {
     branch: string;
     department?: string;
@@ -489,6 +544,11 @@ export const assetsApi = {
       headers: { "Content-Type": "multipart/form-data" },
     });
   },
+  updateMaintenance: (
+    assetId: string,
+    maintenanceId: string,
+    input: { maintenanceDate?: string; summary?: string; details?: string | null },
+  ) => api.patch<AssetMaintenance>(`/assets/${assetId}/maintenance/${maintenanceId}`, input),
   addPhoto: (id: string, file: File, caption?: string) => {
     const form = new FormData();
     form.append("file", file);
@@ -506,6 +566,14 @@ export const assetsApi = {
   maintenanceTimeline: (search = "") =>
     api.get<TrackedAsset[]>("/assets/maintenance", {
       params: search.trim() ? { search: search.trim() } : {},
+    }),
+  maintenanceReport: (search = "", skip = 0, take = 100) =>
+    api.get<AssetMaintenanceReportResponse>("/assets/maintenance/report", {
+      params: {
+        ...(search.trim() ? { search: search.trim() } : {}),
+        skip,
+        take,
+      },
     }),
   report: () => api.get<AssetReport>("/assets/report"),
 };
@@ -525,6 +593,13 @@ export const windowsAgentApi = {
   delete: (id: string, password: string) =>
     api.post<{ id: string; isDeleted: boolean }>(`/agent-management/${id}/delete`, { password }),
   latestRelease: () => api.get<WindowsAgentRelease>("/agent-management/releases/latest"),
+  releases: (skip = 0, take = 25) =>
+    api.get<WindowsAgentReleaseList>("/agent-management/releases", { params: { skip, take } }),
+  deleteRelease: (version: string, password: string) =>
+    api.delete<{ version: string; deleted: boolean; fileRemoved: boolean }>(
+      `/agent-management/releases/${encodeURIComponent(version)}`,
+      { data: { password } },
+    ),
   startTargetedUpdate: (version: string, agentId: string) =>
     api.post<{ id: string; updateStatus: string; updateTargetVersion: string }>(
       `/agent-management/releases/${encodeURIComponent(version)}/targets/${encodeURIComponent(agentId)}/start`,
@@ -537,6 +612,7 @@ export const windowsAgentApi = {
     password: string;
     targetAll: boolean;
     targetAgentIds: string[];
+    onUploadProgress?: (progress: { loaded: number; total: number | null }) => void;
   }) => {
     const form = new FormData();
     form.append("package", input.packageFile);
@@ -548,6 +624,12 @@ export const windowsAgentApi = {
     form.append("targetAgentIds", JSON.stringify(input.targetAgentIds));
     return api.post<WindowsAgentRelease>("/agent-management/releases", form, {
       headers: { "Content-Type": "multipart/form-data" },
+      onUploadProgress: (event) => {
+        input.onUploadProgress?.({
+          loaded: event.loaded,
+          total: event.total ?? null,
+        });
+      },
     });
   },
 };

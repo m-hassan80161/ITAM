@@ -2,10 +2,12 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Patch,
   Post,
+  Query,
   Put,
   Req,
   UploadedFile,
@@ -20,6 +22,7 @@ import { AuthenticatedUser } from "../auth/authenticated-user";
 import { Roles } from "../auth/roles.decorator";
 import { RolesGuard } from "../auth/roles.guard";
 import { SetAgentConfigurationPasswordDto } from "./dto/set-agent-configuration-password.dto";
+import { AgentReleaseQueryDto } from "./dto/agent-release-query.dto";
 import { WindowsAgentService } from "./windows-agent.service";
 
 interface AuthenticatedRequest extends Request {
@@ -71,6 +74,22 @@ export class WindowsAgentManagementController {
   @Get("releases/latest")
   latestRelease() {
     return this.windowsAgentService.latestRelease();
+  }
+
+  @Get("releases")
+  releases(@Query() query: AgentReleaseQueryDto) {
+    return this.windowsAgentService.listReleases(query.skip, query.take);
+  }
+
+  @Delete("releases/:version")
+  deleteRelease(
+    @Param("version") version: string,
+    @Body("password") password: unknown,
+  ) {
+    if (typeof password !== "string") {
+      throw new BadRequestException("password is required");
+    }
+    return this.windowsAgentService.deleteRelease(version, password);
   }
 
   @Post("releases/:version/targets/:agentId/start")

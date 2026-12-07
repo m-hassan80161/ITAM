@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { AppUser, BranchPattern, ExportDevice, InventoryListItem, inventoryApi, WindowsAgent, windowsAgentApi } from "../lib/api";
+import { AppUser, BranchPattern, ExportDevice, InventoryListItem, inventoryApi } from "../lib/api";
 import { ChevronRight, Download, MoreHorizontal, Search, Trash2, X } from "lucide-react";
 import { useLanguage } from "../lib/locale";
 import { usePagination } from "../hooks/usePagination";
 import { Pagination } from "../components/ui/Pagination";
 import { ResizableTable } from "../components/ui/ResizableTable";
-import { Modal, PageHeader } from "../components/Ui";
+import { PageHeader } from "../components/Ui";
 
 interface DeviceListProps {
   user: AppUser;
@@ -15,8 +15,6 @@ interface DeviceListProps {
 const DEVICE_ERROR_TRANSLATIONS: Record<string, string> = {
   "تعذر تحميل الأجهزة.": "Unable to load devices.",
   "تعذر تحميل قواعد ربط الأجهزة بالفروع.": "Unable to load device-to-branch rules.",
-  "تعذر تحميل قائمة أجهزة Agent.": "Unable to load the Agent device list.",
-  "تعذر إرسال طلب الفحص.": "Unable to send the scan request.",
   "تعذر تصدير الأجهزة. تحقق من صلاحيات الفرع واتصال الخادم.": "Unable to export devices. Check branch permissions and your server connection.",
   "تعذر حذف الجهاز.": "Unable to delete device.",
 };
@@ -92,16 +90,6 @@ export function DeviceList({ user }: DeviceListProps) {
   const [selectedBranch, setSelectedBranch] = useState(user.role === "ADMIN" ? user.branch ?? "" : "");
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
-  const [agents, setAgents] = useState<WindowsAgent[]>([]);
-  const [selectedAgentIds, setSelectedAgentIds] = useState<string[]>([]);
-  const [scanLoading, setScanLoading] = useState(false);
-  const [scanDialogOpen, setScanDialogOpen] = useState(false);
-  const [scanMessage, setScanMessage] = useState<{
-    queued: number;
-    skipped: number;
-    staggeredForMinutes: number;
-  } | null>(null);
-  const [scanError, setScanError] = useState("");
   const canRequestScans = user.role === "ADMIN" || user.role === "SUPER_ADMIN";
   const canChooseExportBranch = user.role === "SUPER_ADMIN";
   const canChooseDeviceBranch = user.role === "SUPER_ADMIN";
@@ -116,12 +104,6 @@ export function DeviceList({ user }: DeviceListProps) {
     resetKey: filtersKey,
     queryKey: "managedDevices",
   });
-  const agentPagination = usePagination(agents, {
-    storageKey: "managed-device-agents",
-    defaultSize: 10,
-    queryKey: "agent",
-  });
-
   useEffect(() => {
     let active = true;
 
@@ -156,50 +138,6 @@ export function DeviceList({ user }: DeviceListProps) {
       .then(({ data }) => setBranchPatterns(data))
       .catch(() => setExportError(t("تعذر تحميل قواعد ربط الأجهزة بالفروع.", "Unable to load device-to-branch rules.")));
   }, [canChooseExportBranch, isEnglish]);
-
-  useEffect(() => {
-    if (!canRequestScans) return;
-    let active = true;
-    const loadAgents = async () => {
-      try {
-        const { data } = await windowsAgentApi.list();
-        if (active) {
-          setAgents(data);
-          setSelectedAgentIds((selected) => selected.filter((id) =>
-            data.some((agent) => agent.id === id && agent.isEnabled &&
-              agent.scanStatus !== "QUEUED" && agent.scanStatus !== "SCANNING"),
-          ));
-        }
-      } catch {
-        if (active) setScanError(t("تعذر تحميل قائمة أجهزة Agent.", "Unable to load the Agent device list."));
-      }
-    };
-    void loadAgents();
-    const intervalId = window.setInterval(() => void loadAgents(), 15000);
-    return () => {
-      active = false;
-      window.clearInterval(intervalId);
-    };
-  }, [canRequestScans, isEnglish]);
-
-  const requestScans = async (agentIds?: string[]) => {
-    setScanLoading(true);
-    setScanMessage(null);
-    setScanError("");
-    try {
-      const { data } = await windowsAgentApi.requestInventoryScans(agentIds);
-      setScanMessage({
-        queued: data.queued,
-        skipped: data.skipped,
-        staggeredForMinutes: data.staggeredForMinutes,
-      });
-      setSelectedAgentIds([]);
-    } catch (err) {
-      setScanError(err instanceof Error ? err.message : t("تعذر إرسال طلب الفحص.", "Unable to send the scan request."));
-    } finally {
-      setScanLoading(false);
-    }
-  };
 
   const exportByBranch = async () => {
     setExporting(true);
@@ -248,7 +186,7 @@ export function DeviceList({ user }: DeviceListProps) {
         actions={canRequestScans ? (
           <button
             type="button"
-            onClick={() => setScanDialogOpen(true)}
+            onClick={() => navigate("/devices/scans")}
             className="inline-flex min-h-11 items-center rounded-lg bg-blue-700 px-4 py-2 font-medium text-white hover:bg-blue-800"
           >
             {t("فحص مواصفات الأجهزة", "Scan device specifications")}
@@ -265,85 +203,6 @@ export function DeviceList({ user }: DeviceListProps) {
         </div>
       )}
       {exportError && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-red-900">{localizeStoredText(exportError, isEnglish)}</div>}
-      {canRequestScans && (
-        <Modal
-          open={scanDialogOpen}
-          title={t("فحص مواصفات الأجهزة عند الطلب", "On-demand device specification scans")}
-          onClose={() => setScanDialogOpen(false)}
-          className="max-w-5xl"
-        >
-        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="font-semibold">{t("فحص مواصفات الأجهزة عند الطلب", "On-demand device specification scans")}</h2>
-              <p className="mt-1 text-sm text-slate-600">{t("الـAgent يرسل Heartbeat خفيفًا كل دقيقة، ولا يرسل المواصفات التفصيلية إلا عند طلب الفحص. الأجهزة غير المتصلة تحتفظ بالطلب حتى عودتها.", "The Agent sends a lightweight heartbeat every minute and reports detailed specifications only when a scan is requested. Offline devices keep the request until they reconnect.")}</p>
-            </div>
-            <div className="flex gap-2">
-              <button
-                onClick={() => void requestScans()}
-                disabled={scanLoading || !agents.some((agent) =>
-                  agent.isEnabled && agent.scanStatus !== "QUEUED" && agent.scanStatus !== "SCANNING",
-                )}
-                className="rounded bg-blue-700 px-4 py-2 text-white disabled:opacity-50"
-              >
-                {scanLoading ? t("جارٍ إرسال الطلب...", "Sending request...") : t("فحص الجميع", "Scan all")}
-              </button>
-              <button
-                onClick={() => void requestScans(selectedAgentIds)}
-                disabled={scanLoading || selectedAgentIds.length === 0}
-                className="rounded border border-blue-700 px-4 py-2 text-blue-800 disabled:opacity-50"
-              >
-                {t(`فحص المحدد (${selectedAgentIds.length})`, `Scan selected (${selectedAgentIds.length})`)}
-              </button>
-            </div>
-          </div>
-          {scanMessage && (
-            <p role="status" className="mt-3 text-sm text-green-700">
-              {scanMessage.queued === 0 && scanMessage.skipped === 0
-                ? t("لا توجد أجهزة Agent مفعلة لإرسال طلب الفحص إليها.", "No enabled Agent devices are available to receive a scan request.")
-                : t(
-                    `تم وضع طلب فحص لـ ${scanMessage.queued} جهاز${scanMessage.skipped ? `، وتم تجاوز ${scanMessage.skipped} جهاز جارٍ فحصه أو لديه طلب سابق` : ""}${scanMessage.staggeredForMinutes ? `، وسيتم توزيعه خلال ${scanMessage.staggeredForMinutes} دقيقة لتقليل ضغط الشبكة` : ""}.`,
-                    `Queued scans for ${scanMessage.queued} device${scanMessage.queued === 1 ? "" : "s"}${scanMessage.skipped ? `; skipped ${scanMessage.skipped} device${scanMessage.skipped === 1 ? "" : "s"} that are already scanning or have a pending request` : ""}${scanMessage.staggeredForMinutes ? `; requests will be spread over ${scanMessage.staggeredForMinutes} minutes to reduce network load` : ""}.`,
-                  )}
-            </p>
-          )}
-          {scanError && <p role="alert" className="mt-3 text-sm text-red-700">{localizeStoredText(scanError, isEnglish)}</p>}
-          <div className="mt-3 rounded-lg border border-slate-200">
-            {agents.length === 0 ? (
-              <p className="p-3 text-sm text-slate-500">{t("لا توجد أجهزة Agent مسجلة.", "No Agent devices are registered.")}</p>
-            ) : agentPagination.pageItems.map((agent) => (
-              <label key={agent.id} className="flex items-center gap-3 border-b p-2 text-sm last:border-b-0">
-                <input
-                  type="checkbox"
-                  checked={selectedAgentIds.includes(agent.id)}
-                  disabled={!agent.isEnabled || scanLoading || agent.scanStatus === "QUEUED" || agent.scanStatus === "SCANNING"}
-                  onChange={(event) => setSelectedAgentIds((selected) =>
-                    event.target.checked
-                      ? [...selected, agent.id]
-                      : selected.filter((id) => id !== agent.id),
-                  )}
-                />
-                <span className="min-w-36 font-medium">{agent.computerName}</span>
-                <span className={agent.online ? "text-green-700" : "text-slate-500"}>{agent.online ? t("متصل", "Online") : t("غير متصل", "Offline")}</span>
-                <span className="text-slate-600" title={agent.scanStatus === "FAILED" ? agent.scanMessage ?? undefined : undefined}>
-                  {agent.scanStatus === "QUEUED" && t("في الانتظار", "Queued")}
-                  {agent.scanStatus === "SCANNING" && t("جارٍ الفحص", "Scanning")}
-                  {agent.scanStatus === "COMPLETED" && t("اكتمل", "Completed")}
-                  {agent.scanStatus === "FAILED" && `${t("فشل", "Failed")}${agent.scanMessage ? `: ${agent.scanMessage}` : ""}`}
-                  {agent.scanStatus === "IDLE" && ""}
-                </span>
-                <span className="text-slate-500">
-                  {t("آخر فحص: ", "Last scan: ")}{agent.lastInventoryAt ? new Date(agent.lastInventoryAt).toLocaleString("en-GB") : t("لم يتم", "Never")}
-                </span>
-                {!agent.isEnabled && <span className="text-amber-700">{t("معطل", "Disabled")}</span>}
-              </label>
-            ))}
-          </div>
-          <Pagination {...agentPagination} onPage={agentPagination.setPage} onPageSize={agentPagination.setPageSize} />
-        </section>
-        </Modal>
-      )}
-
       <section className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <label className="text-sm font-medium">
           {t("تصدير مواصفات الأجهزة حسب الفرع", "Export device specifications by branch")}

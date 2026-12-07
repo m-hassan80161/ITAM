@@ -1,7 +1,7 @@
 import { BadRequestException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PrismaService } from "../../common/prisma/prisma.service";
@@ -29,6 +29,8 @@ describe("WindowsAgentService", () => {
   let createConfigurationPassword: jest.Mock;
   let latestReleaseRecord: Record<string, unknown> | null;
   let findRelease: jest.Mock;
+  let findLatestRelease: jest.Mock;
+  let deleteReleaseRecord: jest.Mock;
   let agentUpdateEvent: jest.Mock;
 
   beforeEach(async () => {
@@ -70,6 +72,8 @@ describe("WindowsAgentService", () => {
     });
     ingestInventory = jest.fn();
     agentUpdateEvent = jest.fn(async () => undefined);
+    findLatestRelease = jest.fn(async () => latestReleaseRecord);
+    deleteReleaseRecord = jest.fn(async () => ({ id: "release-id" }));
     const transaction = {
       windowsAgent: { create: createAgent, update: updateAgent, updateMany: updateAgents },
     };
@@ -89,8 +93,9 @@ describe("WindowsAgentService", () => {
       },
       windowsAgentRelease: {
         create: createRelease,
-        findFirst: findRelease,
+        findFirst: findLatestRelease,
         findUnique: findRelease,
+        delete: deleteReleaseRecord,
       },
       windowsAgentReleaseTarget: {
         findFirst: findTarget,
@@ -127,6 +132,41 @@ describe("WindowsAgentService", () => {
     const result = await service.listAgents();
 
     expect(result.map((agent) => agent.online)).toEqual([true, false, false]);
+  });
+
+  it("deletes an old release package only after password and active-install checks", async () => {
+    const version = "1.0.1";
+    const storagePath = join(releaseDirectory, `${version}-package.msi`);
+    await writeFile(storagePath, "test MSI package");
+    findRelease.mockResolvedValue({ id: "release-id", version, storagePath });
+    findLatestRelease.mockResolvedValue({ version: "1.0.2" });
+    findFirstAgent.mockResolvedValue(null);
+    await service.setConfigurationPassword("agent-password", "agent-password", "admin-id");
+
+    await expect(service.deleteRelease(version, "agent-password")).resolves.toEqual({
+      version,
+      deleted: true,
+      fileRemoved: true,
+    });
+
+    expect(deleteReleaseRecord).toHaveBeenCalledWith({ where: { id: "release-id" } });
+    await expect(readFile(storagePath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("protects the latest release from deletion", async () => {
+    const version = "1.0.2";
+    findRelease.mockResolvedValue({
+      id: "latest-release-id",
+      version,
+      storagePath: join(releaseDirectory, `${version}-package.msi`),
+    });
+    findLatestRelease.mockResolvedValue({ version });
+    findFirstAgent.mockResolvedValue(null);
+    await service.setConfigurationPassword("agent-password", "agent-password", "admin-id");
+
+    await expect(service.deleteRelease(version, "agent-password"))
+      .rejects.toThrow("The latest Agent release cannot be deleted");
+    expect(deleteReleaseRecord).not.toHaveBeenCalled();
   });
 
   it("persists Agent update failures and records them as system errors", async () => {
@@ -423,6 +463,12 @@ describe("WindowsAgentService", () => {
     await expect(
       service.authorizeServerChange("e9554ecc-8ea4-4c10-9cba-1690b5acaa10", "wrong-pass"),
     ).rejects.toThrow("Agent management password is incorrect");
+    await expect(
+      service.authorizeExit("e9554ecc-8ea4-4c10-9cba-1690b5acaa10", "Agent@1234"),
+    ).resolves.toEqual({ authorized: true });
+    await expect(
+      service.authorizeExit("e9554ecc-8ea4-4c10-9cba-1690b5acaa10", "wrong-pass"),
+    ).rejects.toThrow("Agent management password is incorrect");
   });
 
   it("requires matching password confirmation and prevents using a password for an unknown Agent", async () => {
@@ -439,7 +485,8 @@ describe("WindowsAgentService", () => {
   it("publishes only an MSI whose detached RSA signature is valid", async () => {
     await service.setConfigurationPassword("Agent@1234", "Agent@1234", "admin-id");
     const bytes = Buffer.from("signed MSI test fixture");
-    const signature = sign("sha256", bytes, privateKey).toString("base64");
+    const encodedSignature = sign("sha256", bytes, privateKey).toString("base64");
+    const signature = `\uFEFF${encodedSignature.slice(0, 32)}\r\n${encodedSignature.slice(32)}\r\n`;
     await service.publishRelease(
       { originalname: "agent.msi", size: bytes.length, buffer: bytes },
       "1.0.0",
