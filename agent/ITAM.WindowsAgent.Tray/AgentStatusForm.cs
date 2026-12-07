@@ -4,23 +4,16 @@ internal sealed class AgentStatusForm : Form
 {
     private readonly Func<Task> _refresh;
     private readonly Func<Task> _searchForUpdates;
-    private readonly Action<string> _changeServer;
     private readonly Label _serviceValue = new();
     private readonly Label _serverValue = new();
     private readonly Label _versionValue = new();
     private readonly TextBox _errorValue = new();
-    private readonly TextBox _newServerUrl = new();
-    private readonly Button _changeButton = new();
     private readonly Button _searchButton = new();
     private readonly Label _message = new();
 
-    public AgentStatusForm(
-        Func<Task> refresh,
-        Action<string> changeServer,
-        Func<Task> searchForUpdates)
+    public AgentStatusForm(Func<Task> refresh, Func<Task> searchForUpdates)
     {
         _refresh = refresh;
-        _changeServer = changeServer;
         _searchForUpdates = searchForUpdates;
         Text = "ITAM Windows Agent";
         Width = 660;
@@ -30,8 +23,8 @@ internal sealed class AgentStatusForm : Form
         ShowInTaskbar = true;
         BackColor = Color.FromArgb(241, 245, 249);
         Font = new Font("Segoe UI", 9.5f);
-        RightToLeft = RightToLeft.Yes;
-        RightToLeftLayout = true;
+        RightToLeft = RightToLeft.No;
+        RightToLeftLayout = false;
 
         var layout = new TableLayoutPanel
         {
@@ -48,26 +41,29 @@ internal sealed class AgentStatusForm : Form
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 120));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        var header = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(15, 23, 42), Padding = new Padding(14, 8, 14, 8) };
-        var title = new Label
+        var header = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Color.FromArgb(15, 23, 42),
+            Padding = new Padding(14, 8, 14, 8),
+        };
+        header.Controls.Add(new Label
         {
             Text = "ITAM Windows Agent",
             ForeColor = Color.White,
             Font = new Font("Segoe UI Semibold", 14),
             Dock = DockStyle.Top,
             Height = 25,
-            TextAlign = ContentAlignment.MiddleRight,
-        };
-        var subtitle = new Label
+            TextAlign = ContentAlignment.MiddleLeft,
+        });
+        header.Controls.Add(new Label
         {
-            Text = "حماية ومتابعة أجهزة المؤسسة",
+            Text = "Device protection and monitoring",
             ForeColor = Color.FromArgb(203, 213, 225),
             Dock = DockStyle.Bottom,
             Height = 20,
-            TextAlign = ContentAlignment.MiddleRight,
-        };
-        header.Controls.Add(title);
-        header.Controls.Add(subtitle);
+            TextAlign = ContentAlignment.MiddleLeft,
+        });
         layout.Controls.Add(header, 0, 0);
 
         var serviceCard = new Panel
@@ -79,14 +75,14 @@ internal sealed class AgentStatusForm : Form
         };
         serviceCard.Controls.Add(new Label
         {
-            Text = "حالة الخدمة",
-            Dock = DockStyle.Right,
+            Text = "Service status",
+            Dock = DockStyle.Left,
             Width = 115,
-            TextAlign = ContentAlignment.MiddleRight,
+            TextAlign = ContentAlignment.MiddleLeft,
             ForeColor = Color.FromArgb(71, 85, 105),
         });
         _serviceValue.Dock = DockStyle.Fill;
-        _serviceValue.TextAlign = ContentAlignment.MiddleRight;
+        _serviceValue.TextAlign = ContentAlignment.MiddleLeft;
         _serviceValue.Font = new Font("Segoe UI Semibold", 10);
         serviceCard.Controls.Add(_serviceValue);
         layout.Controls.Add(serviceCard, 0, 1);
@@ -102,20 +98,20 @@ internal sealed class AgentStatusForm : Form
         serverPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         serverPanel.Controls.Add(new Label
         {
-            Text = "عنوان السيرفر",
+            Text = "Server URL",
             Dock = DockStyle.Fill,
-            TextAlign = ContentAlignment.MiddleRight,
+            TextAlign = ContentAlignment.MiddleLeft,
             ForeColor = Color.FromArgb(71, 85, 105),
         }, 0, 0);
         _serverValue.Dock = DockStyle.Fill;
-        _serverValue.TextAlign = ContentAlignment.MiddleRight;
+        _serverValue.TextAlign = ContentAlignment.MiddleLeft;
         _serverValue.RightToLeft = RightToLeft.No;
         serverPanel.Controls.Add(_serverValue, 1, 0);
         layout.Controls.Add(serverPanel, 0, 2);
 
         var errorsGroup = new GroupBox
         {
-            Text = "آخر خطأ أو تنبيه",
+            Text = "Latest error or warning",
             Dock = DockStyle.Fill,
             BackColor = Color.White,
             Padding = new Padding(10),
@@ -151,9 +147,9 @@ internal sealed class AgentStatusForm : Form
         aboutLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
         aboutLayout.Controls.Add(new Label
         {
-            Text = "الإصدار المثبّت",
+            Text = "Installed version",
             Dock = DockStyle.Fill,
-            TextAlign = ContentAlignment.MiddleRight,
+            TextAlign = ContentAlignment.MiddleLeft,
             ForeColor = Color.FromArgb(71, 85, 105),
         }, 0, 0);
         _versionValue.Dock = DockStyle.Fill;
@@ -178,38 +174,19 @@ internal sealed class AgentStatusForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 2,
+            RowCount = 1,
             Padding = new Padding(0, 8, 0, 0),
         };
-        footerLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
         footerLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        var serverChangePanel = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            WrapContents = false,
-            FlowDirection = FlowDirection.RightToLeft,
-        };
-        _newServerUrl.PlaceholderText = "https://itam.example.com:8443";
-        _newServerUrl.Width = 340;
-        _newServerUrl.TextAlign = HorizontalAlignment.Left;
-        _newServerUrl.RightToLeft = RightToLeft.No;
-        _newServerUrl.BorderStyle = BorderStyle.FixedSingle;
-        _changeButton.Text = "تغيير السيرفر";
-        _changeButton.AutoSize = true;
-        _changeButton.FlatStyle = FlatStyle.Flat;
-        _changeButton.Click += (_, _) => BeginServerChange();
-        serverChangePanel.Controls.Add(_newServerUrl);
-        serverChangePanel.Controls.Add(_changeButton);
-        footerLayout.Controls.Add(serverChangePanel, 0, 0);
         _message.Dock = DockStyle.Fill;
-        _message.TextAlign = ContentAlignment.MiddleRight;
+        _message.TextAlign = ContentAlignment.MiddleLeft;
         _message.ForeColor = Color.FromArgb(30, 64, 175);
-        footerLayout.Controls.Add(_message, 0, 1);
+        footerLayout.Controls.Add(_message, 0, 0);
         layout.Controls.Add(footerLayout, 0, 5);
 
         var refreshButton = new Button
         {
-            Text = "تحديث الحالة",
+            Text = "Refresh status",
             AutoSize = true,
             FlatStyle = FlatStyle.Flat,
             BackColor = Color.White,
@@ -219,8 +196,8 @@ internal sealed class AgentStatusForm : Form
         {
             Dock = DockStyle.Bottom,
             Height = 48,
-            Padding = new Padding(0, 4, 20, 4),
-            FlowDirection = FlowDirection.RightToLeft,
+            Padding = new Padding(20, 4, 0, 4),
+            FlowDirection = FlowDirection.LeftToRight,
             BackColor = BackColor,
         };
         footer.Controls.Add(refreshButton);
@@ -237,7 +214,7 @@ internal sealed class AgentStatusForm : Form
         }
 
         _serviceValue.Text = serviceSummary;
-        _serviceValue.ForeColor = serviceSummary.StartsWith("تعمل بشكل سليم", StringComparison.Ordinal)
+        _serviceValue.ForeColor = serviceSummary.StartsWith("Agent is healthy", StringComparison.Ordinal)
             ? Color.FromArgb(21, 128, 61)
             : Color.FromArgb(185, 28, 28);
         _serverValue.Text = serverUrl;
@@ -260,26 +237,6 @@ internal sealed class AgentStatusForm : Form
             _searchButton.Enabled = true;
             _searchButton.Text = "Search for updates";
         }
-    }
-
-    private void BeginServerChange()
-    {
-        var serverUrl = _newServerUrl.Text.Trim();
-        if (!Uri.TryCreate(serverUrl, UriKind.Absolute, out var uri) ||
-            uri.Scheme != Uri.UriSchemeHttps ||
-            !string.IsNullOrEmpty(uri.UserInfo) ||
-            uri.AbsolutePath != "/" ||
-            !string.IsNullOrEmpty(uri.Query) ||
-            !string.IsNullOrEmpty(uri.Fragment))
-        {
-            ShowMessage("أدخل عنوان HTTPS كاملًا بدون مسار أو query.");
-            return;
-        }
-
-        serverUrl = uri.GetLeftPart(UriPartial.Authority);
-        _message.ForeColor = Color.FromArgb(30, 64, 175);
-        _message.Text = "بعد الموافقة على UAC، أدخل كلمة مرور إدارة Agent في نافذة PowerShell.";
-        _changeServer(serverUrl);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)

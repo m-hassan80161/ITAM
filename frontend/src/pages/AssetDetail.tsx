@@ -1,11 +1,12 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import JsBarcode from "jsbarcode";
-import { Link, useLocation, useParams } from "react-router-dom";
-import { AssetEmployee, AssetType, TrackedAsset, assetsApi } from "../lib/api";
-import { EmptyState, ErrorState, Modal, PageHeader, Skeleton } from "../components/Ui";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { AssetEmployee, AssetMaintenance, AssetType, TrackedAsset, assetsApi } from "../lib/api";
+import { ConfirmDialog, EmptyState, ErrorState, Modal, PageHeader, Skeleton } from "../components/Ui";
 import { Pagination } from "../components/ui/Pagination";
 import { usePagination } from "../hooks/usePagination";
 import { useLanguage } from "../lib/locale";
+import { ChevronDown, ChevronUp, Pencil, Trash2 } from "lucide-react";
 
 const ASSET_TYPE_LABELS: Record<AssetType, string> = {
   PRINTER: "طابعة",
@@ -35,6 +36,9 @@ const ENGLISH_MESSAGES: Record<string, string> = {
   "تعذر رفع الصورة. استخدم صورة PNG أو JPEG حتى 10MB.": "Could not upload the photo. Use a PNG or JPEG image up to 10 MB.",
   "تعذر فتح فاتورة الصيانة.": "Could not open the maintenance invoice.",
   "تعذر فتح صورة الجهاز.": "Could not open the device photo.",
+  "تم تحديث سجل الصيانة.": "The maintenance record was updated.",
+  "تعذر تحديث سجل الصيانة. راجع البيانات وحاول مرة أخرى.": "Could not update the maintenance record. Check the information and try again.",
+  "تعذر حذف الأصل. أعد تحميل الصفحة وحاول مرة أخرى.": "Could not delete the asset. Reload the page and try again.",
 };
 
 function translateMessage(message: string, isEnglish: boolean) {
@@ -43,6 +47,12 @@ function translateMessage(message: string, isEnglish: boolean) {
 
 function localDateInputValue() {
   const date = new Date();
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+}
+
+function dateInputValue(value: string) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return localDateInputValue();
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
 }
 
@@ -60,6 +70,7 @@ export function AssetDetail() {
   const { isEnglish } = useLanguage();
   const t = (arabic: string, english: string) => isEnglish ? english : arabic;
   const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const location = useLocation();
   const barcodeRef = useRef<SVGSVGElement>(null);
   const [asset, setAsset] = useState<TrackedAsset | null>(null);
@@ -85,6 +96,14 @@ export function AssetDetail() {
   const [maintenanceDate, setMaintenanceDate] = useState(localDateInputValue);
   const [savingLocation, setSavingLocation] = useState(false);
   const [savingMaintenance, setSavingMaintenance] = useState(false);
+  const [editingMaintenance, setEditingMaintenance] = useState<AssetMaintenance | null>(null);
+  const [editMaintenanceDate, setEditMaintenanceDate] = useState("");
+  const [editMaintenanceSummary, setEditMaintenanceSummary] = useState("");
+  const [editMaintenanceDetails, setEditMaintenanceDetails] = useState("");
+  const [savingMaintenanceEdit, setSavingMaintenanceEdit] = useState(false);
+  const [expandedMaintenanceIds, setExpandedMaintenanceIds] = useState<string[]>([]);
+  const [deleteAssetOpen, setDeleteAssetOpen] = useState(false);
+  const [deletingAsset, setDeletingAsset] = useState(false);
   useEffect(() => {
     if (!preview) return;
     return () => URL.revokeObjectURL(preview.url);
@@ -207,6 +226,51 @@ export function AssetDetail() {
     }
   };
 
+  const beginMaintenanceEdit = (record: AssetMaintenance) => {
+    setEditingMaintenance(record);
+    setEditMaintenanceDate(dateInputValue(record.maintenanceDate));
+    setEditMaintenanceSummary(record.summary);
+    setEditMaintenanceDetails(record.details ?? "");
+    setError("");
+  };
+
+  const saveMaintenanceEdit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!id || !editingMaintenance) return;
+    setSavingMaintenanceEdit(true);
+    setError("");
+    setNotice("");
+    try {
+      await assetsApi.updateMaintenance(id, editingMaintenance.id, {
+        maintenanceDate: new Date(`${editMaintenanceDate}T12:00:00`).toISOString(),
+        summary: editMaintenanceSummary.trim(),
+        details: editMaintenanceDetails.trim() || null,
+      });
+      setEditingMaintenance(null);
+      await loadAsset();
+      setNotice("تم تحديث سجل الصيانة.");
+    } catch {
+      setError("تعذر تحديث سجل الصيانة. راجع البيانات وحاول مرة أخرى.");
+    } finally {
+      setSavingMaintenanceEdit(false);
+    }
+  };
+
+  const deleteAsset = async () => {
+    if (!id) return;
+    setDeletingAsset(true);
+    setError("");
+    try {
+      await assetsApi.delete(id);
+      navigate("/assets");
+    } catch {
+      setError("تعذر حذف الأصل. أعد تحميل الصفحة وحاول مرة أخرى.");
+      setDeleteAssetOpen(false);
+    } finally {
+      setDeletingAsset(false);
+    }
+  };
+
   const addPhoto = async (event: FormEvent) => {
     event.preventDefault();
     if (!id || !photoFile) return;
@@ -275,7 +339,13 @@ export function AssetDetail() {
         <PageHeader
           title={asset.modelName}
           description={`${isEnglish ? ASSET_TYPE_LABELS_EN[asset.type] : ASSET_TYPE_LABELS[asset.type]} · ${asset.location}`}
-          actions={<button type="button" onClick={() => window.print()} className="inline-flex min-h-11 items-center justify-center rounded-xl bg-blue-700 px-4 py-2 text-center font-medium text-white transition hover:bg-blue-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">{t("طباعة ملصق الجهاز", "Print device label")}</button>}
+          actions={<div className="flex flex-wrap gap-2">
+            <button type="button" onClick={() => setDeleteAssetOpen(true)} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-red-300 px-4 py-2 text-center font-medium text-red-800 transition hover:bg-red-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700">
+              <Trash2 className="h-4 w-4" aria-hidden="true" />
+              {t("حذف الأصل", "Delete asset")}
+            </button>
+            <button type="button" onClick={() => window.print()} className="inline-flex min-h-11 items-center justify-center rounded-xl bg-blue-700 px-4 py-2 text-center font-medium text-white transition hover:bg-blue-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">{t("طباعة ملصق الجهاز", "Print device label")}</button>
+          </div>}
         />
         {asset.manufacturerSerialNumber && <p className="mt-2 text-sm text-slate-600">{t("السيريال الأصلي للجهاز: ", "Manufacturer serial number: ")}<span className="font-mono" dir="ltr">{asset.manufacturerSerialNumber}</span></p>}
         {notice && <p role="status" className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-900">{translateMessage(notice, isEnglish)}</p>}
@@ -386,9 +456,38 @@ export function AssetDetail() {
             <ol className="space-y-3">
               {maintenancePages.pageItems.map((record) => (
                 <li key={record.id} className="border-s-2 border-emerald-200 ps-3">
-                  <p className="font-medium">{record.summary}</p>
-                  {record.details && <p className="mt-1 whitespace-pre-wrap text-slate-700">{record.details}</p>}
-                  <p className="mt-1 text-sm text-slate-500">{formatDate(record.maintenanceDate, isEnglish)} · {t("سجلها", "Recorded by")} {record.createdByName}</p>
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <p className="font-medium">{record.summary}</p>
+                      <p className="mt-1 text-sm text-slate-500">{formatDate(record.maintenanceDate, isEnglish)} · {t("سجلها", "Recorded by")} {record.createdByName}</p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        aria-expanded={expandedMaintenanceIds.includes(record.id)}
+                        onClick={() => setExpandedMaintenanceIds((current) =>
+                          current.includes(record.id)
+                            ? current.filter((value) => value !== record.id)
+                            : [...current, record.id],
+                        )}
+                        className="inline-flex min-h-10 items-center gap-1 rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50"
+                      >
+                        {expandedMaintenanceIds.includes(record.id)
+                          ? <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                          : <ChevronDown className="h-4 w-4" aria-hidden="true" />}
+                        {t("عرض التفاصيل", "View details")}
+                      </button>
+                      <button type="button" onClick={() => beginMaintenanceEdit(record)} className="inline-flex min-h-10 items-center gap-1 rounded-lg border border-blue-300 px-3 py-2 text-sm text-blue-800 hover:bg-blue-50">
+                        <Pencil className="h-4 w-4" aria-hidden="true" />
+                        {t("تعديل", "Edit")}
+                      </button>
+                    </div>
+                  </div>
+                  {expandedMaintenanceIds.includes(record.id) && (
+                    <p className="mt-2 whitespace-pre-wrap text-slate-700">
+                      {record.details || t("لا توجد تفاصيل إضافية لهذا السجل.", "No additional details for this record.")}
+                    </p>
+                  )}
                   {!!record.invoices?.length && <ul className="mt-2 flex flex-wrap gap-2">{record.invoices.map((invoice) => <li key={invoice.id}><button type="button" onClick={() => void downloadInvoice(record.id, invoice.id)} className="rounded border px-2 py-1 text-sm text-blue-700 hover:bg-blue-50">{invoice.fileName}</button></li>)}</ul>}
                 </li>
               ))}
@@ -397,6 +496,45 @@ export function AssetDetail() {
           {maintenancePages.total > 0 && <div className="mt-4 overflow-hidden rounded-xl border border-slate-200">
             <Pagination {...maintenancePages} onPage={maintenancePages.setPage} onPageSize={maintenancePages.setPageSize} sizes={[10, 20, 30, 50]} />
           </div>}
+          <Modal
+            open={editingMaintenance !== null}
+            title={t("تعديل سجل الصيانة", "Edit maintenance record")}
+            onClose={() => setEditingMaintenance(null)}
+            closeDisabled={savingMaintenanceEdit}
+            className="max-w-2xl"
+          >
+            <form onSubmit={(event) => void saveMaintenanceEdit(event)} className="space-y-4">
+              <label className="block text-sm font-medium">
+                {t("تاريخ الصيانة", "Maintenance date")}
+                <input required type="date" value={editMaintenanceDate} onChange={(event) => setEditMaintenanceDate(event.target.value)} className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 px-3 py-2" />
+              </label>
+              <label className="block text-sm font-medium">
+                {t("ملخص الصيانة", "Maintenance summary")}
+                <input required maxLength={200} value={editMaintenanceSummary} onChange={(event) => setEditMaintenanceSummary(event.target.value)} className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 px-3 py-2" />
+              </label>
+              <label className="block text-sm font-medium">
+                {t("التفاصيل", "Details")}
+                <textarea maxLength={4000} rows={5} value={editMaintenanceDetails} onChange={(event) => setEditMaintenanceDetails(event.target.value)} className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2" />
+              </label>
+              {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-red-800">{translateMessage(error, isEnglish)}</p>}
+              <div className="flex justify-end gap-2">
+                <button type="button" disabled={savingMaintenanceEdit} onClick={() => setEditingMaintenance(null)} className="min-h-11 rounded-lg border border-slate-300 px-4 py-2 disabled:opacity-50">{t("إلغاء", "Cancel")}</button>
+                <button type="submit" disabled={savingMaintenanceEdit || !editMaintenanceSummary.trim()} className="min-h-11 rounded-lg bg-blue-700 px-4 py-2 font-medium text-white disabled:opacity-50">{savingMaintenanceEdit ? t("جارٍ الحفظ...", "Saving...") : t("حفظ التعديلات", "Save changes")}</button>
+              </div>
+            </form>
+          </Modal>
+          <ConfirmDialog
+            open={deleteAssetOpen}
+            title={t("تأكيد حذف الأصل", "Confirm asset deletion")}
+            description={t(
+              `سيتم حذف الأصل ${asset.assetCode} نهائيًا مع سجل الصيانة والتحركات والصور والفواتير المرتبطة به. لن يُعاد استخدام رقم الأصل.`,
+              `Asset ${asset.assetCode} will be permanently deleted together with its maintenance history, movements, photos, and invoices. Its asset number will not be reused.`,
+            )}
+            confirmLabel={t("حذف الأصل نهائيًا", "Delete asset permanently")}
+            busy={deletingAsset}
+            onConfirm={() => void deleteAsset()}
+            onCancel={() => setDeleteAssetOpen(false)}
+          />
         </section>
         <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 lg:col-span-2">
           <h2 className="mb-4 text-xl font-semibold">{t("صور حالة الجهاز", "Device Condition Photos")} ({asset.photos?.length ?? 0})</h2>

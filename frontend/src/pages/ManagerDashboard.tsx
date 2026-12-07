@@ -5,8 +5,10 @@ import { formatTicketCode } from "../lib/ticketFormatting";
 import { ErrorState, PageHeader, Skeleton } from "../components/Ui";
 import { Pagination } from "../components/ui/Pagination";
 import { ResizableTable } from "../components/ui/ResizableTable";
+import { TicketReportDialog } from "../components/tickets/TicketReportDialog";
 import { usePagination } from "../hooks/usePagination";
 import { useLanguage } from "../lib/locale";
+import { FileText } from "lucide-react";
 
 const localize = (isEnglish: boolean, arabic: string, english: string) =>
   isEnglish ? english : arabic;
@@ -143,34 +145,6 @@ function ticketSortValue(ticket: Ticket, column: TicketColumn): string | number 
   }
 }
 
-function csvCell(value: string | number | null | undefined) {
-  let text = String(value ?? "");
-  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
-  return `"${text.replace(/"/g, '""')}"`;
-}
-
-function downloadCsv(tickets: Ticket[]) {
-  const rows = [
-    ["Ticket ID", "Title", "Requester", "Status", "Branch", "Assigned Admin", "Priority"],
-    ...tickets.map((ticket) => [
-      formatTicketCode(ticket.ticketNumber),
-      ticket.title,
-      `${ticket.requester?.fullName ?? ticket.requesterName} (${ticket.requester?.username ?? ticket.requesterUsername})`,
-      ticket.status,
-      ticket.branch,
-      ticket.assignedAdmin?.fullName ?? "",
-      ticket.priority,
-    ]),
-  ];
-  const csv = `\uFEFF${rows.map((row) => row.map(csvCell).join(",")).join("\r\n")}`;
-  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = "manager-tickets.csv";
-  anchor.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 function dateTimeLocalValue(date: Date) {
   const offset = date.getTimezoneOffset() * 60_000;
   return new Date(date.getTime() - offset).toISOString().slice(0, 19);
@@ -202,7 +176,10 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
   const [assignments, setAssignments] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [exporting, setExporting] = useState(false);
+  const [reportLoading, setReportLoading] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportTickets, setReportTickets] = useState<Ticket[]>([]);
+  const [reportFilters, setReportFilters] = useState<string[]>([]);
   const [closedOnly, setClosedOnly] = useState(false);
   const [showAllStatusStats, setShowAllStatusStats] = useState(false);
   const [showAllBranchStats, setShowAllBranchStats] = useState(false);
@@ -281,8 +258,8 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
     return () => window.clearInterval(interval);
   }, [load]);
 
-  const exportAllFiltered = async () => {
-    setExporting(true);
+  const openTicketReport = async () => {
+    setReportLoading(true);
     setError("");
     try {
       const all: Ticket[] = [];
@@ -303,11 +280,30 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
         });
         all.push(...response.data.data);
       }
-      downloadCsv(all);
+      const selectedAdmin = admins.find((admin) => admin.id === assignedAdminId);
+      const formatFilterDate = (value: string) => new Date(value).toLocaleDateString(isEnglish ? "en-GB" : "ar-EG");
+      setReportFilters([
+        `${localize(isEnglish, "الحالة", "Status")}: ${closedOnly
+          ? localize(isEnglish, "الأرشيف · مغلقة", "Archive · Closed")
+          : status
+            ? localize(isEnglish, ...ticketStatusLabels[status])
+            : localize(isEnglish, "كل الحالات", "All statuses")}`,
+        `${localize(isEnglish, "الفرع", "Branch")}: ${branch || localize(isEnglish, "كل الفروع", "All branches")}`,
+        `${localize(isEnglish, "الأولوية", "Priority")}: ${priority
+          ? localize(isEnglish, ...ticketPriorityLabels[priority])
+          : localize(isEnglish, "كل الأولويات", "All priorities")}`,
+        `${localize(isEnglish, "التصنيف", "Category")}: ${category
+          ? localize(isEnglish, ...ticketCategoryLabels[category])
+          : localize(isEnglish, "كل التصنيفات", "All categories")}`,
+        `${localize(isEnglish, "المسؤول", "Administrator")}: ${selectedAdmin?.fullName ?? localize(isEnglish, "كل المسؤولين", "All administrators")}`,
+        `${localize(isEnglish, "الفترة", "Date range")}: ${rangeFrom ? formatFilterDate(rangeFrom) : "—"} – ${rangeTo ? formatFilterDate(rangeTo) : "—"}`,
+      ]);
+      setReportTickets(all);
+      setReportOpen(true);
     } catch {
-      setError(localize(isEnglish, "تعذر تصدير كل النتائج المطابقة.", "Unable to export all matching results."));
+      setError(localize(isEnglish, "تعذر إعداد التقرير لكل النتائج المطابقة.", "Unable to prepare a report for all matching results."));
     } finally {
-      setExporting(false);
+      setReportLoading(false);
     }
   };
 
@@ -588,8 +584,11 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
       <section className="space-y-4 overflow-hidden rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-xl font-semibold">{localize(isEnglish, `${closedOnly ? "أرشيف التيكتس المغلقة" : "تيكتس النطاق"} (${total})`, `${closedOnly ? "Closed Ticket Archive" : "Tickets in Scope"} (${total})`)}</h2>
-          <button type="button" onClick={() => void exportAllFiltered()} disabled={exporting || total === 0} className="min-h-11 rounded-lg bg-green-700 px-4 py-2 text-white hover:bg-green-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-green-700 disabled:opacity-50">
-            {exporting ? localize(isEnglish, "جارٍ التصدير...", "Exporting...") : localize(isEnglish, "تصدير Excel (CSV)", "Export Excel (CSV)")}
+          <button type="button" onClick={() => void openTicketReport()} disabled={reportLoading || total === 0} className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-indigo-700 px-4 py-2 font-medium text-white hover:bg-indigo-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700 disabled:cursor-not-allowed disabled:opacity-50">
+            <FileText className="h-4 w-4" aria-hidden="true" />
+            {reportLoading
+              ? localize(isEnglish, "جارٍ إعداد التقرير...", "Preparing report...")
+              : localize(isEnglish, "التقرير", "Report")}
           </button>
         </div>
         <div className="flex gap-2" role="tablist" aria-label={localize(isEnglish, "تقسيم التيكتس", "Ticket Views")}>
@@ -770,6 +769,14 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
         ))}
         <Pagination {...adminManagementPagination} onPage={adminManagementPagination.setPage} onPageSize={adminManagementPagination.setPageSize} />
       </section>
+      <TicketReportDialog
+        open={reportOpen}
+        onClose={() => setReportOpen(false)}
+        tickets={reportTickets}
+        filters={reportFilters}
+        generatedBy={user.fullName}
+        isEnglish={isEnglish}
+      />
     </section>
   );
 }

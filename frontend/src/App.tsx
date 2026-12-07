@@ -1,36 +1,49 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { authApi } from "./lib/api";
 import { AppUser } from "./lib/api";
-import { AdminDashboard } from "./pages/AdminDashboard";
-import { AdminTicketCreate } from "./pages/AdminTicketCreate";
-import { BranchPatternSettings } from "./pages/BranchPatternSettings";
-import { EmployeeTickets } from "./pages/EmployeeTickets";
-import { SystemLogs } from "./pages/SystemLogs";
-import { DeviceDetail } from "./pages/DeviceDetail";
-import { DeviceList } from "./pages/DeviceList";
-import { Assets } from "./pages/Assets";
-import { AssetCreate } from "./pages/AssetCreate";
-import { AssetDetail } from "./pages/AssetDetail";
-import { AssetMaintenance } from "./pages/AssetMaintenance";
-import { AssetsReport } from "./pages/AssetsReport";
-import { WindowsAgents } from "./pages/WindowsAgents";
-import { WindowsAgentUpdates } from "./pages/WindowsAgentUpdates";
-import { Home } from "./pages/Home";
-import { Login } from "./pages/Login";
-import { ForgotPassword } from "./pages/ForgotPassword";
-import { Register } from "./pages/Register";
-import { Settings } from "./pages/Settings";
-import { SoftwareInventory } from "./pages/SoftwareInventory";
-import { LocalUsers } from "./pages/LocalUsers";
-import { CpanelUsers } from "./pages/CpanelUsers";
-import { KnowledgeBase } from "./pages/KnowledgeBase";
-import { KnowledgeArticleDetail } from "./pages/KnowledgeArticleDetail";
-import { KnowledgeArticleCreate } from "./pages/KnowledgeArticleCreate";
 import { Navigation } from "./components/Navigation";
 import { useLanguage } from "./lib/locale";
 
+const AdminDashboard = lazy(() => import("./pages/AdminDashboard").then(({ AdminDashboard }) => ({ default: AdminDashboard })));
+const AdminTicketCreate = lazy(() => import("./pages/AdminTicketCreate").then(({ AdminTicketCreate }) => ({ default: AdminTicketCreate })));
+const BranchPatternSettings = lazy(() => import("./pages/BranchPatternSettings").then(({ BranchPatternSettings }) => ({ default: BranchPatternSettings })));
+const EmployeeTickets = lazy(() => import("./pages/EmployeeTickets").then(({ EmployeeTickets }) => ({ default: EmployeeTickets })));
+const SystemLogs = lazy(() => import("./pages/SystemLogs").then(({ SystemLogs }) => ({ default: SystemLogs })));
+const DeviceDetail = lazy(() => import("./pages/DeviceDetail").then(({ DeviceDetail }) => ({ default: DeviceDetail })));
+const DeviceList = lazy(() => import("./pages/DeviceList").then(({ DeviceList }) => ({ default: DeviceList })));
+const DeviceScans = lazy(() => import("./pages/DeviceScans").then(({ DeviceScans }) => ({ default: DeviceScans })));
+const Assets = lazy(() => import("./pages/Assets").then(({ Assets }) => ({ default: Assets })));
+const AssetCreate = lazy(() => import("./pages/AssetCreate").then(({ AssetCreate }) => ({ default: AssetCreate })));
+const AssetDetail = lazy(() => import("./pages/AssetDetail").then(({ AssetDetail }) => ({ default: AssetDetail })));
+const AssetMaintenance = lazy(() => import("./pages/AssetMaintenance").then(({ AssetMaintenance }) => ({ default: AssetMaintenance })));
+const AssetsReport = lazy(() => import("./pages/AssetsReport").then(({ AssetsReport }) => ({ default: AssetsReport })));
+const WindowsAgents = lazy(() => import("./pages/WindowsAgents").then(({ WindowsAgents }) => ({ default: WindowsAgents })));
+const WindowsAgentUpdates = lazy(() => import("./pages/WindowsAgentUpdates").then(({ WindowsAgentUpdates }) => ({ default: WindowsAgentUpdates })));
+const Home = lazy(() => import("./pages/Home").then(({ Home }) => ({ default: Home })));
+const Login = lazy(() => import("./pages/Login").then(({ Login }) => ({ default: Login })));
+const ForgotPassword = lazy(() => import("./pages/ForgotPassword").then(({ ForgotPassword }) => ({ default: ForgotPassword })));
+const Register = lazy(() => import("./pages/Register").then(({ Register }) => ({ default: Register })));
+const Settings = lazy(() => import("./pages/Settings").then(({ Settings }) => ({ default: Settings })));
+const SoftwareInventory = lazy(() => import("./pages/SoftwareInventory").then(({ SoftwareInventory }) => ({ default: SoftwareInventory })));
+const LocalUsers = lazy(() => import("./pages/LocalUsers").then(({ LocalUsers }) => ({ default: LocalUsers })));
+const CpanelUsers = lazy(() => import("./pages/CpanelUsers").then(({ CpanelUsers }) => ({ default: CpanelUsers })));
+const KnowledgeBase = lazy(() => import("./pages/KnowledgeBase").then(({ KnowledgeBase }) => ({ default: KnowledgeBase })));
+const KnowledgeArticleDetail = lazy(() => import("./pages/KnowledgeArticleDetail").then(({ KnowledgeArticleDetail }) => ({ default: KnowledgeArticleDetail })));
+const KnowledgeArticleCreate = lazy(() => import("./pages/KnowledgeArticleCreate").then(({ KnowledgeArticleCreate }) => ({ default: KnowledgeArticleCreate })));
+
 type AuthState = "checking" | "authenticated" | "unauthenticated" | "error";
+
+function PageLoadingFallback({ isEnglish }: { isEnglish: boolean }) {
+  return (
+    <div className="ui-card mx-auto w-full max-w-3xl space-y-3 p-6" role="status" aria-live="polite">
+      <div className="ui-skeleton h-5 w-2/3" />
+      <div className="ui-skeleton h-4 w-full" />
+      <div className="ui-skeleton h-4 w-4/5" />
+      <span className="sr-only">{isEnglish ? "Loading page..." : "جارٍ تحميل الصفحة..."}</span>
+    </div>
+  );
+}
 
 function isAppUser(value: unknown): value is AppUser {
   if (!value || typeof value !== "object") return false;
@@ -128,16 +141,26 @@ export default function App() {
 
   if (authState === "unauthenticated") {
     if (location.pathname === "/register") {
-      return <Register />;
+      return (
+        <Suspense fallback={<PageLoadingFallback isEnglish={isEnglish} />}>
+          <Register />
+        </Suspense>
+      );
     }
     if (location.pathname === "/forgot-password") {
-      return <ForgotPassword />;
+      return (
+        <Suspense fallback={<PageLoadingFallback isEnglish={isEnglish} />}>
+          <ForgotPassword />
+        </Suspense>
+      );
     }
     return (
-      <Login
-        key={location.pathname}
-        onLogin={checkSession}
-      />
+      <Suspense fallback={<PageLoadingFallback isEnglish={isEnglish} />}>
+        <Login
+          key={location.pathname}
+          onLogin={checkSession}
+        />
+      </Suspense>
     );
   }
   if (!currentUser) return <div role="alert" className="p-6 text-center text-red-700">{isEnglish ? "Unable to load user profile." : "تعذر تحميل بيانات المستخدم."}</div>;
@@ -159,6 +182,7 @@ export default function App() {
         )}
 
         <main id="main-content" tabIndex={-1} className="mx-auto max-w-7xl px-4 py-8">
+          <Suspense fallback={<PageLoadingFallback isEnglish={isEnglish} />}>
           <Routes>
           <Route path="/" element={<Navigate to={isAdmin || canMonitor ? "/manager/dashboard" : "/tickets"} replace />} />
           <Route path="/tickets" element={
@@ -185,7 +209,7 @@ export default function App() {
           } />
           <Route path="/knowledge-base" element={isAdmin || canMonitor ? <KnowledgeBase /> : <Navigate to="/tickets" replace />} />
           <Route path="/knowledge-base/new" element={isAdmin || canMonitor ? <KnowledgeArticleCreate user={currentUser} /> : <Navigate to="/tickets" replace />} />
-          <Route path="/knowledge-base/:id" element={isAdmin || canMonitor ? <KnowledgeArticleDetail /> : <Navigate to="/tickets" replace />} />
+          <Route path="/knowledge-base/:id" element={isAdmin || canMonitor ? <KnowledgeArticleDetail user={currentUser} /> : <Navigate to="/tickets" replace />} />
           <Route path="/manager/dashboard" element={isAdmin || canMonitor ? <Home user={currentUser} /> : <Navigate to="/tickets" replace />} />
           <Route path="/manager/logs" element={canMonitor ? <SystemLogs /> : <Navigate to="/tickets" replace />} />
           <Route path="/monitoring" element={<Navigate to="/manager/dashboard" replace />} />
@@ -203,6 +227,7 @@ export default function App() {
           <Route path="/assets/:id" element={isAdmin ? <AssetDetail /> : <Navigate to="/tickets" replace />} />
           <Route path="/agents" element={isAdmin ? <WindowsAgents /> : <Navigate to="/tickets" replace />} />
           <Route path="/agent-updates" element={isAdmin ? <WindowsAgentUpdates /> : <Navigate to="/tickets" replace />} />
+          <Route path="/devices/scans" element={isAdmin ? <DeviceScans /> : <Navigate to="/tickets" replace />} />
           <Route path="/devices" element={isAdmin ? <DeviceList user={currentUser} /> : <Navigate to="/tickets" replace />} />
           <Route path="/devices/:id" element={isAdmin ? <DeviceDetail /> : <Navigate to="/tickets" replace />} />
           <Route path="/software" element={isAdmin ? <SoftwareInventory /> : <Navigate to="/tickets" replace />} />
@@ -217,6 +242,7 @@ export default function App() {
           />
           <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
+          </Suspense>
         </main>
       </div>
     </div>

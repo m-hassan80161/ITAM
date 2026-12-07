@@ -362,12 +362,15 @@ the icon to see the service state, configured server, HTTPS reachability, and
 the latest Agent warning/error from Windows Application events. The tray app
 does not replace the background Windows service.
 
-To change the server from the tray window, enter the new HTTPS origin and
-choose **تغيير السيرفر**. Approve the Windows administrator prompt, then enter
-the one-time credential from the web console in the PowerShell window that
-opens. Closing the status window hides it while leaving the tray icon active;
-exiting the tray app stops only the UI, not the Windows service. The tray app
-starts automatically at the next interactive sign-in; launch
+The tray status window displays the configured server URL as read-only; it
+cannot be changed from the Agent UI. The URL is set during build/installation.
+Closing the status window hides it while leaving the tray icon and Windows
+service active. To exit the Agent, right-click its tray icon and choose
+**Exit**, then enter the **Protect Password** configured in the web console.
+The service validates the password with the configured server over HTTPS and
+stops only after the server authorizes the request. If the password is wrong,
+not configured, or the server cannot be reached, the Agent remains running.
+The tray app starts automatically at the next interactive sign-in; launch
 `Tray\ITAM.WindowsAgent.Tray.exe` from the install folder to open it sooner.
 The tray status combines service health and server reachability. Its **About**
 section reads the installed service assembly version from the service's

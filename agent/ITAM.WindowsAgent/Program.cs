@@ -12,4 +12,5 @@ builder.Services.AddSingleton<DeviceInventoryCollector>();
 builder.Services.AddSingleton<SemaphoreSlim>(_ => new SemaphoreSlim(0, 1));
 builder.Services.AddHostedService<AgentWorker>();
 builder.Services.AddHostedService<AgentUpdateRequestListener>();
+builder.Services.AddHostedService<AgentExitRequestListener>();
 await builder.Build().RunAsync();

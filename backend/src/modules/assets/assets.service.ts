@@ -5,6 +5,7 @@ import { AuthenticatedUser } from "../auth/authenticated-user";
 import { CreateAssetDto } from "./dto/create-asset.dto";
 import { CreateAssetMaintenanceDto } from "./dto/create-asset-maintenance.dto";
 import { UpdateAssetAssignmentDto } from "./dto/update-asset-assignment.dto";
+import { UpdateAssetMaintenanceDto } from "./dto/update-asset-maintenance.dto";
 
 const ASSET_PREFIX: Record<AssetType, string> = {
   [AssetType.PRINTER]: "PRN",
@@ -145,6 +146,21 @@ export class AssetsService {
     return asset;
   }
 
+  async delete(id: string) {
+    try {
+      const asset = await this.prisma.trackedAsset.delete({
+        where: { id },
+        select: { id: true, assetCode: true },
+      });
+      return { id: asset.id, assetCode: asset.assetCode, deleted: true };
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
+        throw new NotFoundException("Asset not found");
+      }
+      throw error;
+    }
+  }
+
   async updateAssignment(id: string, actor: AuthenticatedUser, dto: UpdateAssetAssignmentDto) {
     const branch = dto.branch.trim();
     const department = dto.department?.trim() || null;
@@ -229,6 +245,28 @@ export class AssetsService {
     });
   }
 
+  async updateMaintenance(assetId: string, maintenanceId: string, dto: UpdateAssetMaintenanceDto) {
+    const maintenance = await this.prisma.assetMaintenance.findFirst({
+      where: { id: maintenanceId, assetId },
+      select: { id: true },
+    });
+    if (!maintenance) throw new NotFoundException("Asset maintenance record not found");
+    const summary = dto.summary?.trim();
+    if (dto.summary !== undefined && !summary) {
+      throw new BadRequestException("Maintenance summary is required");
+    }
+
+    return this.prisma.assetMaintenance.update({
+      where: { id: maintenanceId },
+      data: {
+        ...(dto.maintenanceDate ? { maintenanceDate: new Date(dto.maintenanceDate) } : {}),
+        ...(summary !== undefined ? { summary } : {}),
+        ...(dto.details !== undefined ? { details: dto.details?.trim() || null } : {}),
+      },
+      include: { invoices: { select: fileMetadataSelect } },
+    });
+  }
+
   async addPhoto(
     id: string,
     actor: AuthenticatedUser,
@@ -285,6 +323,58 @@ export class AssetsService {
         locationHistory: { orderBy: { changedAt: "desc" }, take: 2 },
       },
     });
+  }
+
+  async maintenanceReport(search?: string, skip = 0, take = ASSET_SEARCH_LIMIT) {
+    const where = this.assetSearchWhere(search);
+    const [data, total] = await this.prisma.$transaction([
+      this.prisma.trackedAsset.findMany({
+        where,
+        orderBy: [{ assetCode: "asc" }],
+        skip,
+        take,
+        select: {
+          id: true,
+          assetCode: true,
+          modelName: true,
+          location: true,
+          branch: true,
+          department: true,
+          employee: { select: { id: true, name: true, email: true } },
+          maintenance: {
+            orderBy: [{ maintenanceDate: "desc" }, { id: "desc" }],
+            select: {
+              id: true,
+              assetId: true,
+              maintenanceDate: true,
+              summary: true,
+              details: true,
+              createdByName: true,
+            },
+          },
+          locationHistory: {
+            orderBy: [{ changedAt: "desc" }, { id: "desc" }],
+            select: {
+              id: true,
+              assetId: true,
+              fromLocation: true,
+              toLocation: true,
+              fromDepartment: true,
+              toDepartment: true,
+              fromEmployeeName: true,
+              fromEmployeeEmail: true,
+              toEmployeeName: true,
+              toEmployeeEmail: true,
+              changedByName: true,
+              changedAt: true,
+            },
+          },
+        },
+      }),
+      this.prisma.trackedAsset.count({ where }),
+    ]);
+
+    return { data, total, skip, take };
   }
 
   async report() {

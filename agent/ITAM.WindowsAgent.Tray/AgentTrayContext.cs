@@ -18,13 +18,14 @@ internal sealed class AgentTrayContext : ApplicationContext
 
     public AgentTrayContext()
     {
-        _statusForm = new AgentStatusForm(RefreshStatus, ChangeServer, SearchForUpdates);
+        _statusForm = new AgentStatusForm(RefreshStatus, SearchForUpdates);
         var menu = new ContextMenuStrip();
-        menu.Items.Add("حالة Agent", null, (_, _) => ShowStatus());
-        menu.Items.Add("تحديث الحالة", null, async (_, _) => await RefreshStatus());
+        menu.Items.Add("Agent status", null, (_, _) => ShowStatus());
+        menu.Items.Add("Refresh status", null, async (_, _) => await RefreshStatus());
         menu.Items.Add("Search for updates", null, async (_, _) => await SearchForUpdates());
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("إغلاق النافذة", null, (_, _) => _statusForm.Hide());
+        menu.Items.Add("Hide window", null, (_, _) => _statusForm.Hide());
+        menu.Items.Add("Exit", null, async (_, _) => await RequestExit());
 
         _trayIcon = new NotifyIcon
         {
@@ -49,7 +50,7 @@ internal sealed class AgentTrayContext : ApplicationContext
 
     private async Task RefreshStatus()
     {
-        var serviceState = "غير معروف";
+        var serviceState = "Unknown";
         try
         {
             using var service = new ServiceController("ITAM Windows Agent");
@@ -57,11 +58,11 @@ internal sealed class AgentTrayContext : ApplicationContext
         }
         catch (InvalidOperationException)
         {
-            serviceState = "الخدمة غير مثبتة";
+            serviceState = "Service is not installed";
         }
         catch (System.ComponentModel.Win32Exception exception)
         {
-            serviceState = $"تعذر قراءة الخدمة: {exception.Message}";
+            serviceState = $"Could not read service: {exception.Message}";
         }
 
         var serverUrl = ReadServerUrl();
@@ -70,10 +71,10 @@ internal sealed class AgentTrayContext : ApplicationContext
         var healthy = serviceState == "Running" && connection.IsReachable;
         var serviceSummary = serviceState == "Running"
             ? healthy
-                ? "تعمل بشكل سليم — السيرفر متاح"
-                : "الخدمة تعمل، لكن الاتصال بالسيرفر متعذر"
+                ? "Agent is healthy — server is reachable"
+                : "Service is running, but the server is unreachable"
             : $"{serviceState} — {connection.Message}";
-        _trayIcon.Text = healthy ? "ITAM Agent: الخدمة تعمل" : "ITAM Agent: يوجد تنبيه";
+        _trayIcon.Text = healthy ? "ITAM Agent: running" : "ITAM Agent: attention required";
         _trayIcon.Icon = healthy ? _workingIcon : _problemIcon;
         _statusForm.UpdateStatus(serviceSummary, serverUrl, lastError, AgentDiagnostics.ReadInstalledAgentVersion());
     }
@@ -85,22 +86,31 @@ internal sealed class AgentTrayContext : ApplicationContext
             var result = await AgentUpdateClient.RequestUpdateCheckAsync();
             _statusForm.ShowMessage(result switch
             {
-                "ACCEPTED" => "تم بدء البحث عن تحديث. راجع حالة الإصدار في لوحة الإدارة.",
-                "RATE_LIMITED" => "تم طلب فحص تحديث مؤخرًا؛ انتظر قليلًا ثم حاول مرة أخرى.",
-                _ => "رفضت خدمة Agent طلب البحث عن تحديث.",
+                "ACCEPTED" => "Update check started. Check the release status in the admin console.",
+                "RATE_LIMITED" => "An update check was requested recently. Wait a moment and try again.",
+                _ => "The Agent service rejected the update check request.",
             });
         }
         catch (Exception exception) when (
             exception is IOException or System.TimeoutException or UnauthorizedAccessException)
         {
-            _statusForm.ShowMessage("تعذر بدء فحص التحديث. تحقق من أن خدمة Agent تعمل.");
+            _statusForm.ShowMessage("Could not start the update check. Make sure the Agent service is running.");
+        }
+    }
+
+    private async Task RequestExit()
+    {
+        using var dialog = new AgentExitPasswordForm(AgentExitClient.RequestExitAsync);
+        if (dialog.ShowDialog() == DialogResult.OK)
+        {
+            ExitThread();
         }
     }
 
     private static string ReadServerUrl()
     {
         using var key = Registry.LocalMachine.OpenSubKey(RegistryPath);
-        return key?.GetValue("ServerUrl") as string ?? "غير مضبوط";
+        return key?.GetValue("ServerUrl") as string ?? "Not configured";
     }
 
     private static Icon CreateStatusIcon(Color statusColor)
@@ -143,46 +153,6 @@ internal sealed class AgentTrayContext : ApplicationContext
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool DestroyIcon(IntPtr handle);
-
-    private void ChangeServer(string serverUrl)
-    {
-        var helperPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "Change-ITAMAgentServer.ps1"));
-        if (!File.Exists(helperPath))
-        {
-            MessageBox.Show(
-                $"ملف تغيير السيرفر غير موجود:\n{helperPath}",
-                "ITAM Windows Agent",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Error);
-            return;
-        }
-
-        try
-        {
-            var startInfo = new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = "powershell.exe",
-                Verb = "runas",
-                UseShellExecute = true,
-            };
-            startInfo.ArgumentList.Add("-NoProfile");
-            startInfo.ArgumentList.Add("-ExecutionPolicy");
-            startInfo.ArgumentList.Add("Bypass");
-            startInfo.ArgumentList.Add("-File");
-            startInfo.ArgumentList.Add(helperPath);
-            startInfo.ArgumentList.Add("-ServerUrl");
-            startInfo.ArgumentList.Add(serverUrl);
-            System.Diagnostics.Process.Start(startInfo);
-        }
-        catch (System.ComponentModel.Win32Exception exception) when (exception.NativeErrorCode == 1223)
-        {
-            _statusForm.ShowMessage("تم إلغاء طلب صلاحيات المسؤول؛ لم يتغير عنوان السيرفر.");
-        }
-        catch (Exception exception)
-        {
-            _statusForm.ShowMessage($"تعذر تشغيل أداة تغيير السيرفر: {exception.Message}");
-        }
-    }
 
     protected override void ExitThreadCore()
     {

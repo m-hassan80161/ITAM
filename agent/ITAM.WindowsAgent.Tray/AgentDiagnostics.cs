@@ -18,24 +18,24 @@ internal static class AgentDiagnostics
             var imagePath = serviceKey?.GetValue("ImagePath") as string;
             if (string.IsNullOrWhiteSpace(imagePath))
             {
-                return "غير متاح";
+                return "Not available";
             }
 
             var executablePath = ResolveExecutablePath(Environment.ExpandEnvironmentVariables(imagePath));
             if (string.IsNullOrWhiteSpace(executablePath))
             {
-                return "غير متاح";
+                return "Not available";
             }
 
             var assemblyPath = Path.ChangeExtension(executablePath, ".dll");
             if (File.Exists(assemblyPath))
             {
-                return AssemblyName.GetAssemblyName(assemblyPath).Version?.ToString(3) ?? "غير متاح";
+                return AssemblyName.GetAssemblyName(assemblyPath).Version?.ToString(3) ?? "Not available";
             }
 
             var productVersion = FileVersionInfo.GetVersionInfo(executablePath).ProductVersion;
             return string.IsNullOrWhiteSpace(productVersion)
-                ? "غير متاح"
+                ? "Not available"
                 : productVersion.Split('+', 2)[0];
         }
         catch (Exception exception) when (exception is
@@ -46,7 +46,7 @@ internal static class AgentDiagnostics
             BadImageFormatException or
             ArgumentException)
         {
-            return "غير متاح";
+            return "Not available";
         }
     }
 
@@ -56,7 +56,7 @@ internal static class AgentDiagnostics
             (serverUri.Scheme != Uri.UriSchemeHttps &&
              !(serverUri.Scheme == Uri.UriSchemeHttp && serverUri.IsLoopback)))
         {
-            return new ServerConnection(false, "عنوان السيرفر غير مضبوط أو غير آمن.");
+            return new ServerConnection(false, "The server URL is missing or unsafe.");
         }
 
         try
@@ -66,20 +66,20 @@ internal static class AgentDiagnostics
                 new Uri(serverUri, "api/v1/windows-agent/releases/latest"));
             if (response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.Unauthorized)
             {
-                return new ServerConnection(true, "السيرفر متاح وشهادة HTTPS مقبولة.");
+                return new ServerConnection(true, "The server is reachable and its HTTPS certificate is trusted.");
             }
 
             return new ServerConnection(
                 false,
-                $"السيرفر رد بالحالة {(int)response.StatusCode} ({response.ReasonPhrase}).");
+                $"The server returned status {(int)response.StatusCode} ({response.ReasonPhrase}).");
         }
         catch (HttpRequestException exception)
         {
-            return new ServerConnection(false, $"فشل اتصال HTTPS أو التحقق من الشهادة: {exception.Message}");
+            return new ServerConnection(false, $"HTTPS connection or certificate validation failed: {exception.Message}");
         }
         catch (TaskCanceledException)
         {
-            return new ServerConnection(false, "انتهت مهلة الاتصال بالسيرفر.");
+            return new ServerConnection(false, "The connection to the server timed out.");
         }
     }
 
@@ -102,7 +102,7 @@ internal static class AgentDiagnostics
                 return $"{entry.TimeGenerated:g} [{entry.EntryType}] {message}";
             }
 
-            return "لا توجد أخطاء مسجلة في سجل Windows Application.";
+            return "No errors or warnings are recorded in the Windows Application log.";
         }
         catch (Exception exception) when (exception is
             InvalidOperationException or
@@ -110,7 +110,7 @@ internal static class AgentDiagnostics
             UnauthorizedAccessException or
             System.Security.SecurityException)
         {
-            return $"تعذر قراءة سجل الأخطاء: {exception.Message}";
+            return $"Could not read the error log: {exception.Message}";
         }
     }
 

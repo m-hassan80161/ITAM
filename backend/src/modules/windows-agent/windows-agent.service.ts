@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
   ServiceUnavailableException,
 } from "@nestjs/common";
@@ -16,9 +17,9 @@ import {
   verify as verifySignature,
 } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, unlink, writeFile } from "node:fs/promises";
+import { mkdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
-import { basename, join } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { PrismaService } from "../../common/prisma/prisma.service";
 import { InventoryPayloadDto } from "../inventory/dto/inventory-payload.dto";
 import { InventoryService } from "../inventory/inventory.service";
@@ -62,6 +63,8 @@ function sanitizeJsonValue(value: Prisma.InputJsonValue | null): Prisma.InputJso
 
 @Injectable()
 export class WindowsAgentService {
+  private readonly logger = new Logger(WindowsAgentService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
@@ -152,6 +155,10 @@ export class WindowsAgentService {
     }
     await this.verifyConfigurationPassword(password);
     return { authorized: true };
+  }
+
+  async authorizeExit(installId: string, password: string) {
+    return this.authorizeServerChange(installId, password);
   }
 
   async heartbeat(agentId: string, dto: AgentHeartbeatDto) {
@@ -729,6 +736,146 @@ export class WindowsAgentService {
     };
   }
 
+  async listReleases(skip = 0, take = 25) {
+    const [releases, total, latest] = await this.prisma.$transaction([
+      this.prisma.windowsAgentRelease.findMany({
+        orderBy: [{ publishedAt: "desc" }, { id: "desc" }],
+        skip,
+        take,
+        select: {
+          id: true,
+          version: true,
+          notes: true,
+          fileName: true,
+          storagePath: true,
+          publishedAt: true,
+          sha256: true,
+        },
+      }),
+      this.prisma.windowsAgentRelease.count(),
+      this.prisma.windowsAgentRelease.findFirst({
+        orderBy: [{ publishedAt: "desc" }, { id: "desc" }],
+        select: { version: true },
+      }),
+    ]);
+
+    const data = await Promise.all(releases.map(async (release) => {
+      try {
+        const file = await stat(release.storagePath);
+        return {
+          id: release.id,
+          version: release.version,
+          notes: release.notes,
+          fileName: release.fileName,
+          publishedAt: release.publishedAt,
+          sizeBytes: file.size,
+          fileAvailable: file.isFile(),
+          sha256: release.sha256,
+          isLatest: release.version === latest?.version,
+        };
+      } catch (error) {
+        if (!this.isFileNotFound(error)) throw error;
+        return {
+          id: release.id,
+          version: release.version,
+          notes: release.notes,
+          fileName: release.fileName,
+          publishedAt: release.publishedAt,
+          sizeBytes: 0,
+          fileAvailable: false,
+          sha256: release.sha256,
+          isLatest: release.version === latest?.version,
+        };
+      }
+    }));
+
+    return { data, total, skip, take };
+  }
+
+  async deleteRelease(version: string, password: string) {
+    await this.verifyConfigurationPassword(password);
+    const release = await this.prisma.windowsAgentRelease.findUnique({
+      where: { version },
+      select: { id: true, version: true, storagePath: true },
+    });
+    if (!release) throw new NotFoundException("Agent release not found");
+
+    const [latest, activeAgent] = await Promise.all([
+      this.prisma.windowsAgentRelease.findFirst({
+        orderBy: [{ publishedAt: "desc" }, { id: "desc" }],
+        select: { version: true },
+      }),
+      this.prisma.windowsAgent.findFirst({
+        where: {
+          updateTargetVersion: version,
+          updateStatus: { in: ["AVAILABLE", "DOWNLOADING", "VERIFYING", "INSTALLING"] },
+        },
+        select: { id: true },
+      }),
+    ]);
+    if (latest?.version === version) {
+      throw new ConflictException("The latest Agent release cannot be deleted");
+    }
+    if (activeAgent) {
+      throw new ConflictException("This release is currently being installed by an Agent");
+    }
+
+    const releaseRoot = resolve(this.releaseDirectory());
+    const storagePath = resolve(release.storagePath);
+    if (!storagePath.startsWith(`${releaseRoot}${sep}`)) {
+      throw new BadRequestException("Release storage path is outside the configured release directory");
+    }
+
+    const stagedPath = join(
+      dirname(storagePath),
+      `.${basename(storagePath)}.deleting-${randomBytes(8).toString("hex")}`,
+    );
+    let staged = false;
+    try {
+      await rename(storagePath, stagedPath);
+      staged = true;
+    } catch (error) {
+      if (!this.isFileNotFound(error)) throw error;
+    }
+
+    try {
+      await this.prisma.windowsAgentRelease.delete({ where: { id: release.id } });
+    } catch (error) {
+      if (staged) {
+        try {
+          await rename(stagedPath, storagePath);
+        } catch (restoreError) {
+          this.logger.error(
+            `Failed to restore Agent release ${version} after database deletion failed: ${
+              restoreError instanceof Error ? restoreError.message : String(restoreError)
+            }`,
+          );
+          throw new ServiceUnavailableException(
+            "Release deletion failed and its MSI could not be restored; contact the administrator",
+          );
+        }
+      }
+      throw error;
+    }
+
+    if (staged) {
+      try {
+        await unlink(stagedPath);
+      } catch (error) {
+        this.logger.error(
+          `Agent release ${version} metadata was deleted, but its staged MSI could not be removed: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        throw new ServiceUnavailableException(
+          "Release metadata was deleted, but its MSI could not be removed from disk",
+        );
+      }
+    }
+
+    return { version, deleted: true, fileRemoved: staged };
+  }
+
   async publishRelease(
     file: UploadedRelease,
     version: string,
@@ -768,7 +915,9 @@ export class WindowsAgentService {
     if (!basename(file.originalname).toLowerCase().endsWith(".msi")) {
       throw new BadRequestException("Only MSI packages are accepted");
     }
-    const detachedSignature = typeof signature === "string" ? signature.trim() : "";
+    const detachedSignature = typeof signature === "string"
+      ? signature.replace(/^\uFEFF/, "").replace(/\s/g, "")
+      : "";
     if (!/^[A-Za-z0-9+/]+={0,2}$/.test(detachedSignature)) {
       throw new BadRequestException("A base64 detached RSA signature is required");
     }
@@ -927,5 +1076,9 @@ export class WindowsAgentService {
 
   private isPrismaNotFound(error: unknown): boolean {
     return typeof error === "object" && error !== null && "code" in error && error.code === "P2025";
+  }
+
+  private isFileNotFound(error: unknown): boolean {
+    return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
   }
 }
