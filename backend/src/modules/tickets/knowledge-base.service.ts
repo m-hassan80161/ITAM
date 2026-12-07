@@ -4,10 +4,11 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { Prisma } from "@prisma/client";
+import { Prisma, UserRole } from "@prisma/client";
 import { PrismaService } from "../../common/prisma/prisma.service";
 import { AuthenticatedUser } from "../auth/authenticated-user";
 import { CreateKnowledgeArticleDto } from "./dto/create-knowledge-article.dto";
+import { UpdateKnowledgeArticleDto } from "./dto/update-knowledge-article.dto";
 
 const maxAttachmentSize = 25 * 1024 * 1024;
 const knowledgeAttachmentInclude = {
@@ -51,9 +52,47 @@ export class KnowledgeBaseService {
         keywords: dto.keywords?.trim() ?? "",
         authorId: actor.id,
         authorName: actor.fullName,
+        lastEditedByName: actor.fullName,
       },
       include: knowledgeAttachmentInclude,
     });
+  }
+
+  async update(actor: AuthenticatedUser, articleId: string, dto: UpdateKnowledgeArticleDto) {
+    this.assertAdministrator(actor);
+    try {
+      return await this.prisma.knowledgeArticle.update({
+        where: { id: articleId },
+        data: {
+          ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
+          ...(dto.problem !== undefined ? { problem: dto.problem.trim() } : {}),
+          ...(dto.solution !== undefined ? { solution: dto.solution.trim() } : {}),
+          ...(dto.keywords !== undefined ? { keywords: dto.keywords.trim() } : {}),
+          lastEditedByName: actor.fullName,
+        },
+        include: knowledgeAttachmentInclude,
+      });
+    } catch (error) {
+      if (this.isMissingRecord(error)) {
+        throw new NotFoundException("Knowledge article not found");
+      }
+      throw error;
+    }
+  }
+
+  async delete(actor: AuthenticatedUser, articleId: string) {
+    this.assertAdministrator(actor);
+    try {
+      return await this.prisma.knowledgeArticle.delete({
+        where: { id: articleId },
+        select: { id: true },
+      });
+    } catch (error) {
+      if (this.isMissingRecord(error)) {
+        throw new NotFoundException("Knowledge article not found");
+      }
+      throw error;
+    }
   }
 
   async addAttachment(
@@ -62,11 +101,7 @@ export class KnowledgeBaseService {
     file: { originalname: string; mimetype: string; size: number; buffer: Buffer },
   ) {
     this.assertSupportStaff(actor);
-    const article = await this.prisma.knowledgeArticle.findUnique({
-      where: { id: articleId },
-      select: { id: true },
-    });
-    if (!article) throw new NotFoundException("Knowledge article not found");
+    await this.requireArticle(articleId);
     if (file.size < 1 || file.size > maxAttachmentSize) {
       throw new BadRequestException("Knowledge attachment must be between 1 byte and 25 MB");
     }
@@ -112,5 +147,23 @@ export class KnowledgeBaseService {
     if (actor.role === "EMPLOYEE") {
       throw new ForbiddenException("Knowledge base access is restricted to support staff");
     }
+  }
+
+  private assertAdministrator(actor: AuthenticatedUser) {
+    if (actor.role !== UserRole.ADMIN && actor.role !== UserRole.SUPER_ADMIN) {
+      throw new ForbiddenException("Only administrators can edit or delete knowledge articles");
+    }
+  }
+
+  private isMissingRecord(error: unknown): boolean {
+    return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025";
+  }
+
+  private async requireArticle(articleId: string) {
+    const article = await this.prisma.knowledgeArticle.findUnique({
+      where: { id: articleId },
+      select: { id: true },
+    });
+    if (!article) throw new NotFoundException("Knowledge article not found");
   }
 }

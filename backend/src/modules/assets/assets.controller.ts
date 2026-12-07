@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Patch,
@@ -23,6 +24,8 @@ import { RolesGuard } from "../auth/roles.guard";
 import { AssetsService } from "./assets.service";
 import { CreateAssetDto } from "./dto/create-asset.dto";
 import { CreateAssetMaintenanceDto } from "./dto/create-asset-maintenance.dto";
+import { AssetMaintenanceReportQueryDto } from "./dto/asset-maintenance-report-query.dto";
+import { UpdateAssetMaintenanceDto } from "./dto/update-asset-maintenance.dto";
 import { UpdateAssetAssignmentDto } from "./dto/update-asset-assignment.dto";
 
 interface AuthenticatedRequest extends Request {
@@ -44,6 +47,11 @@ export class AssetsController {
   @Get("maintenance")
   maintenanceTimeline(@Query("search") search?: string) {
     return this.assetsService.maintenanceTimeline(search);
+  }
+
+  @Get("maintenance/report")
+  maintenanceReport(@Query() query: AssetMaintenanceReportQueryDto) {
+    return this.assetsService.maintenanceReport(query.search, query.skip, query.take);
   }
 
   @Get("report")
@@ -68,6 +76,11 @@ export class AssetsController {
   @Get(":id")
   detail(@Param("id") id: string) {
     return this.assetsService.detail(id);
+  }
+
+  @Delete(":id")
+  delete(@Param("id") id: string) {
+    return this.assetsService.delete(id);
   }
 
   @Patch(":id/location")
@@ -100,6 +113,15 @@ export class AssetsController {
   ) {
     if (!request.user) throw new BadRequestException("Authentication required");
     return this.assetsService.addMaintenance(id, request.user, dto, files);
+  }
+
+  @Patch(":id/maintenance/:maintenanceId")
+  updateMaintenance(
+    @Param("id") id: string,
+    @Param("maintenanceId") maintenanceId: string,
+    @Body() dto: UpdateAssetMaintenanceDto,
+  ) {
+    return this.assetsService.updateMaintenance(id, maintenanceId, dto);
   }
 
   @Post(":id/photos")

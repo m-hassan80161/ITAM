@@ -16,8 +16,8 @@ For ANY change that touches DB queries/schema, list or table data fetching, API 
 - Never weaken security or permissions for speed, and never cache per-user data in a shared cache.
 
 ## Performance profile
-- Tier: S (expected users: approximately 500 in the first 6 months)
-- Growing data: tickets, logs, inventory and Agent records; annual row volume not specified.
-- Freshness: Agent heartbeat runs every minute; report uses current status snapshots.
+- Tier: M (expected users: 100–500 initially; hundreds of thousands of inventory/software records over time)
+- Growing data: inventory, installed software, tickets, logs and Agent records; annual row volume not specified.
+- Freshness: frequent Agent heartbeats and inventory updates; reports use current status snapshots.
 - Images and infrastructure budget: not specified.
 - Always use the `speed-engineer` skill when touching DB queries/schema, lists, data fetching, images or loading states.

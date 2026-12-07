@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Eye, EyeOff } from "lucide-react";
 import { AgentUpdateOverview, LogAnalytics, LogEntry, LogFilters, logsApi } from "../lib/logsApi";
 import { ErrorState, PageHeader } from "../components/Ui";
 import { useLanguage } from "../lib/locale";
@@ -8,6 +9,8 @@ import { usePagination } from "../hooks/usePagination";
 
 const localize = (isEnglish: boolean, arabic: string, english: string) =>
   isEnglish ? english : arabic;
+
+type LogCategory = "ALL" | "HEARTBEAT" | "BACKEND_ERRORS" | "BOTTLENECKS" | "AGENT_UPDATES";
 
 const emptyAnalytics: LogAnalytics = {
   errors24h: 0,
@@ -70,6 +73,14 @@ export function SystemLogs() {
   const [userId, setUserId] = useState("");
   const [endpoint, setEndpoint] = useState("");
   const [search, setSearch] = useState("");
+  const [category, setCategory] = useState<LogCategory>("ALL");
+  const [showAgentUpdates, setShowAgentUpdates] = useState(() => {
+    try {
+      return localStorage.getItem("system-logs-agent-updates") !== "hidden";
+    } catch {
+      return true;
+    }
+  });
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -101,19 +112,19 @@ export function SystemLogs() {
       const [logsResponse, analyticsResponse, updatesResponse] = await Promise.all([
         logsApi.list(filters),
         logsApi.analytics(),
-        logsApi.agentUpdates(),
+        showAgentUpdates ? logsApi.agentUpdates() : Promise.resolve(null),
       ]);
       setLogs(logsResponse.data.data);
       setTotal(logsResponse.data.total);
       setAnalytics(analyticsResponse.data);
-      setAgentUpdates(updatesResponse.data);
+      if (updatesResponse) setAgentUpdates(updatesResponse.data);
       setLastUpdated(new Date());
     } catch {
       setLoadError(localize(isEnglishRef.current, "تعذر تحميل السجلات أو مؤشرات الأداء.", "Unable to load logs or performance metrics."));
     } finally {
       setLoading(false);
     }
-  }, [endpoint, from, level, pagination.pageSize, search, skip, source, to, userId]);
+  }, [endpoint, from, level, pagination.pageSize, search, showAgentUpdates, skip, source, to, userId]);
 
   const retryLoad = () => {
     setLoading(true);
@@ -155,6 +166,11 @@ export function SystemLogs() {
     FAILED: "bg-red-500",
   };
   const updateTotal = agentUpdates.statusCounts.reduce((sum, item) => sum + item.count, 0);
+  const agentUpdatesPagination = usePagination(agentUpdates.recentAgents, {
+    storageKey: "system-logs-agent-update-status",
+    defaultSize: 10,
+    queryKey: "systemLogAgentUpdates",
+  });
   const slowEndpointPagination = usePagination(analytics.slowEndpoints, {
     storageKey: "system-logs-slow-endpoints",
     defaultSize: 10,
@@ -190,6 +206,44 @@ export function SystemLogs() {
     }
   };
 
+  const applyCategory = (nextCategory: LogCategory) => {
+    setCategory(nextCategory);
+    setLevel("");
+    setSource("");
+    setEndpoint("");
+    if (nextCategory === "HEARTBEAT") {
+      setEndpoint("windows-agent/heartbeat");
+    } else if (nextCategory === "BACKEND_ERRORS") {
+      setLevel("ERROR");
+    } else if (nextCategory === "BOTTLENECKS") {
+      setSource("API");
+    } else if (nextCategory === "AGENT_UPDATES") {
+      setSource("BACKEND");
+      setEndpoint("Agent update");
+    }
+    pagination.setPage(1);
+  };
+
+  const toggleAgentUpdates = () => {
+    setShowAgentUpdates((current) => {
+      const next = !current;
+      try {
+        localStorage.setItem("system-logs-agent-updates", next ? "visible" : "hidden");
+      } catch {
+        // Keep the control usable when browser storage is unavailable.
+      }
+      return next;
+    });
+  };
+
+  const categories: Array<{ id: LogCategory; label: [string, string] }> = [
+    { id: "ALL", label: ["كل السجلات", "All logs"] },
+    { id: "HEARTBEAT", label: ["نبض الاتصال (Heartbeat)", "Heartbeats"] },
+    { id: "BACKEND_ERRORS", label: ["أخطاء الخادم", "Backend errors"] },
+    { id: "BOTTLENECKS", label: ["نقاط البطء", "Bottlenecks"] },
+    { id: "AGENT_UPDATES", label: ["تحديثات Agent", "Agent updates"] },
+  ];
+
   return (
     <section className="mx-auto w-full max-w-screen-2xl space-y-6 p-3 sm:p-5 lg:p-6">
       <PageHeader
@@ -212,6 +266,24 @@ export function SystemLogs() {
       />
       {loadError && <ErrorState description={loadError} onRetry={retryLoad} />}
       {error && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-red-900">{error}</p>}
+
+      <nav aria-label={localize(isEnglish, "تصنيف السجلات", "Log categories")} className="flex flex-wrap gap-2">
+        {categories.map(({ id, label }) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={category === id}
+            onClick={() => applyCategory(id)}
+            className={`min-h-11 rounded-lg border px-4 py-2 text-sm font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
+              category === id
+                ? "border-indigo-700 bg-indigo-700 text-white"
+                : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            {localize(isEnglish, label[0], label[1])}
+          </button>
+        ))}
+      </nav>
 
       <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {[
@@ -255,9 +327,22 @@ export function SystemLogs() {
         </section>
       </div>
 
-      <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+      <div className="flex justify-end">
+        <button type="button" onClick={toggleAgentUpdates} aria-expanded={showAgentUpdates} aria-controls="agent-update-status-section" className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
+          {showAgentUpdates
+            ? <EyeOff className="h-4 w-4" aria-hidden="true" />
+            : <Eye className="h-4 w-4" aria-hidden="true" />}
+          {showAgentUpdates
+            ? localize(isEnglish, "إخفاء حالة تحديثات Agent", "Hide Agent update status")
+            : localize(isEnglish, "عرض حالة تحديثات Agent", "Show Agent update status")}
+        </button>
+      </div>
+
+      {showAgentUpdates && <section id="agent-update-status-section" className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <div>
-          <h2 className="text-xl font-semibold">{localize(isEnglish, "حالة تحديثات Agent", "Agent Update Status")}</h2>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-xl font-semibold">{localize(isEnglish, "حالة تحديثات Agent", "Agent Update Status")}</h2>
+          </div>
           <p className="mt-1 text-sm text-slate-500">{localize(isEnglish, "آخر حالة أبلغ عنها كل جهاز؛ حالة التثبيت لا تُعتبر ناجحة إلا بعد اتصال النسخة الجديدة.", "The latest status reported by each device. An installation is only considered successful after the new version checks in.")}</p>
         </div>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -278,7 +363,7 @@ export function SystemLogs() {
           <ResizableTable storageKey="system-log-analytics" className="w-full min-w-[980px] text-start text-sm">
             <thead className="sticky top-0 bg-slate-100"><tr><th scope="col" className="p-3 text-start">{localize(isEnglish, "الجهاز", "Device")}</th><th scope="col" className="p-3 text-start">{localize(isEnglish, "الحالة", "Status")}</th><th scope="col" className="p-3 text-start">{localize(isEnglish, "الإصدار الحالي", "Current Version")}</th><th scope="col" className="p-3 text-start">{localize(isEnglish, "الإصدار المطلوب", "Target Version")}</th><th scope="col" className="p-3 text-start">{localize(isEnglish, "آخر تحديث للحالة", "Last Status Update")}</th><th scope="col" className="p-3 text-start">{localize(isEnglish, "آخر اتصال", "Last Check-in")}</th><th scope="col" className="p-3 text-start">{localize(isEnglish, "التفاصيل", "Details")}</th></tr></thead>
             <tbody className="divide-y">
-              {agentUpdates.recentAgents.map((agent) => (
+              {agentUpdatesPagination.pageItems.map((agent) => (
                 <tr key={agent.id} className={agent.updateStatus === "FAILED" ? "bg-red-50" : ""}>
                   <td className="whitespace-nowrap p-3" dir="ltr">{agent.computerName}</td>
                   <td className="whitespace-nowrap p-3">
@@ -298,7 +383,8 @@ export function SystemLogs() {
             </tbody>
           </ResizableTable>
         </div>
-      </section>
+        <Pagination {...agentUpdatesPagination} onPage={agentUpdatesPagination.setPage} onPageSize={agentUpdatesPagination.setPageSize} />
+      </section>}
 
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="overflow-x-auto rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
@@ -327,7 +413,10 @@ export function SystemLogs() {
 
       <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-xl font-semibold">{localize(isEnglish, `عارض السجلات (${total}) ${loading ? "(جارٍ التحديث...)" : ""}`, `Log Viewer (${total}) ${loading ? "(Refreshing...)" : ""}`)}</h2>
+          <div>
+            <h2 className="text-xl font-semibold">{localize(isEnglish, `عارض السجلات (${total}) ${loading ? "(جارٍ التحديث...)" : ""}`, `Log Viewer (${total}) ${loading ? "(Refreshing...)" : ""}`)}</h2>
+            <p className="mt-1 text-sm text-slate-500">{localize(isEnglish, "اختار تصنيفًا بالأعلى؛ نقاط البطء تعرض سجلات API ويمكن تضييقها بنقطة محددة.", "Choose a category above. Bottlenecks show API logs and can be narrowed to a specific slow endpoint.")}</p>
+          </div>
         </div>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <select aria-label={localize(isEnglish, "مستوى السجل", "Log Level")} value={level} onChange={(event) => { pagination.setPage(1); setLevel(event.target.value as LogFilters["level"] | ""); }} className="min-h-11 rounded-lg border border-slate-300 bg-white px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600">
@@ -345,7 +434,17 @@ export function SystemLogs() {
             <input id="logs-to" type="datetime-local" value={to} onChange={(event) => { pagination.setPage(1); setTo(event.target.value); }} className="mt-1 block min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600" />
           </label>
           <input aria-label={localize(isEnglish, "معرف المستخدم", "User ID")} value={userId} onChange={(event) => { pagination.setPage(1); setUserId(event.target.value); }} placeholder="User ID" className="min-h-11 rounded-lg border border-slate-300 bg-white px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600" dir="ltr" />
-          <input aria-label={localize(isEnglish, "نقطة API", "Endpoint")} value={endpoint} onChange={(event) => { pagination.setPage(1); setEndpoint(event.target.value); }} placeholder="Endpoint" className="min-h-11 rounded-lg border border-slate-300 bg-white px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600" dir="ltr" />
+          {category === "BOTTLENECKS" ? (
+            <label className="text-sm text-slate-700">
+              {localize(isEnglish, "نقطة بطيئة مسجلة", "Recorded slow endpoint")}
+              <select aria-label={localize(isEnglish, "نقطة API", "Endpoint")} value={endpoint} onChange={(event) => { pagination.setPage(1); setEndpoint(event.target.value); }} className="mt-1 block min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600">
+                <option value="">{localize(isEnglish, "كل طلبات API", "All API requests")}</option>
+                {analytics.slowEndpoints.map((item) => <option key={item.endpoint} value={item.endpoint}>{item.endpoint}</option>)}
+              </select>
+            </label>
+          ) : (
+            <input aria-label={localize(isEnglish, "نقطة API", "Endpoint")} value={endpoint} onChange={(event) => { pagination.setPage(1); setEndpoint(event.target.value); }} placeholder="Endpoint" className="min-h-11 rounded-lg border border-slate-300 bg-white px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600" dir="ltr" />
+          )}
           <input aria-label={localize(isEnglish, "بحث في الرسائل", "Search Messages")} value={search} onChange={(event) => { pagination.setPage(1); setSearch(event.target.value); }} placeholder={localize(isEnglish, "بحث في الرسائل أو Endpoint", "Search messages or endpoint")} className="min-h-11 rounded-lg border border-slate-300 bg-white px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600 sm:col-span-2" />
         </div>
         <div className="overflow-x-auto rounded-lg border border-slate-200" aria-busy={loading}>

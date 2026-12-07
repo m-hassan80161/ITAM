@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { AssetReport, AssetType, assetsApi, windowsAgentApi } from "../lib/api";
+import { AssetReport, AssetType, Ticket, assetsApi, windowsAgentApi } from "../lib/api";
 import { EmptyState, ErrorState, PageHeader, Skeleton } from "../components/Ui";
 import { Pagination } from "../components/ui/Pagination";
 import { ResizableTable } from "../components/ui/ResizableTable";
 import { usePagination } from "../hooks/usePagination";
 import { useLanguage } from "../lib/locale";
 import { ticketsApi } from "../lib/ticketsApi";
+import { TicketReportDialog } from "../components/tickets/TicketReportDialog";
+import { FileText } from "lucide-react";
 
 type ChartValue = {
   label: string;
@@ -102,6 +104,10 @@ export function AssetsReport() {
     offline: number;
     disabled: number;
   } | null>(null);
+  const [ticketRows, setTicketRows] = useState<Ticket[]>([]);
+  const [ticketReportOpen, setTicketReportOpen] = useState(false);
+  const [ticketReportLoading, setTicketReportLoading] = useState(false);
+  const [ticketReportError, setTicketReportError] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const frequentAssetsPages = usePagination(report?.frequentMaintenanceAssets ?? [], {
@@ -146,6 +152,40 @@ export function AssetsReport() {
   useEffect(() => {
     void loadReport();
   }, [loadReport]);
+
+  const openTicketReport = async () => {
+    setTicketReportLoading(true);
+    setTicketReportError("");
+    try {
+      const firstPage = await ticketsApi.list({
+        skip: 0,
+        take: 100,
+        sortBy: "ticketNumber",
+        sortOrder: "desc",
+      });
+      const allTickets = [...firstPage.data.data];
+      for (let offset = 100; offset < firstPage.data.total; offset += 400) {
+        const pageCount = Math.min(4, Math.ceil((firstPage.data.total - offset) / 100));
+        const pages = await Promise.all(
+          Array.from({ length: pageCount }, (_, index) =>
+            ticketsApi.list({
+              skip: offset + index * 100,
+              take: 100,
+              sortBy: "ticketNumber",
+              sortOrder: "desc",
+            }),
+          ),
+        );
+        pages.forEach(({ data }) => allTickets.push(...data.data));
+      }
+      setTicketRows(allTickets);
+      setTicketReportOpen(true);
+    } catch {
+      setTicketReportError(t("تعذر تحميل بيانات تقرير التيكتس. حاول مرة أخرى.", "Could not load ticket report data. Please try again."));
+    } finally {
+      setTicketReportLoading(false);
+    }
+  };
 
   const exportCsv = () => {
     if (!report) return;
@@ -369,6 +409,17 @@ ${charts}
 
       {activeReport === "tickets" && ticketStatus && (
         <section id="report-panel-tickets" role="tabpanel" aria-labelledby="report-tab-tickets" className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div>
+              <h2 className="font-semibold">{t("التقرير التفصيلي للتيكتس", "Detailed ticket report")}</h2>
+              <p className="mt-1 text-sm text-slate-600">{t("اعرض الرسوم والتفاصيل وصدّر النتائج المطابقة لصلاحيات حسابك.", "View charts and ticket details, then export results within your account permissions.")}</p>
+            </div>
+            <button type="button" onClick={() => void openTicketReport()} disabled={ticketReportLoading} className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 font-medium text-white hover:bg-blue-800 disabled:cursor-wait disabled:opacity-60">
+              <FileText className="h-4 w-4" aria-hidden="true" />
+              {ticketReportLoading ? t("جارٍ إعداد التقرير...", "Preparing report...") : t("فتح تقرير التيكتس", "Open ticket report")}
+            </button>
+            {ticketReportError && <p role="alert" className="w-full rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{ticketReportError}</p>}
+          </div>
           <div className="grid gap-4 sm:grid-cols-3">
             <ReportCard title={t("التذاكر المفتوحة", "Open tickets")} value={ticketStatus.open} isEnglish={isEnglish} />
             <ReportCard title={t("التذاكر قيد التنفيذ", "Tickets in progress")} value={ticketStatus.inProgress} isEnglish={isEnglish} />
@@ -522,6 +573,14 @@ ${charts}
           </>
         )}
       </section>}
+      <TicketReportDialog
+        open={ticketReportOpen}
+        onClose={() => setTicketReportOpen(false)}
+        tickets={ticketRows}
+        filters={[t("كل التيكتس التي يسمح بها حسابك", "All tickets visible to your account")]}
+        generatedBy={t("مسؤول النظام", "System administrator")}
+        isEnglish={isEnglish}
+      />
     </section>
   );
 }
