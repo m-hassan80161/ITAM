@@ -31,10 +31,22 @@ Thumbs.db
 .env.swp
 .env.bak
 
-# Environment
-.env
-.env.local
-.env.*.local
+# Environment and secrets
+.env*
+!.env.example
+
+# Private keys, certificates with private key material, and credential stores
+*.key
+*.pem
+*private*.pem
+*secret*.pem
+*.p12
+*.pfx
+*.keystore
+*.jks
+
+# Agent signing key
+agent/agent-release-private.pem
 
 # Database
 postgres_data/
