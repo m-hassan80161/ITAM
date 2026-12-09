@@ -15,10 +15,10 @@ export function AdminTicketCreate({ user }: AdminTicketCreateProps) {
   return (
     <section className="mx-auto max-w-4xl space-y-6">
       <PageHeader
-        title={isEnglish ? "Create a New Ticket" : "فتح تيكت جديد"}
+        title={isEnglish ? "Create a New Ticket" : "فتح تذكرة جديد"}
         description={isEnglish ? "Create a support ticket on behalf of an employee." : "أنشئ طلب دعم نيابةً عن أحد الموظفين."}
         actions={<Link to="/admin/tickets" className="inline-flex min-h-11 items-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-blue-800 hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">
-          {isEnglish ? "Back to the ticket log" : "العودة إلى سجل التيكتس"}
+          {isEnglish ? "Back to the ticket log" : "العودة إلى سجل التذاكر"}
         </Link>}
       />
       <TicketForm

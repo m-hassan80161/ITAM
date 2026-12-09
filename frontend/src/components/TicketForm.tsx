@@ -67,6 +67,10 @@ export function TicketForm({ branch: initialBranch = "", requesterPhone: initial
     !requesterEmailExists;
 
   useEffect(() => {
+    setBranch(initialBranch);
+  }, [initialBranch]);
+
+  useEffect(() => {
     if (!callTicketMode || !showBranch) return;
     let active = true;
     setLoadingBranches(true);
@@ -75,7 +79,7 @@ export function TicketForm({ branch: initialBranch = "", requesterPhone: initial
         if (active) setBranchOptions(data.map(({ name }) => name));
       })
       .catch(() => {
-        if (active) setError(text("تعذر تحميل قائمة الفروع. أعد المحاولة قبل إنشاء التيكت.", "Unable to load the branch list. Try again before creating the ticket."));
+        if (active) setError(text("تعذر تحميل قائمة الفروع. أعد المحاولة قبل إنشاء التذكرة.", "Unable to load the branch list. Try again before creating the ticket."));
       })
       .finally(() => {
         if (active) setLoadingBranches(false);
@@ -152,7 +156,7 @@ export function TicketForm({ branch: initialBranch = "", requesterPhone: initial
       : "";
     const fullDescription = `${printerDetails}${description.trim()}`;
     if (callTicketMode && !branch.trim()) {
-      setError(text("اختر الفرع قبل إنشاء التيكت.", "Select a branch before creating the ticket."));
+      setError(text("اختر الفرع قبل إنشاء التذكرة.", "Select a branch before creating the ticket."));
       setSaving(false);
       return;
     }
@@ -223,7 +227,7 @@ export function TicketForm({ branch: initialBranch = "", requesterPhone: initial
   return (
     <form onSubmit={submit} className="grid gap-4 rounded-lg bg-white p-6 shadow md:grid-cols-2">
       <h2 className="text-xl font-semibold md:col-span-2">
-        {callTicketMode ? text("فتح تيكت لموظف أبلغ عن مشكلة هاتفيًا", "Create a Ticket for an Employee Reporting a Problem by Phone") : text("إنشاء طلب دعم", "Create a Support Ticket")}
+        {callTicketMode ? text("فتح تذكرة لموظف أبلغ عن مشكلة هاتفيًا", "Create a Ticket for an Employee Reporting a Problem by Phone") : text("إنشاء طلب دعم", "Create a Support Ticket")}
       </h2>
       {error && <p role="alert" className="rounded bg-red-100 p-3 text-red-800 md:col-span-2">{error}</p>}
       {notice && <p role="status" className="rounded bg-green-100 p-3 text-green-800 md:col-span-2">{notice}</p>}
@@ -308,7 +312,7 @@ export function TicketForm({ branch: initialBranch = "", requesterPhone: initial
             />
           </label>
           <label className="text-sm font-medium">
-            {text("تاريخ ووقت فتح التيكت", "Ticket creation date and time")}
+            {text("تاريخ ووقت فتح التذكرة", "Ticket creation date and time")}
             <input
               required
               type="datetime-local"

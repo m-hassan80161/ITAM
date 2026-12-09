@@ -89,7 +89,7 @@ export function Navigation({ user, loggingOut, onLogout }: NavigationProps) {
         <div className="flex-1 space-y-1 overflow-y-auto px-3 py-4">
           {(isAdmin || canMonitor) && (
             <div aria-label={isEnglish ? "Dashboards" : "لوحات المتابعة"} className="space-y-1">
-              <p className="px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-blue-300">{isEnglish ? "Ticket dashboards" : "لوحات التيكتس"}</p>
+              <p className="px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-blue-300">{isEnglish ? "Ticket dashboards" : "لوحات التذاكر"}</p>
               {canMonitor && (
                 <Link
                   to="/manager/dashboard?section=manager"
@@ -107,7 +107,7 @@ export function Navigation({ user, loggingOut, onLogout }: NavigationProps) {
                   aria-current={location.pathname === "/manager/dashboard" && activeTicketSection === "branches" ? "page" : undefined}
                   className={navLinkClass({ isActive: location.pathname === "/manager/dashboard" && activeTicketSection === "branches" })}
                 >
-                  <TicketIcon className="h-4 w-4 shrink-0" /> {isEnglish ? "Branch tickets" : "إدارة تيكتس الفروع"}
+                  <TicketIcon className="h-4 w-4 shrink-0" /> {isEnglish ? "Branch tickets" : "إدارة تذاكر الفروع"}
                 </Link>
               )}
             </div>
@@ -135,7 +135,7 @@ export function Navigation({ user, loggingOut, onLogout }: NavigationProps) {
               <p className="px-3 pb-1 text-xs font-semibold uppercase tracking-wide text-blue-300">{isEnglish ? "Assets" : "الأصول"}</p>
               <NavLink to="/assets" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "Asset register" : "سجل الأصول"}</NavLink>
               <NavLink to="/assets/maintenance" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "Maintenance & movements" : "الصيانات والتحركات"}</NavLink>
-              <NavLink to="/assets/report" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "Asset, ticket, and device reports" : "تقارير الأصول والتيكتس والأجهزة"}</NavLink>
+              <NavLink to="/assets/report" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "Asset, ticket, and device reports" : "تقارير الأصول والتذاكر والأجهزة"}</NavLink>
               <NavLink to="/agents" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "Windows Agents" : "أجهزة Agent ويندوز"}</NavLink>
               <NavLink to="/agent-updates" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "Agent updates" : "تحديثات Agent"}</NavLink>
               <NavLink to="/devices" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "Device inventory" : "جرد الأجهزة الآلي"}</NavLink>
