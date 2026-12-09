@@ -14,7 +14,7 @@ export class UpdateSettingsDto {
 
   @IsOptional()
   @IsString()
-  @MinLength(12)
+  @MinLength(6)
   @MaxLength(256)
   newPassword?: string;
 }

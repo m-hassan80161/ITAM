@@ -14,7 +14,7 @@ The development branch is named `devolp` in this repository.
 
    Production images refresh OS packages during the build. The Backend image installs production dependencies only and removes npm/npx after generating Prisma Client; CD runs the local Prisma executable directly for migrations. The Frontend uses the supported Node 24 image and lockfile-based installs. Re-run the workflow when Trivy's database changes, since new advisories can appear after a release was built.
 3. Open a Pull Request from `devolp` into `main`. The PR does not start another CI run; checks, image build, image scan, and image publishing are performed by the workflow triggered by the push to `devolp`.
-4. When that PR is merged into `main`, production CD runs on the self-hosted Linux runner. It waits for the successful `devolp` workflow for the exact PR head SHA, then deploys the three images tagged with that SHA. CD backs up PostgreSQL, applies migrations, starts services, and checks health. Opening or updating a PR never deploys to production.
+4. When that PR is merged into `main`, production CD runs on the self-hosted Linux runner. It waits for the successful `devolp` workflow for the exact PR head SHA, then deploys the three images tagged with that SHA. CD backs up PostgreSQL, applies migrations, verifies required schema (including the dynamic asset-type registry), starts services, and checks health. Opening or updating a PR never deploys to production.
 
 The frontend's existing ESLint 9 setup uses a legacy `.eslintrc.cjs` file, so this workflow currently relies on the TypeScript/Vite production build rather than a lint step. Migrate the ESLint config to flat config before making lint a required CI check.
 
@@ -55,7 +55,7 @@ Create an Actions environment named `production`, then add:
 | `POSTGRES_PASSWORD` | Yes | Unique database password |
 | `POSTGRES_DB` | Yes | Database name |
 | `ADMIN_USERNAME` | Yes | Initial super-admin username |
-| `ADMIN_PASSWORD` | Yes | Unique password, at least 12 characters |
+| `ADMIN_PASSWORD` | Yes | Unique password, at least 6 characters |
 | `EMAIL_VERIFICATION_SECRET` | Yes | Random value, at least 32 characters |
 | `MAIL_HOST` | No | SMTP host; blank if email is not configured |
 | `MAIL_PORT` | No | SMTP port; defaults to `587` |

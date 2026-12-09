@@ -10,7 +10,11 @@ interface NavigationProps {
   onLogout: () => void;
 }
 
-export function Navigation({ user, loggingOut, onLogout }: NavigationProps) {
+export function Navigation({
+  user,
+  loggingOut,
+  onLogout,
+}: NavigationProps) {
   const { language, setLanguage, isEnglish } = useLanguage();
   const location = useLocation();
   const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
@@ -157,6 +161,11 @@ export function Navigation({ user, loggingOut, onLogout }: NavigationProps) {
               {settingsMenuOpen && (
                 <div className="space-y-1 border-r border-blue-800 pr-2">
                   <NavLink to="/settings" onClick={() => { setSettingsMenuOpen(false); closeMobileMenu(); }} className={navLinkClass}>{isEnglish ? "Account settings" : "إعدادات الحساب"}</NavLink>
+                  {isAdmin && (
+                    <NavLink to="/settings/asset-types" onClick={() => { setSettingsMenuOpen(false); closeMobileMenu(); }} className={navLinkClass}>
+                      {isEnglish ? "Asset types" : "أنواع الأصول"}
+                    </NavLink>
+                  )}
                   {(user.role === "ADMIN" || user.role === "SUPER_ADMIN") && (
                     <NavLink to="/users/cpanel" onClick={() => { setSettingsMenuOpen(false); closeMobileMenu(); }} className={navLinkClass}>{isEnglish ? "cPanel mail records" : "cPanel Mails"}</NavLink>
                   )}

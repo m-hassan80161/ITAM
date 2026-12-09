@@ -32,7 +32,7 @@ export class UpdateLocalUserDto {
 
   @IsOptional()
   @IsString()
-  @MinLength(12)
+  @MinLength(6)
   @MaxLength(256)
   password?: string;
 

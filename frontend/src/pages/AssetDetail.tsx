@@ -1,29 +1,14 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import JsBarcode from "jsbarcode";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
-import { AssetMaintenance, AssetType, TrackedAsset, assetsApi } from "../lib/api";
+import { AssetMaintenance, TrackedAsset, assetsApi } from "../lib/api";
 import { ConfirmDialog, EmptyState, ErrorState, Modal, PageHeader, Skeleton } from "../components/Ui";
 import { Pagination } from "../components/ui/Pagination";
 import { usePagination } from "../hooks/usePagination";
 import { useLanguage } from "../lib/locale";
 import { ChevronDown, ChevronUp, Pencil, Trash2 } from "lucide-react";
 import { CpanelEmployeePicker } from "../components/CpanelEmployeePicker";
-
-const ASSET_TYPE_LABELS: Record<AssetType, string> = {
-  PRINTER: "طابعة",
-  SCANNER: "ماسح ضوئي",
-  PC: "كمبيوتر",
-  MONITOR: "شاشة",
-  OTHER: "أخرى",
-};
-
-const ASSET_TYPE_LABELS_EN: Record<AssetType, string> = {
-  PRINTER: "Printer",
-  SCANNER: "Scanner",
-  PC: "Computer",
-  MONITOR: "Monitor",
-  OTHER: "Other",
-};
+import { getAssetTypeName } from "../lib/assetTypeLabels";
 
 const ENGLISH_MESSAGES: Record<string, string> = {
   "رقم الجهاز غير موجود.": "Device ID is missing.",
@@ -335,7 +320,7 @@ export function AssetDetail() {
         <p className="mb-2 font-mono text-lg font-semibold text-blue-800" dir="ltr">{asset.assetCode}</p>
         <PageHeader
           title={asset.modelName}
-          description={`${isEnglish ? ASSET_TYPE_LABELS_EN[asset.type] : ASSET_TYPE_LABELS[asset.type]} · ${asset.location}`}
+          description={`${getAssetTypeName(asset.type, asset.typeOption, isEnglish)} · ${asset.location}`}
           actions={<div className="flex flex-wrap gap-2">
             <button type="button" onClick={() => setDeleteAssetOpen(true)} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-red-300 px-4 py-2 text-center font-medium text-red-800 transition hover:bg-red-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700">
               <Trash2 className="h-4 w-4" aria-hidden="true" />
@@ -350,7 +335,7 @@ export function AssetDetail() {
       </div>
 
       <div className="asset-label print-label hidden rounded border border-slate-300 bg-white p-3 text-center print:block">
-        <p className="text-xs">{isEnglish ? ASSET_TYPE_LABELS_EN[asset.type] : ASSET_TYPE_LABELS[asset.type]} · {asset.modelName}</p>
+        <p className="text-xs">{getAssetTypeName(asset.type, asset.typeOption, isEnglish)} · {asset.modelName}</p>
         <svg ref={barcodeRef} className="mx-auto mt-1 h-12 max-w-full" aria-label={`${t("باركود الجهاز", "Device barcode")} ${asset.assetCode}`} />
         <p className="font-mono text-lg font-bold tracking-wider" dir="ltr">{asset.assetCode}</p>
         <p className="mt-1 text-xs">{asset.location}</p>

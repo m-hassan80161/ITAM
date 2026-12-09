@@ -77,7 +77,7 @@ export function BranchPatternSettings() {
       setNotice(localize(isEnglish, "تم حذف الفرع.", "Branch deleted."));
       await loadRules();
     } catch {
-      setError(localize(isEnglish, "لا يمكن حذف الفرع طالما كان مستخدمًا في حساب أو قاعدة أو تيكت.", "This branch cannot be deleted while it is used by an account, rule, or ticket."));
+      setError(localize(isEnglish, "لا يمكن حذف الفرع طالما كان مستخدمًا في حساب أو قاعدة أو تذكرة.", "This branch cannot be deleted while it is used by an account, rule, or ticket."));
     }
   };
 

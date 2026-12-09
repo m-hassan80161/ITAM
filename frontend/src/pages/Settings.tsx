@@ -32,7 +32,6 @@ export function Settings({ isAdmin, onCredentialsChanged }: SettingsProps) {
   const [agentPasswordSaving, setAgentPasswordSaving] = useState(false);
   const [agentPasswordError, setAgentPasswordError] = useState("");
   const [agentPasswordSuccess, setAgentPasswordSuccess] = useState("");
-
   useEffect(() => {
     let active = true;
     setLoading(true);
@@ -105,8 +104,8 @@ export function Settings({ isAdmin, onCredentialsChanged }: SettingsProps) {
       setError(localize(isEnglish, "كلمتا المرور الجديدتان غير متطابقتين.", "The new passwords do not match."));
       return;
     }
-    if (newPassword && newPassword.length < 12) {
-      setError(localize(isEnglish, "يجب أن تتكون كلمة المرور الجديدة من 12 حرفًا على الأقل.", "The new password must be at least 12 characters long."));
+    if (newPassword && newPassword.length < 6) {
+      setError(localize(isEnglish, "يجب أن تتكون كلمة المرور الجديدة من 6 أحرف على الأقل.", "The new password must be at least 6 characters long."));
       return;
     }
 
@@ -216,14 +215,14 @@ export function Settings({ isAdmin, onCredentialsChanged }: SettingsProps) {
             <input
               type="password"
               autoComplete="new-password"
-              minLength={12}
+              minLength={6}
               value={newPassword}
               onChange={(event) => setNewPassword(event.target.value)}
               dir="ltr"
               className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 shadow-sm transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
             />
             <span className="mt-1 block text-xs font-normal leading-5 text-slate-600">
-              {localize(isEnglish, "12 حرفًا على الأقل. اترك الحقل فارغًا للاحتفاظ بكلمة المرور الحالية.", "At least 12 characters. Leave blank to keep the current password.")}
+              {localize(isEnglish, "6 أحرف على الأقل. اترك الحقل فارغًا للاحتفاظ بكلمة المرور الحالية.", "At least 6 characters. Leave blank to keep the current password.")}
             </span>
           </label>
           <label className="block text-sm font-semibold text-slate-800">

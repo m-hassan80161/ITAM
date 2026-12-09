@@ -1,28 +1,13 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { AssetType, TrackedAsset, assetsApi } from "../lib/api";
+import { TrackedAsset, assetsApi } from "../lib/api";
 import { BarcodeCameraScanner } from "../components/BarcodeCameraScanner";
 import { EmptyState, ErrorState, PageHeader, Skeleton } from "../components/Ui";
 import { useLanguage } from "../lib/locale";
 import { usePagination } from "../hooks/usePagination";
 import { Pagination } from "../components/ui/Pagination";
 import { ResizableTable } from "../components/ui/ResizableTable";
-
-const ASSET_TYPE_LABELS: Record<AssetType, string> = {
-  PRINTER: "طابعة",
-  SCANNER: "ماسح ضوئي",
-  PC: "كمبيوتر",
-  MONITOR: "شاشة",
-  OTHER: "أخرى",
-};
-
-const ASSET_TYPE_LABELS_EN: Record<AssetType, string> = {
-  PRINTER: "Printer",
-  SCANNER: "Scanner",
-  PC: "Computer",
-  MONITOR: "Monitor",
-  OTHER: "Other",
-};
+import { getAssetTypeName } from "../lib/assetTypeLabels";
 
 export function Assets() {
   const { isEnglish } = useLanguage();
@@ -51,7 +36,7 @@ export function Assets() {
           setTotal(data.total);
         })
         .catch(() => {
-          if (active) setError("تعذر تحميل سجل الأجهزة.");
+          if (active) setError("تعذر تحميل سجل الأصول. إذا بدأت المشكلة بعد التحديث، تأكد من اكتمال نشر تحديث قاعدة البيانات.");
         })
         .finally(() => {
           if (active) setLoading(false);
@@ -75,7 +60,7 @@ export function Assets() {
         </>}
       />
 
-      {error && <ErrorState description={isEnglish ? "Could not load the asset register." : error} onRetry={() => setRetry((current) => current + 1)} />}
+      {error && <ErrorState description={isEnglish ? "Could not load the asset register. If this started after an update, confirm the database migration completed successfully." : error} onRetry={() => setRetry((current) => current + 1)} />}
 
       <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <label className="block text-sm font-medium">
@@ -112,7 +97,7 @@ export function Assets() {
                   <td className="p-3 font-mono font-semibold" dir="ltr">
                     <Link to={`/assets/${asset.id}`} className="text-blue-700 hover:underline">{asset.assetCode}</Link>
                   </td>
-                  <td className="p-3">{isEnglish ? ASSET_TYPE_LABELS_EN[asset.type] : ASSET_TYPE_LABELS[asset.type]}</td>
+                  <td className="p-3">{getAssetTypeName(asset.type, asset.typeOption, isEnglish)}</td>
                   <td className="p-3">{asset.modelName}</td>
                   <td className="p-3">
                     <div>{asset.branch ?? asset.location}{asset.department ? ` · ${asset.department}` : ""}</div>

@@ -335,23 +335,27 @@ model DeviceComponentHistory {
   @@index([componentId])
 }
 
-enum AssetType {
-  PRINTER
-  SCANNER
-  PC
-  MONITOR
-  OTHER
+model AssetTypeOption {
+  id         String            @id @default(uuid())
+  nameAr     String
+  nameEn     String
+  codePrefix String            @unique
+  createdAt  DateTime          @default(now())
+  assets     TrackedAsset[]
+  counter    AssetCodeCounter?
 }
 
 model AssetCodeCounter {
-  type       AssetType @id
-  lastNumber Int       @default(0)
+  type       String          @id
+  lastNumber Int             @default(0)
+  typeOption AssetTypeOption @relation(fields: [type], references: [id], onDelete: Cascade, onUpdate: Cascade)
 }
 
 model TrackedAsset {
   id                       String                 @id @default(uuid())
   assetCode                String                 @unique
-  type                     AssetType
+  type                     String
+  typeOption               AssetTypeOption        @relation(fields: [type], references: [id], onDelete: Restrict, onUpdate: Cascade)
   modelName                String
   serialNumber             String?
   manufacturerSerialNumber String?

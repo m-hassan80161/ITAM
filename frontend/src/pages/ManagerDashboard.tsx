@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppUser, ManagedAdmin, ManagerDashboardData, Ticket, TicketCategory, TicketPriority, TicketStatus, authApi } from "../lib/api";
 import { TicketFilters, ticketsApi } from "../lib/ticketsApi";
-import { formatTicketCode } from "../lib/ticketFormatting";
+import { formatDurationMinutes, formatTicketCode } from "../lib/ticketFormatting";
 import { ErrorState, PageHeader, Skeleton } from "../components/Ui";
 import { Pagination } from "../components/ui/Pagination";
 import { ResizableTable } from "../components/ui/ResizableTable";
@@ -516,7 +516,9 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:col-span-2 lg:col-span-4">
           <p className="text-sm text-slate-500">{localize(isEnglish, "متوسط وقت الحل", "Average Resolution Time")}</p>
           <p className="mt-2 text-3xl font-bold text-blue-800">
-            {stats.averageResolutionMinutes === null ? localize(isEnglish, "لا توجد بيانات", "No data available") : localize(isEnglish, `${stats.averageResolutionMinutes} دقيقة`, `${stats.averageResolutionMinutes} minutes`)}
+            {stats.averageResolutionMinutes === null
+              ? localize(isEnglish, "لا توجد بيانات", "No data available")
+              : formatDurationMinutes(stats.averageResolutionMinutes, isEnglish)}
           </p>
         </div>
       </div>
@@ -619,7 +621,7 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
           )}
         </section>
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="mb-4 text-lg font-semibold">{localize(isEnglish, "متوسط الحل حسب المسؤول (دقيقة)", "Average Resolution Time by Admin (minutes)")}</h2>
+          <h2 className="mb-4 text-lg font-semibold">{localize(isEnglish, "متوسط الحل حسب المسؤول", "Average Resolution Time by Admin")}</h2>
           <div
             role="region"
             aria-label={localize(isEnglish, "متوسط الحل حسب المسؤول", "Resolution time by admin")}
@@ -630,7 +632,7 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
               <div key={admin.id}>
                 <div className="mb-1 flex justify-between gap-2 text-sm">
                   <span className="truncate">{admin.fullName}</span>
-                  <b>{admin.averageResolutionMinutes === null ? "—" : `${admin.averageResolutionMinutes}m`}</b>
+                  <b>{admin.averageResolutionMinutes === null ? "—" : formatDurationMinutes(admin.averageResolutionMinutes, isEnglish)}</b>
                 </div>
                 <div className="h-1.5 rounded bg-slate-100"><div className="h-1.5 rounded bg-amber-500" style={{ width: `${((admin.averageResolutionMinutes ?? 0) / maxResolution) * 100}%` }} /></div>
                 <p className="text-xs text-slate-500">{localize(isEnglish, `${admin.resolvedTickets} طلب محلول`, `${admin.resolvedTickets} tickets resolved`)} · {admin.branch ?? "—"}</p>
@@ -849,7 +851,7 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
           <div key={admin.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
             <div>
               <p className="font-semibold">{admin.fullName}</p>
-              <p className="text-sm text-slate-500">{localize(isEnglish, `${admin.assignedTickets} تذكرة مُسنَدة · متوسط الإغلاق ${admin.averageResolutionMinutes ?? "—"} دقيقة`, `${admin.assignedTickets} assigned tickets · average resolution ${admin.averageResolutionMinutes ?? "—"} minutes`)}</p>
+              <p className="text-sm text-slate-500">{localize(isEnglish, `${admin.assignedTickets} تذكرة مُسنَدة · متوسط الإغلاق`, `${admin.assignedTickets} assigned tickets · average resolution`)} {admin.averageResolutionMinutes === null ? "—" : formatDurationMinutes(admin.averageResolutionMinutes, isEnglish)}</p>
             </div>
             <label className="flex items-center gap-2 text-sm">
               {localize(isEnglish, "الفرع", "Branch")}

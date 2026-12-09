@@ -1,19 +1,12 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
-import { AssetType, Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { PrismaService } from "../../common/prisma/prisma.service";
 import { AuthenticatedUser } from "../auth/authenticated-user";
 import { CreateAssetDto } from "./dto/create-asset.dto";
 import { CreateAssetMaintenanceDto } from "./dto/create-asset-maintenance.dto";
 import { UpdateAssetAssignmentDto } from "./dto/update-asset-assignment.dto";
 import { UpdateAssetMaintenanceDto } from "./dto/update-asset-maintenance.dto";
-
-const ASSET_PREFIX: Record<AssetType, string> = {
-  [AssetType.PRINTER]: "PRN",
-  [AssetType.SCANNER]: "SCN",
-  [AssetType.PC]: "PC",
-  [AssetType.MONITOR]: "MON",
-  [AssetType.OTHER]: "OTH",
-};
+import { CreateAssetTypeOptionDto } from "./dto/create-asset-type-option.dto";
 
 const ASSET_SEARCH_LIMIT = 100;
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
@@ -35,6 +28,34 @@ type UploadedAssetFile = {
 @Injectable()
 export class AssetsService {
   constructor(private readonly prisma: PrismaService) {}
+
+  assetTypes() {
+    return this.prisma.assetTypeOption.findMany({
+      orderBy: [{ nameAr: "asc" }, { id: "asc" }],
+      select: { id: true, nameAr: true, nameEn: true, codePrefix: true, createdAt: true },
+    });
+  }
+
+  async createAssetType(dto: CreateAssetTypeOptionDto) {
+    const nameAr = dto.nameAr.trim();
+    const nameEn = dto.nameEn.trim();
+    const codePrefix = dto.codePrefix.trim().toUpperCase();
+    if (!nameAr || !nameEn) {
+      throw new BadRequestException("Arabic and English type names are required");
+    }
+
+    try {
+      return await this.prisma.assetTypeOption.create({
+        data: { nameAr, nameEn, codePrefix },
+        select: { id: true, nameAr: true, nameEn: true, codePrefix: true, createdAt: true },
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+        throw new BadRequestException("The asset type code prefix is already in use");
+      }
+      throw error;
+    }
+  }
 
   async options() {
     const [branches, employees] = await this.prisma.$transaction([
@@ -81,6 +102,7 @@ export class AssetsService {
           id: true,
           assetCode: true,
           type: true,
+          typeOption: { select: { id: true, nameAr: true, nameEn: true, codePrefix: true } },
           modelName: true,
           serialNumber: true,
           manufacturerSerialNumber: true,
@@ -108,12 +130,18 @@ export class AssetsService {
     await this.requireBranch(branch);
 
     return this.prisma.$transaction(async (transaction) => {
+      const typeOption = await transaction.assetTypeOption.findUnique({
+        where: { id: dto.type },
+        select: { id: true, codePrefix: true },
+      });
+      if (!typeOption) throw new BadRequestException("Select an asset type registered in the system");
+
       const counter = await transaction.assetCodeCounter.upsert({
         where: { type: dto.type },
         create: { type: dto.type, lastNumber: 1 },
         update: { lastNumber: { increment: 1 } },
       });
-      const assetCode = `${ASSET_PREFIX[dto.type]}-${String(counter.lastNumber).padStart(6, "0")}`;
+      const assetCode = `${typeOption.codePrefix}-${String(counter.lastNumber).padStart(6, "0")}`;
       const employee = await this.resolveEmployee(transaction, dto);
 
       return transaction.trackedAsset.create({
@@ -322,6 +350,7 @@ export class AssetsService {
       take: ASSET_SEARCH_LIMIT,
       include: {
         employee: { select: { id: true, name: true, email: true } },
+        typeOption: { select: { id: true, nameAr: true, nameEn: true, codePrefix: true } },
         maintenance: {
           orderBy: { maintenanceDate: "desc" },
           take: 2,
@@ -392,6 +421,7 @@ export class AssetsService {
           id: true,
           assetCode: true,
           type: true,
+          typeOption: { select: { id: true, nameAr: true, nameEn: true, codePrefix: true } },
           modelName: true,
           location: true,
           branch: true,
@@ -492,6 +522,7 @@ export class AssetsService {
 
   private readonly detailInclude = {
     employee: { select: { id: true, name: true, email: true } },
+    typeOption: { select: { id: true, nameAr: true, nameEn: true, codePrefix: true } },
     locationHistory: { orderBy: { changedAt: "desc" as const } },
     maintenance: {
       orderBy: { maintenanceDate: "desc" as const },

@@ -40,7 +40,7 @@ import { EmailVerificationService } from "./email-verification.service";
 
 const scrypt = promisify(scryptCallback);
 const ACCOUNT_ID = "admin";
-const PASSWORD_MIN_LENGTH = 12;
+const PASSWORD_MIN_LENGTH = 6;
 const ACCOUNT_PURGE_DELAY_MS = 30 * 24 * 60 * 60 * 1000;
 const REGISTRATION_CODE_TTL_MS = 10 * 60 * 1000;
 const REGISTRATION_RESEND_DELAY_MS = 60 * 1000;
@@ -70,7 +70,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
       const initialPassword = this.config.get<string>("ADMIN_PASSWORD");
       if (!initialPassword || initialPassword.length < PASSWORD_MIN_LENGTH) {
         throw new InternalServerErrorException(
-          "Set ADMIN_PASSWORD to a unique value with at least 12 characters before first startup.",
+          "Set ADMIN_PASSWORD to a unique value with at least 6 characters before first startup.",
         );
       }
       const username = this.config.get<string>("ADMIN_USERNAME") || "admin";
@@ -761,9 +761,6 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     return this.prisma.adminAccount.findMany({
       where: {
         role: UserRole.ADMIN,
-        ...(actor.role === UserRole.MANAGER
-          ? { branch: { in: actor.managedBranches } }
-          : {}),
       },
       select: {
         id: true,
