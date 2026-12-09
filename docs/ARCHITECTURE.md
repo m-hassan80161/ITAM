@@ -18,11 +18,16 @@ The active backend modules are:
   assets without access to installed-software inventory. The legacy public
   PowerShell ingestion endpoint has been retired; existing device records are
   retained.
-- **Tickets** — employee ticket creation, branch-scoped administration,
-  comments, attachments, assignment, and transfers. A sequential six-digit
-  display number is separate from the UUID primary key. Manager reporting
-  aggregates monthly volume, repeated problem titles, branches, and assignees
-  using the same scope and filters as the ticket list.
+- **Tickets** — employee ticket creation, branch-aware administration,
+  comments, attachments, assignment, transfers, and private progress history.
+  Admins, managers, and super admins can browse the unassigned open-ticket
+  queue across branches and filter it by branch. When an admin claims a ticket
+  or accepts an assignment, its current branch follows that admin while its
+  origin branch remains recorded. Internal progress updates have a separate
+  role-protected API and are not included in employee ticket responses.
+  A sequential six-digit display number is separate from the UUID primary
+  key. Manager reporting aggregates monthly volume, repeated problem titles,
+  branches, and assignees using report filters.
 - **Logs** — backend and frontend operational/audit logs.
 
 The frontend includes the ticket dashboards, user/account management,

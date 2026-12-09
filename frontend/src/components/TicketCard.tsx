@@ -6,6 +6,7 @@ import { Modal, StatusBadge } from "./Ui";
 import { useLanguage } from "../lib/locale";
 import { usePagination } from "../hooks/usePagination";
 import { Pagination } from "./ui/Pagination";
+import { TicketProgressPanel } from "./tickets/TicketProgressPanel";
 
 interface TicketCardProps {
   ticket: Ticket;
@@ -210,7 +211,7 @@ export function TicketCard({
             {ticket.title}
           </h3>
           <p className="mt-1 text-sm text-slate-500">
-            {ticket.branch} · {isEnglish ? categoryLabels[ticket.category].en : categoryLabels[ticket.category].ar} · <span className={`rounded-full px-2 py-0.5 ${priorityColors[ticket.priority]}`}>{isEnglish ? priorityLabels[ticket.priority].en : priorityLabels[ticket.priority].ar}</span> · {new Date(ticket.createdAt).toLocaleString(isEnglish ? "en-US" : "ar-EG")}
+            {text(`الفرع الأصلي: ${ticket.originBranch} · فرع المعالجة: ${ticket.branch}`, `Origin branch: ${ticket.originBranch} · Current branch: ${ticket.branch}`)} · {isEnglish ? categoryLabels[ticket.category].en : categoryLabels[ticket.category].ar} · <span className={`rounded-full px-2 py-0.5 ${priorityColors[ticket.priority]}`}>{isEnglish ? priorityLabels[ticket.priority].en : priorityLabels[ticket.priority].ar}</span> · {new Date(ticket.createdAt).toLocaleString(isEnglish ? "en-US" : "ar-EG")}
           </p>
         </div>
         <StatusBadge
@@ -221,11 +222,11 @@ export function TicketCard({
 
       {editing ? (
         <div className="space-y-3">
-          <input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={160} className="w-full rounded border px-3 py-2" aria-label={text("عنوان التيكت", "Ticket title")} />
+          <input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={160} className="w-full rounded border px-3 py-2" aria-label={text("عنوان التذكرة", "Ticket title")} />
           <select dir="ltr" value={category} onChange={(event) => setCategory(event.target.value as TicketCategory)} className="rounded border px-3 py-2">
             {(["HARDWARE", "SOFTWARE", "NETWORK", "PRINTER", "OTHER"] as TicketCategory[]).map((value) => <option key={value} value={value}>{isEnglish ? categoryLabels[value].en : categoryLabels[value].ar}</option>)}
           </select>
-          <textarea value={description} onChange={(event) => setDescription(event.target.value)} maxLength={10000} rows={3} className="w-full rounded border px-3 py-2" aria-label={text("وصف التيكت", "Ticket description")} />
+          <textarea value={description} onChange={(event) => setDescription(event.target.value)} maxLength={10000} rows={3} className="w-full rounded border px-3 py-2" aria-label={text("وصف التذكرة", "Ticket description")} />
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="text-sm">{text("برنامج الدعم عن بُعد", "Remote support software")}
               <select dir="ltr" value={remoteSupportType} onChange={(event) => setRemoteSupportType(event.target.value as RemoteSupportType | "")} className="mt-1 w-full rounded border px-3 py-2">
@@ -309,7 +310,7 @@ export function TicketCard({
                 disabled={busy || !selectedAssigneeId || assignableAdminsLoading}
                 onClick={() => void run(
                   () => ticketsApi.assign(ticket.id, selectedAssigneeId),
-                  text("تعذر إرسال التيكت للمسؤول المحدد.", "Unable to send the ticket to the selected administrator."),
+                  text("تعذر إرسال التذكرة للمسؤول المحدد.", "Unable to send the ticket to the selected administrator."),
                 ).then(() => setSelectedAssigneeId(""))}
                 className="min-h-10 rounded border border-blue-700 px-3 py-1 text-blue-700 hover:bg-blue-50 disabled:opacity-50"
               >
@@ -323,7 +324,7 @@ export function TicketCard({
           {canEditOpeningDate && (
             editingDate ? (
               <div className="flex flex-wrap items-center gap-2 text-sm">
-                <label>{text("تاريخ فتح التيكت", "Ticket creation date")}
+                <label>{text("تاريخ فتح التذكرة", "Ticket creation date")}
                   <input
                     type="datetime-local"
                     value={createdAt}
@@ -336,7 +337,7 @@ export function TicketCard({
                   disabled={busy || !createdAt}
                   onClick={() => void run(
                     () => ticketsApi.update(ticket.id, { createdAt: new Date(createdAt).toISOString() }),
-                    text("تعذر تعديل تاريخ فتح التيكت.", "Unable to update the ticket creation date."),
+                    text("تعذر تعديل تاريخ فتح التذكرة.", "Unable to update the ticket creation date."),
                   ).then(() => setEditingDate(false))}
                   className="rounded border px-3 py-1"
                 >{text("حفظ التاريخ", "Save Date")}</button>
@@ -361,7 +362,7 @@ export function TicketCard({
               {statuses.map((value) => <option key={value} value={value}>{isEnglish ? englishStatusLabels[value] : statusLabels[value]}</option>)}
             </select>
           </label>
-          {user.role === "ADMIN" && !ticket.assignedAdminId && (
+          {user.role === "ADMIN" && ticket.status === "OPEN" && !ticket.assignedAdminId && (
             <button disabled={busy} onClick={() => void run(
               () => ticketsApi.assign(ticket.id, user.id),
               text("تعذر استلام الطلب.", "Unable to assign the ticket."),
@@ -370,8 +371,8 @@ export function TicketCard({
           {ticket.status !== "CLOSED" && (user.role !== "ADMIN" || ticket.assignedAdminId === user.id) && (
             <button disabled={busy} onClick={() => void run(
               () => ticketsApi.close(ticket.id),
-              text("تعذر إغلاق التيكت.", "Unable to close the ticket."),
-            )} className="rounded border px-3 py-1">{text("إغلاق التيكت", "Close Ticket")}</button>
+              text("تعذر إغلاق التذكرة.", "Unable to close the ticket."),
+            )} className="rounded border px-3 py-1">{text("إغلاق التذكرة", "Close Ticket")}</button>
           )}
         </div>
       )}
@@ -460,6 +461,7 @@ export function TicketCard({
           </div>
         )}
       </div>
+      {mode === "admin" && <TicketProgressPanel ticketId={ticket.id} />}
       {preview && (
         <Modal open title={preview.fileName} onClose={() => setPreview(null)} className="max-w-5xl">
           <div className="flex min-h-[50vh] items-center justify-center">

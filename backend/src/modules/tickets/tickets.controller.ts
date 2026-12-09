@@ -22,6 +22,8 @@ import { CreateTicketDto } from "./dto/create-ticket.dto";
 import { TicketQueryDto } from "./dto/ticket-query.dto";
 import { UpdateTicketDto } from "./dto/update-ticket.dto";
 import { RequestTransferDto } from "./dto/request-transfer.dto";
+import { TicketProgressQueryDto } from "./dto/ticket-progress-query.dto";
+import { TicketProgressUpdateDto } from "./dto/ticket-progress-update.dto";
 import { TicketsService } from "./tickets.service";
 
 interface AuthenticatedRequest extends Request {
@@ -47,6 +49,19 @@ export class TicketsController {
     return this.ticketsService.listBranchTickets(this.requireUser(request), branch, query);
   }
 
+  @Get("branches")
+  getTicketBranches(@Req() request: AuthenticatedRequest) {
+    return this.ticketsService.listTicketBranches(this.requireUser(request));
+  }
+
+  @Get("open-queue")
+  getOpenQueue(
+    @Req() request: AuthenticatedRequest,
+    @Query() query: TicketQueryDto,
+  ) {
+    return this.ticketsService.listOpenQueue(this.requireUser(request), query);
+  }
+
   @Get("manager/dashboard")
   getManagerDashboard(
     @Req() request: AuthenticatedRequest,
@@ -64,8 +79,11 @@ export class TicketsController {
   }
 
   @Get("admin/dashboard")
-  getAdminDashboard(@Req() request: AuthenticatedRequest) {
-    return this.ticketsService.getAdminDashboard(this.requireUser(request));
+  getAdminDashboard(
+    @Req() request: AuthenticatedRequest,
+    @Query("branch") branch?: string,
+  ) {
+    return this.ticketsService.getAdminDashboard(this.requireUser(request), branch);
   }
 
   @Get("admin/transfer-targets")
@@ -97,6 +115,24 @@ export class TicketsController {
     @Param("id") id: string,
   ) {
     return this.ticketsService.getTicket(this.requireUser(request), id);
+  }
+
+  @Get(":id/progress")
+  getProgressUpdates(
+    @Req() request: AuthenticatedRequest,
+    @Param("id") id: string,
+    @Query() query: TicketProgressQueryDto,
+  ) {
+    return this.ticketsService.listProgressUpdates(this.requireUser(request), id, query);
+  }
+
+  @Post(":id/progress")
+  addProgressUpdate(
+    @Req() request: AuthenticatedRequest,
+    @Param("id") id: string,
+    @Body() dto: TicketProgressUpdateDto,
+  ) {
+    return this.ticketsService.addProgressUpdate(this.requireUser(request), id, dto);
   }
 
   @Patch(":id/assign")

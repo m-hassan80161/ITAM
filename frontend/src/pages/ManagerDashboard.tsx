@@ -6,6 +6,7 @@ import { ErrorState, PageHeader, Skeleton } from "../components/Ui";
 import { Pagination } from "../components/ui/Pagination";
 import { ResizableTable } from "../components/ui/ResizableTable";
 import { TicketReportDialog } from "../components/tickets/TicketReportDialog";
+import { TicketProgressPanel } from "../components/tickets/TicketProgressPanel";
 import { usePagination } from "../hooks/usePagination";
 import { useLanguage } from "../lib/locale";
 import { FileText } from "lucide-react";
@@ -74,7 +75,7 @@ const tableColumns = [
   ["requester", "مقدم الطلب"],
   ["status", "الحالة"],
   ["branch", "الفرع"],
-  ["admin", "الأدمن المسؤول"],
+  ["admin", "المسؤول المكلّف"],
   ["timing", "المدة"],
   ["priority", "الأولوية"],
   ["assignment", "الإسناد"],
@@ -164,6 +165,7 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
   isEnglishRef.current = isEnglish;
   const [stats, setStats] = useState(emptyStats);
   const [admins, setAdmins] = useState<ManagedAdmin[]>([]);
+  const [branches, setBranches] = useState<string[]>([]);
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [total, setTotal] = useState(0);
   const [branch, setBranch] = useState("");
@@ -181,6 +183,8 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
   const [reportTickets, setReportTickets] = useState<Ticket[]>([]);
   const [reportFilters, setReportFilters] = useState<string[]>([]);
   const [closedOnly, setClosedOnly] = useState(false);
+  const [openQueueOnly, setOpenQueueOnly] = useState(false);
+  const [progressTicketId, setProgressTicketId] = useState<string | null>(null);
   const [showAllStatusStats, setShowAllStatusStats] = useState(false);
   const [showAllBranchStats, setShowAllBranchStats] = useState(false);
   const [showAllAdminStats, setShowAllAdminStats] = useState(false);
@@ -213,6 +217,7 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
     queryKey: "managerAdminManagement",
   });
   const skip = (ticketPagination.page - 1) * ticketPagination.pageSize;
+  const selectedBranch = branch;
 
   const load = useCallback(async () => {
     setError("");
@@ -222,7 +227,7 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
       return;
     }
     const filters: TicketFilters = {
-      ...(branch ? { branch } : {}),
+      ...(selectedBranch ? { branch: selectedBranch } : {}),
       ...(status ? { status } : {}),
       ...(priority ? { priority } : {}),
       ...(category ? { category } : {}),
@@ -230,27 +235,43 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
       ...(rangeFrom ? { from: new Date(rangeFrom).toISOString() } : {}),
       ...(rangeTo ? { to: new Date(rangeTo).toISOString() } : {}),
       closed: closedOnly,
+      ...(closedOnly && user.role === "MANAGER" ? { personalHistory: true } : {}),
       skip,
       take: ticketPagination.pageSize,
       sortBy: "ticketNumber",
       sortOrder: "desc",
     };
     try {
-      const [overview, ticketList, adminList] = await Promise.all([
-        ticketsApi.managerDashboard({ ...filters, closed: undefined }),
-        ticketsApi.managerList(filters),
+      const [overview, ticketList, adminList, branchList] = await Promise.all([
+        ticketsApi.managerDashboard({
+          ...filters,
+          closed: undefined,
+          personalHistory: undefined,
+          ...(selectedBranch ? { branch: selectedBranch } : {}),
+        }),
+        openQueueOnly
+          ? ticketsApi.openQueue({
+              ...(selectedBranch ? { branch: selectedBranch } : {}),
+              ...(priority ? { priority } : {}),
+              ...(category ? { category } : {}),
+              skip,
+              take: ticketPagination.pageSize,
+            })
+          : ticketsApi.managerList(filters),
         authApi.admins(),
+        ticketsApi.branches(),
       ]);
       setStats(overview.data);
       setTickets(ticketList.data.data);
       setTotal(ticketList.data.total);
       setAdmins(adminList.data);
+      setBranches(branchList.data.map(({ name }) => name));
     } catch {
-      setError(localize(isEnglishRef.current, "تعذر تحميل بيانات المتابعة أو حسابات الأدمن.", "Unable to load dashboard data or administrator accounts."));
+      setError(localize(isEnglishRef.current, "تعذر تحميل بيانات المتابعة أو حسابات المسؤولين.", "Unable to load dashboard data or administrator accounts."));
     } finally {
       setLoading(false);
     }
-  }, [assignedAdminId, branch, category, closedOnly, priority, rangeFrom, rangeTo, skip, status, ticketPagination.pageSize]);
+  }, [assignedAdminId, branch, category, closedOnly, openQueueOnly, priority, rangeFrom, rangeTo, selectedBranch, skip, status, ticketPagination.pageSize, user.role]);
 
   useEffect(() => {
     void load();
@@ -262,33 +283,87 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
     setReportLoading(true);
     setError("");
     try {
-      const all: Ticket[] = [];
-      for (let pageSkip = 0; pageSkip < total; pageSkip += 100) {
-        const response = await ticketsApi.managerList({
-          ...(branch ? { branch } : {}),
+      const commonFilters: TicketFilters = {
+        ...(priority ? { priority } : {}),
+        ...(category ? { category } : {}),
+        ...(assignedAdminId ? { assignedAdminId } : {}),
+        ...(rangeFrom ? { from: new Date(rangeFrom).toISOString() } : {}),
+        ...(rangeTo ? { to: new Date(rangeTo).toISOString() } : {}),
+      };
+      const collectAll = async (filters: TicketFilters, openQueue = false) => {
+        const all: Ticket[] = [];
+        let reportTotal = 0;
+        for (let pageSkip = 0; pageSkip === 0 || pageSkip < reportTotal; pageSkip += 100) {
+          const response = openQueue
+            ? await ticketsApi.openQueue({
+                ...(filters.branch ? { branch: filters.branch } : {}),
+                ...(filters.priority ? { priority: filters.priority } : {}),
+                ...(filters.category ? { category: filters.category } : {}),
+                skip: pageSkip,
+                take: 100,
+              })
+            : await ticketsApi.managerList({
+                ...filters,
+                skip: pageSkip,
+                take: 100,
+                sortBy: "ticketNumber",
+                sortOrder: "desc",
+              });
+          all.push(...response.data.data);
+          reportTotal = response.data.total;
+        }
+        return all;
+      };
+      const all = openQueueOnly
+        ? await collectAll({
+            ...commonFilters,
+            ...(selectedBranch ? { branch: selectedBranch } : {}),
+          }, true)
+        : closedOnly || user.role !== "MANAGER"
+        ? await collectAll({
+          ...commonFilters,
+          ...(selectedBranch ? { branch: selectedBranch } : {}),
           ...(status ? { status } : {}),
-          ...(priority ? { priority } : {}),
-          ...(category ? { category } : {}),
-          ...(assignedAdminId ? { assignedAdminId } : {}),
-          ...(rangeFrom ? { from: new Date(rangeFrom).toISOString() } : {}),
-          ...(rangeTo ? { to: new Date(rangeTo).toISOString() } : {}),
           closed: closedOnly,
-          skip: pageSkip,
-          take: 100,
-          sortBy: "ticketNumber",
-          sortOrder: "desc",
-        });
-        all.push(...response.data.data);
+          ...(closedOnly && user.role === "MANAGER" ? { personalHistory: true } : {}),
+        })
+        : await (async () => {
+          const [currentBranchTickets, personalHistory] = await Promise.all([
+            collectAll({
+              ...commonFilters,
+              ...(selectedBranch ? { branch: selectedBranch } : {}),
+              ...(status ? { status } : {}),
+              closed: false,
+            }),
+            collectAll({
+              ...commonFilters,
+              closed: true,
+              personalHistory: true,
+            }),
+          ]);
+          return [...new Map(
+            [...currentBranchTickets, ...personalHistory].map((ticket) => [ticket.id, ticket]),
+          ).values()];
+        })();
+      if (all.length === 0) {
+        setError(localize(isEnglish, "لا توجد تذاكر مطابقة لإعداد التقرير.", "No tickets match the report filters."));
+        return;
       }
       const selectedAdmin = admins.find((admin) => admin.id === assignedAdminId);
       const formatFilterDate = (value: string) => new Date(value).toLocaleDateString(isEnglish ? "en-GB" : "ar-EG");
       setReportFilters([
-        `${localize(isEnglish, "الحالة", "Status")}: ${closedOnly
+        `${localize(isEnglish, "الحالة", "Status")}: ${openQueueOnly
+          ? localize(isEnglish, "مفتوحة غير مستلمة", "Unclaimed open")
+          : closedOnly
           ? localize(isEnglish, "الأرشيف · مغلقة", "Archive · Closed")
           : status
             ? localize(isEnglish, ...ticketStatusLabels[status])
             : localize(isEnglish, "كل الحالات", "All statuses")}`,
-        `${localize(isEnglish, "الفرع", "Branch")}: ${branch || localize(isEnglish, "كل الفروع", "All branches")}`,
+        `${localize(isEnglish, "الفرع", "Branch")}: ${closedOnly
+          ? localize(isEnglish, "سجل ما أغلقته في كل الفروع", "Tickets closed by you across branches")
+          : user.role === "MANAGER"
+            ? `${localize(isEnglish, "تذاكر مفتوحة", "Open tickets")}: ${selectedBranch}`
+            : selectedBranch || localize(isEnglish, "كل الفروع", "All branches")}`,
         `${localize(isEnglish, "الأولوية", "Priority")}: ${priority
           ? localize(isEnglish, ...ticketPriorityLabels[priority])
           : localize(isEnglish, "كل الأولويات", "All priorities")}`,
@@ -329,10 +404,10 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
     null,
   );
   const adminsForBranch = (ticketBranch: string) =>
-    admins.filter((admin) => admin.isActive && (
-      user.role === "SUPER_ADMIN" || admin.branch === ticketBranch
-    ));
+    admins.filter((admin) => admin.isActive && Boolean(admin.branch))
+      .sort((left, right) => Number(right.branch === ticketBranch) - Number(left.branch === ticketBranch));
   const branchChoices = [...new Set([
+    ...branches,
     ...user.managedBranches,
     ...stats.byBranch.map((item) => item.branch),
     ...admins.map((admin) => admin.branch).filter((value): value is string => Boolean(value)),
@@ -376,7 +451,7 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
       await ticketsApi.assign(ticket.id, adminId);
       await load();
     } catch {
-      setError(localize(isEnglish, "تعذر إسناد التيكت إلى هذا الأدمن.", "Unable to assign this ticket to the selected administrator."));
+      setError(localize(isEnglish, "تعذر إسناد التذكرة إلى هذا المسؤول.", "Unable to assign this ticket to the selected administrator."));
     }
   };
 
@@ -428,8 +503,8 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
       </div>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {[
-          [localize(isEnglish, "إجمالي التيكتس", "Total Tickets"), stats.total],
-          [localize(isEnglish, "عدد الأدمنز", "Administrators"), stats.adminCount],
+          [localize(isEnglish, "إجمالي التذاكر", "Total Tickets"), stats.total],
+          [localize(isEnglish, "عدد المسؤولين", "Administrators"), stats.adminCount],
           [localize(isEnglish, "عالية الأولوية", "High Priority"), stats.highPriority],
           [localize(isEnglish, "عاجلة", "Urgent"), stats.urgentPriority],
         ].map(([label, value]) => (
@@ -449,14 +524,14 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
 
       <section className="grid gap-5 lg:grid-cols-3">
         <article className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="font-semibold">{localize(isEnglish, "أكثر مسؤول تعامل مع تيكتات", "Administrator with the Most Assigned Tickets")}</h2>
+          <h2 className="font-semibold">{localize(isEnglish, "أكثر مسؤول تعامل مع تذاكر", "Administrator with the Most Assigned Tickets")}</h2>
           <p className="mt-2 text-xl font-bold text-blue-800">{mostAssignedAdmin?.fullName ?? localize(isEnglish, "لا توجد بيانات", "No data available")}</p>
-          <p className="text-sm text-slate-500">{localize(isEnglish, `${mostAssignedAdmin?.assignedTickets ?? 0} تيكت مسند`, `${mostAssignedAdmin?.assignedTickets ?? 0} assigned tickets`)}</p>
+          <p className="text-sm text-slate-500">{localize(isEnglish, `${mostAssignedAdmin?.assignedTickets ?? 0} تذكرة مُسنَدة`, `${mostAssignedAdmin?.assignedTickets ?? 0} assigned tickets`)}</p>
         </article>
         <article className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <h2 className="font-semibold">{localize(isEnglish, "أكثر فرع به مشاكل", "Branch with the Most Issues")}</h2>
           <p className="mt-2 text-xl font-bold text-blue-800">{mostProblemBranch?.branch ?? localize(isEnglish, "لا توجد بيانات", "No data available")}</p>
-          <p className="text-sm text-slate-500">{localize(isEnglish, `${mostProblemBranch?.total ?? 0} تيكت`, `${mostProblemBranch?.total ?? 0} tickets`)}</p>
+          <p className="text-sm text-slate-500">{localize(isEnglish, `${mostProblemBranch?.total ?? 0} تذكرة`, `${mostProblemBranch?.total ?? 0} tickets`)}</p>
         </article>
         <article className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <h2 className="mb-3 font-semibold">{localize(isEnglish, "المشاكل المتكررة", "Recurring Issues")}</h2>
@@ -472,7 +547,7 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="mb-4 text-lg font-semibold">{localize(isEnglish, "عدد التيكتس شهريًا", "Tickets per Month")}</h2>
+        <h2 className="mb-4 text-lg font-semibold">{localize(isEnglish, "عدد التذاكر شهريًا", "Tickets per Month")}</h2>
         <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
           {monthlyPagination.pageItems.map((item) => (
             <div key={item.month} className="flex justify-between rounded bg-slate-50 p-3">
@@ -480,14 +555,14 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
               <b>{item.total}</b>
             </div>
           ))}
-          {!stats.monthlyTickets.length && <p className="text-sm text-slate-500">{localize(isEnglish, "لا توجد تيكتس في الفترة المحددة.", "No tickets during the selected period.")}</p>}
+          {!stats.monthlyTickets.length && <p className="text-sm text-slate-500">{localize(isEnglish, "لا توجد تذاكر في الفترة المحددة.", "No tickets during the selected period.")}</p>}
         </div>
         <Pagination {...monthlyPagination} onPage={monthlyPagination.setPage} onPageSize={monthlyPagination.setPageSize} />
       </section>
 
       <div className="grid gap-5 lg:grid-cols-3">
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="mb-4 text-lg font-semibold">{localize(isEnglish, "التيكتس حسب الحالة", "Tickets by Status")}</h2>
+          <h2 className="mb-4 text-lg font-semibold">{localize(isEnglish, "التذاكر حسب الحالة", "Tickets by Status")}</h2>
           <div
             role="region"
             aria-label={localize(isEnglish, "إحصائيات الحالات", "Status statistics")}
@@ -512,7 +587,7 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
           )}
         </section>
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="mb-4 text-lg font-semibold">{localize(isEnglish, "التيكتس حسب الفرع", "Tickets by Branch")}</h2>
+          <h2 className="mb-4 text-lg font-semibold">{localize(isEnglish, "التذاكر حسب الفرع", "Tickets by Branch")}</h2>
           <div
             role="region"
             aria-label={localize(isEnglish, "إحصائيات الفروع", "Branch statistics")}
@@ -544,10 +619,10 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
           )}
         </section>
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="mb-4 text-lg font-semibold">{localize(isEnglish, "متوسط الحل حسب الأدمن (دقيقة)", "Average Resolution Time by Admin (minutes)")}</h2>
+          <h2 className="mb-4 text-lg font-semibold">{localize(isEnglish, "متوسط الحل حسب المسؤول (دقيقة)", "Average Resolution Time by Admin (minutes)")}</h2>
           <div
             role="region"
-            aria-label={localize(isEnglish, "متوسط الحل حسب الأدمن", "Resolution time by admin")}
+            aria-label={localize(isEnglish, "متوسط الحل حسب المسؤول", "Resolution time by admin")}
             className={`space-y-2 ${showAllAdminStats ? "max-h-56 overflow-y-auto overscroll-contain pe-1" : ""}`}
             tabIndex={showAllAdminStats ? 0 : undefined}
           >
@@ -583,41 +658,54 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
 
       <section className="space-y-4 overflow-hidden rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-xl font-semibold">{localize(isEnglish, `${closedOnly ? "أرشيف التيكتس المغلقة" : "تيكتس النطاق"} (${total})`, `${closedOnly ? "Closed Ticket Archive" : "Tickets in Scope"} (${total})`)}</h2>
-          <button type="button" onClick={() => void openTicketReport()} disabled={reportLoading || total === 0} className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-indigo-700 px-4 py-2 font-medium text-white hover:bg-indigo-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700 disabled:cursor-not-allowed disabled:opacity-50">
+          <h2 className="text-xl font-semibold">{localize(isEnglish, `${closedOnly ? "أرشيف التذاكر المغلقة" : openQueueOnly ? "الطلبات المفتوحة الجديدة" : "تذاكر الفروع"} (${total})`, `${closedOnly ? "Closed Ticket Archive" : openQueueOnly ? "New Open Tickets" : "Branch Tickets"} (${total})`)}</h2>
+          <button type="button" onClick={() => void openTicketReport()} disabled={reportLoading} className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-indigo-700 px-4 py-2 font-medium text-white hover:bg-indigo-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700 disabled:cursor-not-allowed disabled:opacity-50">
             <FileText className="h-4 w-4" aria-hidden="true" />
             {reportLoading
               ? localize(isEnglish, "جارٍ إعداد التقرير...", "Preparing report...")
               : localize(isEnglish, "التقرير", "Report")}
           </button>
         </div>
-        <div className="flex gap-2" role="tablist" aria-label={localize(isEnglish, "تقسيم التيكتس", "Ticket Views")}>
+        <div className="flex gap-2" role="tablist" aria-label={localize(isEnglish, "تقسيم التذاكر", "Ticket Views")}>
           <button
             role="tab"
-            aria-selected={!closedOnly}
-            onClick={() => { setClosedOnly(false); setStatus(""); ticketPagination.setPage(1); }}
-            className={`min-h-11 rounded-lg px-4 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${!closedOnly ? "bg-blue-700 text-white" : "border border-slate-300 bg-white hover:bg-slate-50"}`}
-          >{localize(isEnglish, "التيكتس الفعالة", "Active Tickets")}</button>
+            aria-selected={!closedOnly && !openQueueOnly}
+            onClick={() => { setClosedOnly(false); setOpenQueueOnly(false); setStatus(""); ticketPagination.setPage(1); }}
+            className={`min-h-11 rounded-lg px-4 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${!closedOnly && !openQueueOnly ? "bg-blue-700 text-white" : "border border-slate-300 bg-white hover:bg-slate-50"}`}
+          >{localize(isEnglish, "التذاكر الفعالة", "Active Tickets")}</button>
+          <button
+            role="tab"
+            aria-selected={openQueueOnly}
+            onClick={() => { setClosedOnly(false); setOpenQueueOnly(true); setStatus(""); ticketPagination.setPage(1); }}
+            className={`min-h-11 rounded-lg px-4 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700 ${openQueueOnly ? "bg-indigo-700 text-white" : "border border-slate-300 bg-white hover:bg-slate-50"}`}
+          >{localize(isEnglish, "الطلبات المفتوحة الجديدة", "New Open Tickets")}</button>
           <button
             role="tab"
             aria-selected={closedOnly}
-            onClick={() => { setClosedOnly(true); setStatus(""); ticketPagination.setPage(1); }}
+            onClick={() => { setClosedOnly(true); setOpenQueueOnly(false); setStatus(""); ticketPagination.setPage(1); }}
             className={`min-h-11 rounded-lg px-4 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700 ${closedOnly ? "bg-slate-700 text-white" : "border border-slate-300 bg-white hover:bg-slate-50"}`}
           >{localize(isEnglish, "الأرشيف · المغلقة", "Archive · Closed")}</button>
         </div>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <select aria-label={localize(isEnglish, "الفرع", "Branch")} value={branch} onChange={(event) => { ticketPagination.setPage(1); setBranch(event.target.value); }} className="min-h-11 rounded-lg border border-slate-300 px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">
-            <option value="">{localize(isEnglish, "كل الفروع", "All Branches")}</option>
-            {stats.byBranch.map((item) => <option key={item.branch}>{item.branch}</option>)}
-          </select>
-          <select aria-label={localize(isEnglish, "الحالة", "Status")} disabled={closedOnly} value={status} onChange={(event) => { ticketPagination.setPage(1); setStatus(event.target.value as TicketStatus | ""); }} className="min-h-11 rounded-lg border border-slate-300 px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:bg-slate-100">
-            <option value="">{closedOnly ? localize(isEnglish, "الأرشيف: مغلقة", "Archive: Closed") : localize(isEnglish, "كل الحالات", "All Statuses")}</option>
+              <select
+                aria-label={localize(isEnglish, "تصفية الفرع", "Filter by branch")}
+                value={branch}
+                onChange={(event) => { ticketPagination.setPage(1); setBranch(event.target.value); }}
+                className="min-h-11 rounded-lg border border-slate-300 px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+              >
+                <option value="">{localize(isEnglish, "كل الفروع", "All Branches")}</option>
+                {(branches.length ? branches : stats.byBranch.map((item) => item.branch)).map((item) => (
+                  <option key={item} value={item}>{item}</option>
+                ))}
+              </select>
+          <select aria-label={localize(isEnglish, "الحالة", "Status")} disabled={closedOnly || openQueueOnly} value={status} onChange={(event) => { ticketPagination.setPage(1); setStatus(event.target.value as TicketStatus | ""); }} className="min-h-11 rounded-lg border border-slate-300 px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:bg-slate-100">
+            <option value="">{closedOnly ? localize(isEnglish, "الأرشيف: مغلقة", "Archive: Closed") : openQueueOnly ? localize(isEnglish, "مفتوحة غير مستلمة", "Unclaimed open") : localize(isEnglish, "كل الحالات", "All Statuses")}</option>
             {ticketStatuses.map((value) => <option key={value} value={value}>{localize(isEnglish, ticketStatusLabels[value][0], ticketStatusLabels[value][1])}</option>)}
           </select>
-          <select aria-label={localize(isEnglish, "المسؤول", "Administrator")} value={assignedAdminId} onChange={(event) => {
+          <select aria-label={localize(isEnglish, "المسؤول", "Administrator")} disabled={openQueueOnly} value={assignedAdminId} onChange={(event) => {
             ticketPagination.setPage(1);
             setAssignedAdminId(event.target.value);
-          }} className="min-h-11 rounded-lg border border-slate-300 px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">
+          }} className="min-h-11 rounded-lg border border-slate-300 px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:bg-slate-100">
             <option value="">{localize(isEnglish, "كل المسؤولين", "All Administrators")}</option>
             {admins.filter((admin) => admin.isActive).map((admin) => (
               <option key={admin.id} value={admin.id}>{admin.fullName} · {admin.branch ?? localize(isEnglish, "بدون فرع", "No branch")}</option>
@@ -664,10 +752,25 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
                     let cell: React.ReactNode;
                     switch (column) {
                       case "id": cell = <span className="font-mono" title={ticket.id} dir="ltr">#{formatTicketCode(ticket.ticketNumber)}</span>; break;
-                      case "title": cell = ticket.title; break;
+                      case "title": cell = (
+                        <div className="space-y-2">
+                          <span>{ticket.title}</span>
+                          <button
+                            type="button"
+                            aria-expanded={progressTicketId === ticket.id}
+                            onClick={() => setProgressTicketId((current) => current === ticket.id ? null : ticket.id)}
+                            className="block min-h-9 rounded-lg px-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700"
+                          >
+                            {localize(isEnglish, "عرض سجل خطوات الحل", "View solution progress")}
+                          </button>
+                          {progressTicketId === ticket.id && <TicketProgressPanel ticketId={ticket.id} />}
+                        </div>
+                      ); break;
                       case "requester": cell = <><div>{ticket.requester?.fullName ?? ticket.requesterName}</div>{ticket.requesterEmail && <div dir="ltr" className="text-xs text-slate-500">{ticket.requesterEmail}</div>}{ticket.requesterLocation && <div className="text-xs text-slate-500">{ticket.requesterLocation}</div>}{ticket.requesterPhone && <div dir="ltr" className="text-xs text-slate-500">{ticket.requesterPhone}</div>}</>; break;
                       case "status": cell = <span className={`rounded-full px-2 py-1 text-xs font-medium ${ticketStatusColors[ticket.status]}`}>{localize(isEnglish, ticketStatusLabels[ticket.status][0], ticketStatusLabels[ticket.status][1])}</span>; break;
-                      case "branch": cell = ticket.branch; break;
+                      case "branch": cell = ticket.originBranch !== ticket.branch
+                        ? <span>{ticket.branch}<span className="block text-xs text-slate-500">{localize(isEnglish, `الأصل: ${ticket.originBranch}`, `Origin: ${ticket.originBranch}`)}</span></span>
+                        : ticket.branch; break;
                       case "admin": cell = ticket.assignedAdmin?.fullName ?? ticket.assignedAdminName ?? localize(isEnglish, "غير مسند", "Unassigned"); break;
                       case "timing": {
                         const timing = ticketTiming(ticket, isEnglish);
@@ -697,12 +800,12 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
                               <label className="block text-xs font-semibold">
                                 {localize(isEnglish, "إسناد المسؤول", "Assign Administrator")}
                                 <select
-                                  aria-label={localize(isEnglish, `إسناد المسؤول للتيكت ${formatTicketCode(ticket.ticketNumber)}`, `Assign administrator to ticket ${formatTicketCode(ticket.ticketNumber)}`)}
+                                  aria-label={localize(isEnglish, `إسناد المسؤول للتذكرة ${formatTicketCode(ticket.ticketNumber)}`, `Assign administrator to ticket ${formatTicketCode(ticket.ticketNumber)}`)}
                                   value={selectedAdminId}
                                   onChange={(event) => setAssignments((current) => ({ ...current, [ticket.id]: event.target.value }))}
                                   className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm font-normal focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
                                 >
-                                  <option value="">{localize(isEnglish, "اختر أدمن", "Select an administrator")}</option>
+                                  <option value="">{localize(isEnglish, "اختر المسؤول", "Select an administrator")}</option>
                                   {adminsForBranch(ticket.branch).map((admin) => (
                                     <option key={admin.id} value={admin.id}>{admin.fullName}</option>
                                   ))}
@@ -733,7 +836,7 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
                   })}
                 </tr>
               ))}
-              {!tickets.length && <tr><td colSpan={Math.max(1, orderedTableColumns.length)} className="p-5 text-center text-slate-500">{localize(isEnglish, "لا توجد تيكتس مطابقة.", "No tickets match the selected filters.")}</td></tr>}
+              {!tickets.length && <tr><td colSpan={Math.max(1, orderedTableColumns.length)} className="p-5 text-center text-slate-500">{localize(isEnglish, "لا توجد تذاكر مطابقة.", "No tickets match the selected filters.")}</td></tr>}
             </tbody>
           </ResizableTable>
         </div>
@@ -741,12 +844,12 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
       </section>
 
       <section className="space-y-4">
-        <h2 className="text-xl font-semibold">{localize(isEnglish, "إدارة الأدمنز والأداء", "Administrator Management and Performance")}</h2>
+        <h2 className="text-xl font-semibold">{localize(isEnglish, "إدارة المسؤولين والأداء", "Administrator Management and Performance")}</h2>
         {adminManagementPagination.pageItems.map((admin) => (
           <div key={admin.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
             <div>
               <p className="font-semibold">{admin.fullName}</p>
-              <p className="text-sm text-slate-500">{localize(isEnglish, `${admin.assignedTickets} تيكت مسند · متوسط الإغلاق ${admin.averageResolutionMinutes ?? "—"} دقيقة`, `${admin.assignedTickets} assigned tickets · average resolution ${admin.averageResolutionMinutes ?? "—"} minutes`)}</p>
+              <p className="text-sm text-slate-500">{localize(isEnglish, `${admin.assignedTickets} تذكرة مُسنَدة · متوسط الإغلاق ${admin.averageResolutionMinutes ?? "—"} دقيقة`, `${admin.assignedTickets} assigned tickets · average resolution ${admin.averageResolutionMinutes ?? "—"} minutes`)}</p>
             </div>
             <label className="flex items-center gap-2 text-sm">
               {localize(isEnglish, "الفرع", "Branch")}
@@ -757,7 +860,7 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
                     await authApi.assignAdminBranch(admin.id, event.target.value);
                     await load();
                   } catch {
-                    setError(localize(isEnglish, "تعذر تحديث فرع الأدمن.", "Unable to update the administrator's branch."));
+                    setError(localize(isEnglish, "تعذر تحديث فرع المسؤول.", "Unable to update the administrator's branch."));
                   }
                 }}
                 className="min-h-11 rounded-lg border border-slate-300 px-2 py-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
