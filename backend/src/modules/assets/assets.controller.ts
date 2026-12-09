@@ -64,6 +64,11 @@ export class AssetsController {
     return this.assetsService.options();
   }
 
+  @Get("branches")
+  branches() {
+    return this.assetsService.branches();
+  }
+
   @Post()
   create(
     @Req() request: AuthenticatedRequest,

@@ -1,8 +1,9 @@
 import { FormEvent, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { AssetEmployee, AssetType, assetsApi } from "../lib/api";
+import { AssetType, assetsApi } from "../lib/api";
 import { PageHeader } from "../components/Ui";
 import { useLanguage } from "../lib/locale";
+import { CpanelEmployeePicker } from "../components/CpanelEmployeePicker";
 
 const ASSET_TYPE_LABELS: Record<AssetType, string> = {
   PRINTER: "طابعة — PRN",
@@ -21,7 +22,7 @@ const ASSET_TYPE_LABELS_EN: Record<AssetType, string> = {
 };
 
 const ENGLISH_ERRORS: Record<string, string> = {
-  "تعذر تحميل الفروع والموظفين المسجلين.": "Could not load the saved branches and employees.",
+  "تعذر تحميل الفروع والموظفين المسجلين.": "Could not load the saved branches.",
   "تعذر تسجيل الجهاز. راجع البيانات وحاول مرة أخرى.": "Could not register the device. Check the information and try again.",
 };
 
@@ -32,11 +33,8 @@ export function AssetCreate() {
   const [type, setType] = useState<AssetType>("PRINTER");
   const [modelName, setModelName] = useState("");
   const [branches, setBranches] = useState<Array<{ name: string }>>([]);
-  const [employees, setEmployees] = useState<AssetEmployee[]>([]);
   const [branch, setBranch] = useState("");
   const [department, setDepartment] = useState("");
-  const [employeeId, setEmployeeId] = useState("");
-  const [isNewEmployee, setIsNewEmployee] = useState(false);
   const [employeeName, setEmployeeName] = useState("");
   const [employeeEmail, setEmployeeEmail] = useState("");
   const [optionsLoading, setOptionsLoading] = useState(true);
@@ -44,11 +42,10 @@ export function AssetCreate() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    assetsApi.options()
+    assetsApi.branches()
       .then(({ data }) => {
-        setBranches(data.branches);
-        setEmployees(data.employees);
-        setBranch(data.branches[0]?.name ?? "");
+        setBranches(data);
+        setBranch(data[0]?.name ?? "");
       })
       .catch(() => setError("تعذر تحميل الفروع والموظفين المسجلين."))
       .finally(() => setOptionsLoading(false));
@@ -64,11 +61,9 @@ export function AssetCreate() {
         modelName: modelName.trim(),
         branch,
         ...(department.trim() ? { department: department.trim() } : {}),
-        ...(employeeId
-          ? { employeeId }
-          : employeeName.trim() || employeeEmail.trim()
-            ? { employeeName: employeeName.trim(), employeeEmail: employeeEmail.trim() }
-            : {}),
+        ...(employeeEmail.trim()
+          ? { employeeName: employeeName.trim(), employeeEmail: employeeEmail.trim() }
+          : {}),
       });
       navigate(`/assets/${data.id}`, { state: { notice: "تم تسجيل الجهاز وإنشاء رقم وباركود فريد له. اطبع الملصق وثبته على الجهاز." } });
     } catch {
@@ -109,29 +104,16 @@ export function AssetCreate() {
           {t("الإدارة (اختياري)", "Department (optional)")}
           <input value={department} onChange={(event) => setDepartment(event.target.value)} maxLength={160} className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" />
         </label>
-        <label className="block text-sm font-medium">
-          {t("الموظف المسؤول (اختياري)", "Assigned employee (optional)")}
-          <select value={employeeId || (isNewEmployee ? "new" : "")} onChange={(event) => { setIsNewEmployee(event.target.value === "new"); setEmployeeId(event.target.value === "new" ? "" : event.target.value); setEmployeeName(""); setEmployeeEmail(""); }} className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">
-            <option value="">{t("بدون موظف مرتبط", "No employee assigned")}</option>
-            {employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.name}{employee.email ? ` — \u2066${employee.email}\u2069` : ""}</option>)}
-            <option value="new">{t("تسجيل موظف جديد", "Register a new employee")}</option>
-          </select>
-        </label>
-        {isNewEmployee && (
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="block text-sm font-medium">
-              {t("اسم الموظف", "Employee name")}
-              <input value={employeeName} onChange={(event) => setEmployeeName(event.target.value)} maxLength={160} className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" />
-            </label>
-            <label className="block text-sm font-medium">
-              {t("بريد الموظف", "Employee email")}
-              <input type="email" value={employeeEmail} onChange={(event) => setEmployeeEmail(event.target.value)} maxLength={254} className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" dir="ltr" />
-            </label>
-            <p className="text-xs text-slate-500 sm:col-span-2">{t("إدخال الاسم والبريد معًا يسجل الموظف لاستخدامه لاحقًا. إذا كان البريد مسجلًا، سيُربط بالسجل الموجود.", "Enter both a name and email to save this employee for future use. If the email is already registered, it will be linked to the existing employee.")}</p>
-          </div>
-        )}
+        <CpanelEmployeePicker
+          email={employeeEmail}
+          displayName={employeeName}
+          onChange={(email, displayName) => {
+            setEmployeeEmail(email);
+            setEmployeeName(displayName);
+          }}
+        />
         <div className="flex flex-wrap gap-3 border-t border-slate-100 pt-4">
-          <button type="submit" disabled={saving || optionsLoading || !branch || (isNewEmployee && (!employeeName.trim() || !employeeEmail.trim()))} className="inline-flex min-h-11 items-center justify-center rounded-xl bg-blue-700 px-5 py-2 text-center font-medium text-white transition hover:bg-blue-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-50">
+          <button type="submit" disabled={saving || optionsLoading || !branch || (Boolean(employeeEmail.trim()) && employeeName.trim().length < 2)} className="inline-flex min-h-11 items-center justify-center rounded-xl bg-blue-700 px-5 py-2 text-center font-medium text-white transition hover:bg-blue-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-50">
             {saving ? t("جارٍ التسجيل...", "Registering...") : t("إنشاء ID الجهاز", "Create device ID")}
           </button>
           <Link to="/assets" className="inline-flex min-h-11 items-center justify-center rounded-xl border border-slate-300 px-5 py-2 text-center text-slate-700 transition hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">{t("إلغاء", "Cancel")}</Link>

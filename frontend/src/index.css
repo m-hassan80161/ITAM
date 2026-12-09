@@ -324,6 +324,14 @@ html[dir="ltr"] .app-sidebar .border-r {
 
 .app-shell-content {
   margin-inline-start: 0;
+  min-height: 100dvh;
+}
+
+.app-page-container {
+  width: 100%;
+  min-height: 100dvh;
+  margin: 0;
+  padding: 20px;
 }
 
 .app-mobile-menu-button {
@@ -392,6 +400,43 @@ html[dir="ltr"] :where(.lucide-arrow-left, .lucide-arrow-right, .lucide-chevron-
 .ui-card,
 main :where(.rounded-lg.bg-white, .rounded-xl.bg-white) {
   color: var(--text);
+}
+
+.ui-resizable-frame {
+  position: relative;
+}
+
+.ui-resize-handle {
+  position: absolute;
+  inset-block-end: 0.125rem;
+  inset-inline-end: 0.125rem;
+  z-index: 4;
+  width: 1.75rem;
+  height: 1.75rem;
+  min-height: 1.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background-color: var(--surface);
+  background-image: radial-gradient(var(--neutral-500) 1px, transparent 1px);
+  background-position: center;
+  background-size: 5px 5px;
+  box-shadow: var(--shadow-sm);
+  cursor: nwse-resize;
+  touch-action: none;
+}
+
+.ui-resize-handle:hover {
+  border-color: var(--primary-500);
+  background-color: var(--primary-50);
+}
+
+.ui-resize-handle:focus-visible {
+  outline: 3px solid var(--primary-500);
+  outline-offset: 2px;
+}
+
+html[dir="rtl"] .ui-resize-handle {
+  cursor: nesw-resize;
 }
 
 .ui-empty-state,
@@ -509,6 +554,7 @@ main :where(.rounded-lg.bg-white, .rounded-xl.bg-white) {
   }
 
   .app-shell-content > main {
+    min-height: 0 !important;
     max-width: none !important;
     padding: 0 !important;
   }
