@@ -20,6 +20,8 @@ import { CreateTicketDto } from "./dto/create-ticket.dto";
 import { TicketQueryDto } from "./dto/ticket-query.dto";
 import { UpdateTicketDto } from "./dto/update-ticket.dto";
 import { RequestTransferDto } from "./dto/request-transfer.dto";
+import { TicketProgressQueryDto } from "./dto/ticket-progress-query.dto";
+import { TicketProgressUpdateDto } from "./dto/ticket-progress-update.dto";
 
 const ticketInclude = {
   requester: { select: { id: true, username: true, fullName: true } },
@@ -49,6 +51,11 @@ export class TicketsService {
 
   async createTicket(actor: AuthenticatedUser, dto: CreateTicketDto) {
     const branch = this.resolveCreateBranch(actor, dto.branch);
+    const branchExists = await this.prisma.branch.findUnique({
+      where: { name: branch },
+      select: { name: true },
+    });
+    if (!branchExists) throw new BadRequestException("Choose an existing branch");
     if (Boolean(dto.remoteSupportType) !== Boolean(dto.remoteSupportId?.trim())) {
       throw new BadRequestException("Choose a remote support type and provide its ID together");
     }
@@ -121,6 +128,7 @@ export class TicketsService {
           : dto.requesterPhone?.trim() || actor.phone,
         requesterLocation: supportCallTicket ? dto.requesterLocation?.trim() : undefined,
         branch,
+        originBranch: branch,
         departmentId: dto.departmentId?.trim(),
         remoteSupportType: dto.remoteSupportType,
         remoteSupportId: dto.remoteSupportId?.trim(),
@@ -146,14 +154,9 @@ export class TicketsService {
   }
 
   async listTickets(actor: AuthenticatedUser, query: TicketQueryDto) {
-    if (
-      query.branch &&
-      actor.role === UserRole.MANAGER &&
-      !actor.managedBranches.includes(query.branch)
-    ) {
-      throw new ForbiddenException("Branch is outside your managed branches");
-    }
-    const where = this.withFilters(this.scopeWhere(actor), query);
+    this.assertPersonalHistoryRole(actor, query);
+    const scope = query.personalHistory ? {} : this.scopeWhere(actor);
+    const where = this.withFilters(scope, query, actor);
     const [data, total] = await this.prisma.$transaction([
       this.prisma.ticket.findMany({
         where,
@@ -165,6 +168,84 @@ export class TicketsService {
       this.prisma.ticket.count({ where }),
     ]);
     return { data, total, skip: query.skip, take: query.take };
+  }
+
+  async listOpenQueue(actor: AuthenticatedUser, query: TicketQueryDto) {
+    this.assertSupportRole(actor);
+    if (query.branch) {
+      const branch = await this.prisma.branch.findUnique({
+        where: { name: query.branch },
+        select: { name: true },
+      });
+      if (!branch) throw new BadRequestException("Choose an existing branch");
+    }
+    const where: Prisma.TicketWhereInput = {
+      AND: [
+        { status: TicketStatus.OPEN, assignedAdminId: null },
+        ...(query.branch ? [{ branch: query.branch }] : []),
+        ...(query.priority ? [{ priority: query.priority }] : []),
+        ...(query.category ? [{ category: query.category }] : []),
+        { NOT: { transferRequests: { some: { status: "PENDING" } } } },
+      ],
+    };
+    const [data, total] = await this.prisma.$transaction([
+      this.prisma.ticket.findMany({
+        where,
+        skip: query.skip,
+        take: query.take,
+        orderBy: [{ ticketNumber: "desc" }, { id: "desc" }],
+        include: ticketInclude,
+      }),
+      this.prisma.ticket.count({ where }),
+    ]);
+    return { data, total, skip: query.skip, take: query.take };
+  }
+
+  async listProgressUpdates(
+    actor: AuthenticatedUser,
+    ticketId: string,
+    query: TicketProgressQueryDto,
+  ) {
+    this.assertSupportRole(actor);
+    const ticket = await this.requireTicket(ticketId);
+    this.assertCanAccessTicket(actor, ticket);
+    const where = { ticketId };
+    const [data, total] = await this.prisma.$transaction([
+      this.prisma.ticketProgressUpdate.findMany({
+        where,
+        skip: query.skip,
+        take: query.take,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      }),
+      this.prisma.ticketProgressUpdate.count({ where }),
+    ]);
+    return { data, total, skip: query.skip, take: query.take };
+  }
+
+  async addProgressUpdate(
+    actor: AuthenticatedUser,
+    ticketId: string,
+    dto: TicketProgressUpdateDto,
+  ) {
+    this.assertSupportRole(actor);
+    const ticket = await this.requireTicket(ticketId);
+    this.assertCanAccessTicket(actor, ticket);
+    const content = dto.content.trim();
+    if (!content) throw new BadRequestException("Progress update cannot be empty");
+    const update = await this.prisma.ticketProgressUpdate.create({
+      data: {
+        ticketId,
+        authorId: actor.id,
+        authorUsername: actor.username,
+        authorName: actor.fullName,
+        content,
+      },
+    });
+    await this.recordOperation(actor, "Ticket progress updated", {
+      ticketId,
+      progressUpdateId: update.id,
+    });
+    return update;
   }
 
   async getTicket(actor: AuthenticatedUser, ticketId: string) {
@@ -182,11 +263,10 @@ export class TicketsService {
     branch: string,
     query: TicketQueryDto,
   ) {
+    this.assertPersonalHistoryRole(actor, query);
     this.assertCanAccessBranch(actor, branch);
-    const scope = actor.role === UserRole.ADMIN
-      ? this.scopeWhere(actor)
-      : { branch };
-    const where = this.withFilters(scope, query);
+    const scope: Prisma.TicketWhereInput = query.personalHistory ? {} : { branch };
+    const where = this.withFilters(scope, query, actor);
     const [data, total] = await this.prisma.$transaction([
       this.prisma.ticket.findMany({
         where,
@@ -200,21 +280,27 @@ export class TicketsService {
     return { data, total, skip: query.skip, take: query.take };
   }
 
-  async getAdminDashboard(actor: AuthenticatedUser) {
-    const branch = actor.role === UserRole.SUPER_ADMIN
-      ? undefined
-      : actor.branch;
+  async listTicketBranches(actor: AuthenticatedUser) {
+    this.assertSupportRole(actor);
+    return this.prisma.branch.findMany({
+      orderBy: { name: "asc" },
+      select: { name: true },
+    });
+  }
+
+  async getAdminDashboard(actor: AuthenticatedUser, requestedBranch?: string) {
     if (actor.role !== UserRole.ADMIN && actor.role !== UserRole.SUPER_ADMIN) {
       throw new ForbiddenException("Admin access required");
     }
-    if (actor.role === UserRole.ADMIN && !branch) {
-      throw new ForbiddenException("Admin account has no assigned branch");
+    const branch = requestedBranch?.trim() || undefined;
+    if (branch) {
+      const branchExists = await this.prisma.branch.findUnique({
+        where: { name: branch },
+        select: { name: true },
+      });
+      if (!branchExists) throw new BadRequestException("Choose an existing branch");
     }
-    const where: Prisma.TicketWhereInput = branch
-      ? { OR: [{ branch, assignedAdminId: null }, { assignedAdminId: actor.id }] }
-      : actor.role === UserRole.SUPER_ADMIN
-        ? {}
-        : { branch: { in: actor.managedBranches } };
+    const where: Prisma.TicketWhereInput = branch ? { branch } : {};
     const [open, inProgress, waitingUser, high, urgent] = await Promise.all([
       this.prisma.ticket.count({ where: { ...where, status: TicketStatus.OPEN } }),
       this.prisma.ticket.count({ where: { ...where, status: TicketStatus.IN_PROGRESS } }),
@@ -366,7 +452,6 @@ export class TicketsService {
   ) {
     const ticket = await this.requireTicket(ticketId);
     if (actor.role === UserRole.ADMIN) {
-      this.assertCanAccessBranch(actor, ticket.branch);
       if (ticket.assignedAdminId && ticket.assignedAdminId !== actor.id) {
         throw new ForbiddenException("Only the ticket's current assignee or a manager can reassign it");
       }
@@ -394,13 +479,11 @@ export class TicketsService {
     if (
       !assignee ||
       assignee.role !== UserRole.ADMIN ||
-      (actor.role !== UserRole.SUPER_ADMIN && assignee.branch !== ticket.branch) ||
+      !assignee.branch ||
       !assignee.isActive
     ) {
       throw new BadRequestException(
-        actor.role === UserRole.SUPER_ADMIN
-          ? "Assignee must be an active admin"
-          : "Assignee must be an active admin for this ticket's branch",
+        "Assignee must be an active admin with an assigned branch",
       );
     }
     if (actor.role !== UserRole.ADMIN) {
@@ -467,6 +550,13 @@ export class TicketsService {
     if (actor.role === UserRole.ADMIN && assignee.id !== actor.id) {
       throw new ForbiddenException("Branch admins can claim tickets or request a transfer");
     }
+    if (
+      actor.role === UserRole.ADMIN &&
+      ticket.assignedAdminId === null &&
+      ticket.status !== TicketStatus.OPEN
+    ) {
+      throw new ConflictException("Only unassigned open tickets can be claimed");
+    }
     const assigned = await this.prisma.ticket.update({
       where: { id: ticketId },
       data: {
@@ -474,6 +564,9 @@ export class TicketsService {
         assignedAdminName: assignee.fullName,
         assignedAdminUsername: assignee.username,
         assignedAt: ticket.assignedAt ?? new Date(),
+        ...(actor.role === UserRole.ADMIN
+          ? { branch: assignee.branch }
+          : {}),
         status: ticket.status === TicketStatus.OPEN ? TicketStatus.IN_PROGRESS : undefined,
       },
       include: ticketInclude,
@@ -601,6 +694,7 @@ export class TicketsService {
       });
       if (!changed.count) throw new ConflictException("Transfer request has already been answered");
       if (approve) {
+        if (!actor.branch) throw new BadRequestException("Receiving admin has no assigned branch");
         await transaction.ticket.update({
           where: { id: transfer.ticketId },
           data: {
@@ -608,6 +702,7 @@ export class TicketsService {
             assignedAdminName: actor.fullName,
             assignedAdminUsername: actor.username,
             assignedAt: new Date(),
+            branch: actor.branch,
             status:
               transfer.ticket.status === TicketStatus.OPEN
                 ? TicketStatus.IN_PROGRESS
@@ -708,16 +803,9 @@ export class TicketsService {
 
   async getManagerDashboard(actor: AuthenticatedUser, query: TicketQueryDto) {
     this.assertManager(actor);
-    const where = this.withFilters(this.managerTicketWhere(actor), query);
-    const branches = actor.role === UserRole.SUPER_ADMIN ? undefined : actor.managedBranches;
+    this.assertPersonalHistoryRole(actor, query);
+    const where = this.withFilters(this.managerTicketWhere(), query, actor);
     const monthlyConditions: Prisma.Sql[] = [];
-    if (branches) {
-      monthlyConditions.push(
-        branches.length
-          ? Prisma.sql`"branch" IN (${Prisma.join(branches)})`
-          : Prisma.sql`FALSE`,
-      );
-    }
     if (query.branch) monthlyConditions.push(Prisma.sql`"branch" = ${query.branch}`);
     if (query.assignedAdminId) {
       monthlyConditions.push(Prisma.sql`"assignedAdminId" = ${query.assignedAdminId}`);
@@ -802,7 +890,6 @@ export class TicketsService {
           where: {
             role: UserRole.ADMIN,
             isActive: true,
-            ...(branches ? { branch: { in: branches } } : {}),
           },
           select: { id: true, username: true, fullName: true, branch: true },
           orderBy: [{ branch: "asc" }, { fullName: "asc" }],
@@ -975,7 +1062,7 @@ export class TicketsService {
     this.assertManager(actor);
     const rows = await this.prisma.ticket.groupBy({
       by: ["branch", "status"],
-      where: this.managerTicketWhere(actor),
+      where: this.managerTicketWhere(),
       _count: { _all: true },
       orderBy: [{ branch: "asc" }, { status: "asc" }],
     });
@@ -997,33 +1084,28 @@ export class TicketsService {
       case UserRole.SUPER_ADMIN:
         return {};
       case UserRole.MANAGER:
-        return { branch: { in: actor.managedBranches } };
+        return {};
       case UserRole.ADMIN:
-        if (!actor.branch) throw new ForbiddenException("Admin account has no assigned branch");
-        return {
-          OR: [
-            { assignedAdminId: actor.id },
-            { branch: actor.branch, assignedAdminId: null },
-          ],
-        };
+        return {};
       case UserRole.EMPLOYEE:
         return { requesterId: actor.id };
     }
   }
 
-  private managerTicketWhere(actor: AuthenticatedUser): Prisma.TicketWhereInput {
-    if (actor.role === UserRole.SUPER_ADMIN) return {};
-    return { branch: { in: actor.managedBranches } };
+  private managerTicketWhere(): Prisma.TicketWhereInput {
+    return {};
   }
 
   private withFilters(
     scope: Prisma.TicketWhereInput,
     query: TicketQueryDto,
+    actor: AuthenticatedUser,
   ): Prisma.TicketWhereInput {
+    const closedStatuses = { in: [TicketStatus.RESOLVED, TicketStatus.CLOSED] };
     const filters: Prisma.TicketWhereInput = {
-      ...(query.branch ? { branch: query.branch } : {}),
+      ...(!query.personalHistory && query.branch ? { branch: query.branch } : {}),
       ...(query.assignedAdminId ? { assignedAdminId: query.assignedAdminId } : {}),
-      ...(query.status
+      ...(!query.personalHistory && query.status
         ? {
             status: query.status === TicketStatus.CLOSED
               ? { in: [TicketStatus.RESOLVED, TicketStatus.CLOSED] }
@@ -1045,7 +1127,9 @@ export class TicketsService {
       AND: [
         scope,
         filters,
-        ...(query.closed === undefined
+        ...(query.personalHistory
+          ? [{ resolvedById: actor.id }, { status: closedStatuses }]
+          : query.closed === undefined
           ? []
           : [{
               status: query.closed
@@ -1078,17 +1162,19 @@ export class TicketsService {
 
   private resolveCreateBranch(actor: AuthenticatedUser, requestedBranch?: string) {
     const branch = requestedBranch?.trim();
-    if (actor.role === UserRole.EMPLOYEE || actor.role === UserRole.ADMIN) {
+    if (actor.role === UserRole.EMPLOYEE) {
       if (!actor.branch) throw new ForbiddenException("Account has no assigned branch");
       if (branch && branch !== actor.branch) {
         throw new ForbiddenException("Tickets can only be created for your assigned branch");
       }
       return actor.branch;
     }
-    if (!branch) throw new BadRequestException("Branch is required");
-    if (actor.role === UserRole.MANAGER && !actor.managedBranches.includes(branch)) {
-      throw new ForbiddenException("Branch is outside your managed branches");
+    if (actor.role === UserRole.ADMIN) {
+      const selectedBranch = branch || actor.branch;
+      if (!selectedBranch) throw new BadRequestException("Branch is required");
+      return selectedBranch;
     }
+    if (!branch) throw new BadRequestException("Branch is required");
     return branch;
   }
 
@@ -1098,10 +1184,6 @@ export class TicketsService {
   ) {
     if (ticket.requesterId === actor.id) return;
     if (actor.role === UserRole.ADMIN) {
-      if (ticket.assignedAdminId === actor.id) return;
-      if (ticket.assignedAdminId !== null && ticket.assignedAdminId !== undefined) {
-        throw new ForbiddenException("Ticket is assigned to another admin");
-      }
       this.assertCanAccessBranch(actor, ticket.branch);
       return;
     }
@@ -1119,10 +1201,9 @@ export class TicketsService {
     this.assertCanManageBranch(actor, ticket.branch);
   }
 
-  private assertCanAccessBranch(actor: AuthenticatedUser, branch: string) {
+  private assertCanAccessBranch(actor: AuthenticatedUser, _branch: string) {
     if (actor.role === UserRole.SUPER_ADMIN) return;
-    if (actor.role === UserRole.ADMIN && actor.branch === branch) return;
-    if (actor.role === UserRole.MANAGER && actor.managedBranches.includes(branch)) return;
+    if (actor.role === UserRole.ADMIN || actor.role === UserRole.MANAGER) return;
     throw new ForbiddenException("Ticket is outside your access scope");
   }
 
@@ -1136,6 +1217,26 @@ export class TicketsService {
   private assertManager(actor: AuthenticatedUser) {
     if (actor.role !== UserRole.MANAGER && actor.role !== UserRole.SUPER_ADMIN) {
       throw new ForbiddenException("Manager access required");
+    }
+  }
+
+  private assertSupportRole(actor: AuthenticatedUser) {
+    if (
+      actor.role !== UserRole.ADMIN &&
+      actor.role !== UserRole.MANAGER &&
+      actor.role !== UserRole.SUPER_ADMIN
+    ) {
+      throw new ForbiddenException("Support staff access required");
+    }
+  }
+
+  private assertPersonalHistoryRole(actor: AuthenticatedUser, query: TicketQueryDto) {
+    if (
+      query.personalHistory &&
+      actor.role !== UserRole.ADMIN &&
+      actor.role !== UserRole.MANAGER
+    ) {
+      throw new ForbiddenException("Personal closed-ticket history is available to administrators and managers");
     }
   }
 }

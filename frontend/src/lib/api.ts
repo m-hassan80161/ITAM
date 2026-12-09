@@ -196,6 +196,7 @@ export interface Ticket {
   requesterEmail: string | null;
   requesterPhone: string | null;
   requesterLocation: string | null;
+  originBranch: string;
   requesterUsername: string;
   requester: Pick<AppUser, "id" | "username" | "fullName"> | null;
   assignedAdminId: string | null;
@@ -241,6 +242,23 @@ export interface KnowledgeArticle {
 export interface TicketList {
   data: Ticket[];
   total: number;
+}
+
+export interface TicketProgressUpdate {
+  id: string;
+  ticketId: string;
+  authorId: string | null;
+  authorUsername: string;
+  authorName: string;
+  content: string;
+  createdAt: string;
+}
+
+export interface TicketProgressList {
+  data: TicketProgressUpdate[];
+  total: number;
+  skip: number;
+  take: number;
 }
 
 export interface ManagerDashboardData {

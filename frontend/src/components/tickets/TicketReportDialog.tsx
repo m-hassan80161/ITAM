@@ -158,6 +158,7 @@ function createReportHtml(tickets: Ticket[], filters: string[], generatedBy: str
       <td>${escapeHtml(ticket.title)}</td>
       <td>${escapeHtml(ticket.requester?.fullName ?? ticket.requesterName)}</td>
       <td>${escapeHtml(ticket.branch)}</td>
+      <td>${escapeHtml(ticket.originBranch)}</td>
       <td>${escapeHtml(localize(isEnglish, ...statusLabels[ticket.status]))}</td>
       <td>${escapeHtml(localize(isEnglish, ...priorityLabels[ticket.priority]))}</td>
       <td>${escapeHtml(localize(isEnglish, ...categoryLabels[ticket.category]))}</td>
@@ -175,14 +176,14 @@ function createReportHtml(tickets: Ticket[], filters: string[], generatedBy: str
     return `<section class="chart"><h2>${escapeHtml(chart.title)}</h2>${items}</section>`;
   }).join("");
   const generatedAt = formatReportDate(new Date().toISOString(), isEnglish);
-  const title = localize(isEnglish, "تقرير التيكتس", "Ticket Report");
+  const title = localize(isEnglish, "تقرير التذاكر", "Ticket Report");
   const summaryLabels = isEnglish
     ? ["Total tickets", "Resolved / closed", "Urgent tickets"]
-    : ["إجمالي التيكتس", "تم الحل / مغلقة", "تيكتس عاجلة"];
+    : ["إجمالي التذاكر", "تم الحل / مغلقة", "تذاكر عاجلة"];
   const filtersMarkup = filters.map((filter) => `<li>${escapeHtml(filter)}</li>`).join("");
   const tableHeaders = isEnglish
-    ? ["Ticket ID", "Title", "Requester", "Branch", "Status", "Priority", "Category", "Assigned to", "Created at", "Closed at"]
-    : ["رقم التيكت", "العنوان", "مقدم الطلب", "الفرع", "الحالة", "الأولوية", "التصنيف", "المسؤول", "تاريخ الإنشاء", "تاريخ الإغلاق"];
+    ? ["Ticket ID", "Title", "Requester", "Current branch", "Origin branch", "Status", "Priority", "Category", "Assigned to", "Created at", "Closed at"]
+    : ["رقم التذكرة", "العنوان", "مقدم الطلب", "فرع المعالجة", "الفرع الأصلي", "الحالة", "الأولوية", "التصنيف", "المسؤول", "تاريخ الإنشاء", "تاريخ الإغلاق"];
 
   return `<!doctype html>
 <html lang="${isEnglish ? "en" : "ar"}" dir="${isEnglish ? "ltr" : "rtl"}">
@@ -224,7 +225,7 @@ function createReportHtml(tickets: Ticket[], filters: string[], generatedBy: str
   </section>
   <h2>${escapeHtml(localize(isEnglish, "الفلاتر المطبقة", "Applied filters"))}</h2><ul>${filtersMarkup}</ul>
   <div class="charts">${chartMarkup}</div>
-  <h2>${escapeHtml(localize(isEnglish, "تفاصيل التيكتس", "Ticket details"))} (${tickets.length})</h2>
+  <h2>${escapeHtml(localize(isEnglish, "تفاصيل التذاكر", "Ticket details"))} (${tickets.length})</h2>
   <table><thead><tr>${tableHeaders.map((header) => `<th>${escapeHtml(header)}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table>
   <footer class="muted">${escapeHtml(title)} · ${escapeHtml(generatedAt)}</footer>
 </body>
@@ -242,14 +243,15 @@ function downloadFile(contents: string, mimeType: string, fileName: string) {
 
 function downloadCsv(tickets: Ticket[], isEnglish: boolean) {
   const headers = isEnglish
-    ? ["Ticket ID", "Title", "Requester", "Requester username", "Branch", "Department", "Status", "Priority", "Category", "Assigned administrator", "Created at", "Resolved at", "Closed at"]
-    : ["رقم التيكت", "العنوان", "مقدم الطلب", "اسم المستخدم", "الفرع", "القسم", "الحالة", "الأولوية", "التصنيف", "المسؤول", "تاريخ الإنشاء", "تاريخ الحل", "تاريخ الإغلاق"];
+    ? ["Ticket ID", "Title", "Requester", "Requester username", "Current branch", "Origin branch", "Department", "Status", "Priority", "Category", "Assigned administrator", "Created at", "Resolved at", "Closed at"]
+    : ["رقم التذكرة", "العنوان", "مقدم الطلب", "اسم المستخدم", "فرع المعالجة", "الفرع الأصلي", "القسم", "الحالة", "الأولوية", "التصنيف", "المسؤول", "تاريخ الإنشاء", "تاريخ الحل", "تاريخ الإغلاق"];
   const rows = tickets.map((ticket) => [
     formatTicketCode(ticket.ticketNumber),
     ticket.title,
     ticket.requester?.fullName ?? ticket.requesterName,
     ticket.requester?.username ?? ticket.requesterUsername,
     ticket.branch,
+    ticket.originBranch,
     ticket.department,
     localize(isEnglish, ...statusLabels[ticket.status]),
     localize(isEnglish, ...priorityLabels[ticket.priority]),
@@ -334,8 +336,8 @@ export function TicketReportDialog({
   );
 
   const columnHeaders = isEnglish
-    ? ["Ticket ID", "Title", "Requester", "Branch", "Status", "Priority", "Category", "Assigned to", "Created at", "Closed at"]
-    : ["رقم التيكت", "العنوان", "مقدم الطلب", "الفرع", "الحالة", "الأولوية", "التصنيف", "المسؤول", "تاريخ الإنشاء", "تاريخ الإغلاق"];
+    ? ["Ticket ID", "Title", "Requester", "Current branch", "Origin branch", "Status", "Priority", "Category", "Assigned to", "Created at", "Closed at"]
+    : ["رقم التذكرة", "العنوان", "مقدم الطلب", "فرع المعالجة", "الفرع الأصلي", "الحالة", "الأولوية", "التصنيف", "المسؤول", "تاريخ الإنشاء", "تاريخ الإغلاق"];
 
   const handlePrint = () => {
     setPrintError(!printReport(html));
@@ -353,7 +355,7 @@ export function TicketReportDialog({
           <header className="flex items-start justify-between gap-4 border-b border-slate-200 bg-white px-4 py-4 sm:px-6">
             <div>
               <Dialog.Title className="text-xl font-bold text-slate-900">
-                {localize(isEnglish, "تقرير التيكتس", "Ticket report")}
+                {localize(isEnglish, "تقرير التذاكر", "Ticket report")}
               </Dialog.Title>
               <Dialog.Description id="ticket-report-description" className="mt-1 text-sm text-slate-600">
                 {localize(isEnglish, "إحصائيات وتفاصيل كل النتائج المطابقة للفلاتر الحالية.", "Charts and details for every ticket matching the current filters.")}
@@ -375,9 +377,9 @@ export function TicketReportDialog({
               <section className="print-report space-y-5" aria-label={localize(isEnglish, "محتوى التقرير", "Report content")}>
                 <div className="grid gap-3 sm:grid-cols-3">
                   {[
-                    [localize(isEnglish, "إجمالي التيكتس", "Total tickets"), tickets.length],
+                    [localize(isEnglish, "إجمالي التذاكر", "Total tickets"), tickets.length],
                     [localize(isEnglish, "تم الحل أو الإغلاق", "Resolved or closed"), resolvedCount],
-                    [localize(isEnglish, "تيكتس عاجلة", "Urgent tickets"), urgentCount],
+                    [localize(isEnglish, "تذاكر عاجلة", "Urgent tickets"), urgentCount],
                   ].map(([label, value]) => (
                     <div key={label} className="rounded-xl border border-slate-200 bg-white p-4">
                       <p className="text-sm text-slate-600">{label}</p>
@@ -402,11 +404,11 @@ export function TicketReportDialog({
                 <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
                   <div className="border-b border-slate-200 px-4 py-3">
                     <h3 className="font-semibold">
-                      {localize(isEnglish, "تفاصيل التيكتس", "Ticket details")} ({tickets.length})
+                      {localize(isEnglish, "تفاصيل التذاكر", "Ticket details")} ({tickets.length})
                     </h3>
                   </div>
                   <div className="overflow-x-auto">
-                    <table className="w-full min-w-[1050px] border-collapse text-start text-sm">
+                    <table className="w-full min-w-[1180px] border-collapse text-start text-sm">
                       <thead className="bg-indigo-50 text-slate-800">
                         <tr>{columnHeaders.map((header) => <th key={header} className="whitespace-nowrap border-b border-slate-200 p-3 font-semibold">{header}</th>)}</tr>
                       </thead>
@@ -417,6 +419,7 @@ export function TicketReportDialog({
                             <td className="max-w-64 p-3">{ticket.title}</td>
                             <td className="p-3">{ticket.requester?.fullName ?? ticket.requesterName}</td>
                             <td className="p-3">{ticket.branch}</td>
+                            <td className="p-3">{ticket.originBranch}</td>
                             <td className="whitespace-nowrap p-3">{localize(isEnglish, ...statusLabels[ticket.status])}</td>
                             <td className="whitespace-nowrap p-3">{localize(isEnglish, ...priorityLabels[ticket.priority])}</td>
                             <td className="whitespace-nowrap p-3">{localize(isEnglish, ...categoryLabels[ticket.category])}</td>

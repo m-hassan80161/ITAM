@@ -56,6 +56,11 @@ export class TicketQueryDto {
   closed?: boolean;
 
   @IsOptional()
+  @Transform(({ value }) => value === "true" ? true : value === "false" ? false : value)
+  @IsBoolean()
+  personalHistory?: boolean;
+
+  @IsOptional()
   @IsEnum(TicketSortField)
   sortBy: TicketSortField = TicketSortField.TICKET_NUMBER;
 

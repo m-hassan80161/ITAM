@@ -180,6 +180,7 @@ model AdminAccount {
   knowledgeArticles        KnowledgeArticle[]      @relation("KnowledgeArticleAuthor")
   transferRequestsSent     TicketTransferRequest[] @relation("TicketTransferRequester")
   transferRequestsReceived TicketTransferRequest[] @relation("TicketTransferRecipient")
+  ticketProgressUpdates    TicketProgressUpdate[] @relation("TicketProgressAuthor")
   trackedAssetsCreated     TrackedAsset[]          @relation("TrackedAssetCreator")
   ownedDevices             Device[]                @relation("DeviceOwner")
   assetLocationChanges     AssetLocationHistory[]  @relation("AssetLocationChanger")
@@ -641,6 +642,7 @@ model Ticket {
   requesterPhone        String?
   requesterLocation     String?
   branch                String
+  originBranch          String
   departmentId          String?
   remoteSupportType     RemoteSupportType?
   remoteSupportId       String?
@@ -655,6 +657,7 @@ model Ticket {
   attachments           TicketAttachment[]
   comments              TicketComment[]
   transferRequests      TicketTransferRequest[]
+  progressUpdates       TicketProgressUpdate[]
   createdAt             DateTime                @default(now())
   updatedAt             DateTime                @updatedAt
   resolvedAt            DateTime?
@@ -669,6 +672,7 @@ model Ticket {
   @@index([managerId])
   @@index([status])
   @@index([branch])
+  @@index([status, assignedAdminId, branch, ticketNumber])
 }
 
 enum TicketTransferRequestStatus {
@@ -725,6 +729,21 @@ model TicketComment {
   createdAt      DateTime      @default(now())
 
   @@index([ticketId])
+  @@index([authorId])
+}
+
+model TicketProgressUpdate {
+  id             String        @id @default(uuid())
+  ticketId       String
+  ticket         Ticket        @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  authorId       String?
+  author         AdminAccount? @relation("TicketProgressAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+  authorUsername String
+  authorName     String
+  content        String
+  createdAt      DateTime      @default(now())
+
+  @@index([ticketId, createdAt, id])
   @@index([authorId])
 }
 
