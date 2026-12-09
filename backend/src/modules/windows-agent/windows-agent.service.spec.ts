@@ -134,6 +134,68 @@ describe("WindowsAgentService", () => {
     expect(result.map((agent) => agent.online)).toEqual([true, false, false]);
   });
 
+  it("marks an installation as failed after it has been stuck for more than 15 minutes", async () => {
+    const staleInstall = {
+      id: "stale-agent",
+      computerName: "STALE-PC",
+      isEnabled: true,
+      lastSeenAt: new Date(),
+      updateStatus: "INSTALLING",
+      updateTargetVersion: "1.1.5",
+      updateMessage: "Windows Installer is starting.",
+      updateStatusAt: new Date(Date.now() - 16 * 60_000),
+      agentVersion: "1.1.4",
+    };
+    findAgents.mockResolvedValue([staleInstall]);
+
+    const result = await service.listAgents();
+
+    expect(updateAgents).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        id: "stale-agent",
+        updateStatus: "INSTALLING",
+        updateTargetVersion: "1.1.5",
+        updateStatusAt: { lt: expect.any(Date) },
+      }),
+      data: expect.objectContaining({
+        updateStatus: "FAILED",
+        updateMessage: expect.stringContaining("install-1.1.5.log"),
+      }),
+    }));
+    expect(result[0]).toEqual(expect.objectContaining({
+      updateStatus: "FAILED",
+      updateTargetVersion: "1.1.5",
+      updateMessage: expect.stringContaining("install-1.1.5.log"),
+    }));
+    expect(agentUpdateEvent).toHaveBeenCalledWith(
+      "stale-agent",
+      "STALE-PC",
+      "FAILED",
+      "1.1.5",
+      expect.stringContaining("install-1.1.5.log"),
+    );
+  });
+
+  it("keeps a recent installation in progress", async () => {
+    findAgents.mockResolvedValue([{
+      id: "recent-agent",
+      computerName: "RECENT-PC",
+      isEnabled: true,
+      lastSeenAt: new Date(),
+      updateStatus: "INSTALLING",
+      updateTargetVersion: "1.1.5",
+      updateMessage: "Windows Installer is starting.",
+      updateStatusAt: new Date(Date.now() - 5 * 60_000),
+      agentVersion: "1.1.4",
+    }]);
+
+    const result = await service.listAgents();
+
+    expect(result[0].updateStatus).toBe("INSTALLING");
+    expect(updateAgents).not.toHaveBeenCalled();
+    expect(agentUpdateEvent).not.toHaveBeenCalled();
+  });
+
   it("deletes an old release package only after password and active-install checks", async () => {
     const version = "1.0.1";
     const storagePath = join(releaseDirectory, `${version}-package.msi`);

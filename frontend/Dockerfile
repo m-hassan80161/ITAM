@@ -1,5 +1,6 @@
 FROM node:24-slim AS build
 WORKDIR /app
+ARG APT_REFRESH
 RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 COPY package*.json ./
 RUN npm ci
@@ -11,6 +12,7 @@ RUN npm run build
 FROM node:24-slim
 
 WORKDIR /app
+ARG APT_REFRESH
 RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 COPY --from=build /app/dist /app/dist

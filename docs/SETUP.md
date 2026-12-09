@@ -34,6 +34,10 @@ maintenance and location history concise; full history, maintenance invoices,
 and condition photos are available on the asset detail page. Each photo
 records its upload time and a snapshot of the asset's branch, administration,
 and linked employee.
+Administrators can assign a PC or laptop to one active employee account.
+Employees can view their assigned computers and tracked assets linked to the
+same login email on **My Devices & Equipment**; installed-software records stay
+available only in the administrative inventory.
 Search accepts keyboard-wedge USB scanners and includes an in-browser camera
 scanner for Code 128 labels. Camera access requires browser permission and a
 secure context (HTTPS, or localhost during local development).
@@ -273,19 +277,11 @@ used by the deploy workflow. The deploy workflow writes them to the
 server-side `.env`; keep this file restricted and do not publish SMTP
 credentials or signing keys.
 
-## Inventory collection
+## Windows Agent inventory collection
 
-The PowerShell collector reports hardware/software snapshots to
-`POST /api/v1/inventory`. Continue to deploy
-[`scripts/Collect-Inventory.ps1`](../scripts/Collect-Inventory.ps1) to
-workstations as appropriate while evaluating the new agent. The existing
-PowerShell endpoint and its computer-name identity are unchanged.
-
-### New Windows Agent (parallel rollout)
-
-The new .NET 10 Worker Service is isolated from the PowerShell collector. It
-registers a stable installation ID, records active MAC addresses as the
-device lookup identity, and sends a lightweight heartbeat every minute. The
+The .NET 10 Worker Service registers a stable installation ID, records active
+MAC addresses as the device lookup identity, and sends a lightweight heartbeat
+every minute. The
 full hardware/software snapshot is sent at enrollment and only again when an
 administrator requests an on-demand scan. The dashboard considers a device
 online when its last heartbeat was within five minutes. Hardware/software
@@ -293,10 +289,12 @@ snapshots include CPU, motherboard, memory, logical disks, and machine-wide
 installed software; the signed-in user and Windows domain are also reported.
 
 Apply the additive `20261123150000_windows_agent_platform` Prisma migration
-before enabling the new agent endpoints. Back up PostgreSQL first and use
-`prisma migrate deploy`; do not use `db push` or reset the database. The new
-agent records are stored in dedicated tables and do not rewrite or merge
-existing `Device` rows, so PowerShell and Windows Agent can run in parallel.
+before enabling the Agent endpoints. Back up PostgreSQL first and use
+`prisma migrate deploy`; do not use `db push` or reset the database. Agent
+enrollment and status records are stored in dedicated tables. Its inventory
+snapshots are written through the shared inventory service to the existing
+device and hardware tables. Historical inventory is retained; no migration
+deletes or rewrites existing device records.
 
 Generate a dedicated RSA release-signing key pair outside the repository. Keep
 the private key offline or in a restricted release system; configure the
@@ -395,13 +393,18 @@ unauthenticated re-enrollment from replacing an existing agent credential.
 The admin console can disable an agent and reject its credential.
 
 On enrollment and when an administrator requests a scan, the Agent writes its
-complete inventory to the same device, hardware, disk, and installed-software
-tables used by the PowerShell collector. The inventory page provides **Scan for
+complete inventory to the device, hardware, disk, and installed-software
+tables. The inventory page provides **Scan for
 all** and **Scan selected** controls for enabled Agents. Offline Agents keep the
 request until they reconnect; batch scans are staggered over up to 15 minutes
 to reduce network load. Apply the checked-in Prisma migrations before deploying
 the backend update. New builds identify laptop/PC form factor and report
 physical disk model type, serial number, capacity, and free space.
+
+If an update remains in **Installing** for more than 15 minutes without the
+Agent reporting its new version, the device status changes to **Failed**.
+Inspect `C:\ProgramData\ITAM\WindowsAgent\updates\install-<version>.log` on
+that device to find the Windows Installer error.
 
 Set an Agent management password in the web console before changing the
 installed server URL. The password is stored as a salted scrypt hash and is
@@ -491,23 +494,25 @@ control. Authenticode-signing the MSI
 with your organization’s Windows code-signing certificate is also recommended.
 
 The MSI installer itself is a Windows artifact and must be built and tested on
-a Windows machine before rollout. Begin with a small pilot group; leave the
-PowerShell collector deployed until the new agent’s inventory and updates are
-verified. The new agent does not execute remote commands.
+a Windows machine before rollout. Verify Agent inventory and update reporting
+on the production device list after deployment. The Agent does not execute
+remote commands.
 
 ## cPanel Mails
 
-The admin navigation contains **cPanel Mails**, a searchable registry used
-when opening support tickets. Support admins can add an email address while
-entering a ticket, search saved records by email, domain, or hosting account,
-and delete a saved registry entry. Deleting an entry does not delete the real
-mailbox or the related internal user account. The registry does not connect to
-cPanel or change mailbox credentials.
+The admin navigation contains **cPanel Mails**, an internal email and display
+name registry used for asset/device assignments and support tickets. Admins can
+search the registry by email prefix, add an email with its display name, import
+addresses, and delete saved entries. Device assignments still require an
+active employee account in the applicable branch. Deleting a registry entry
+does not delete the real mailbox or the related internal user account. The
+registry does not connect to cPanel or change mailbox credentials.
 The existing `CpanelAccount` data and its historical relation to any internal
-account are retained. Historical cPanel accounts no longer authenticate with
-mailbox passwords. An active legacy employee account without a local password
-can be claimed through email verification; its employee role and an existing
-assigned branch are preserved.
+account are retained; the `displayName` column is populated from linked
+internal-account names where available. Historical cPanel accounts no longer
+authenticate with mailbox passwords. An active legacy employee account
+without a local password can be claimed through email verification; its
+employee role and an existing assigned branch are preserved.
 
 ## Database migrations and production deployment
 
@@ -550,7 +555,6 @@ changes.
 - `POST /api/v1/auth/registration/code` — Request an email verification code.
 - `POST /api/v1/auth/registration/complete` — Verify the code and create an
   `EMPLOYEE` account.
-- `POST /api/v1/inventory` — Ingest a device inventory snapshot.
 - `POST /api/v1/windows-agent/enroll` — One-time-token enrollment for the new
   Windows Agent.
 - `/api/v1/windows-agent/heartbeat` — Per-agent authenticated heartbeat and
@@ -603,7 +607,7 @@ Active Directory and onboarding endpoints are not registered.
 | Registration does not send a code | SMTP settings, relay connectivity, backend logs, and `EMAIL_VERIFICATION_SECRET`. |
 | No branch is available in signup | Sign in as super administrator and create a branch. |
 | A code is rejected | Confirm it is for the same email, not expired, and entered within the five-attempt limit. Request a replacement after the resend delay. |
-| Inventory agent receives an error | Validate the collector payload and inspect `docker logs itam_backend`. |
+| Windows Agent inventory receives an error | Check the Agent update/scan status and inspect `docker logs itam_backend`. |
 | API cannot reach PostgreSQL | Check Compose health and `DATABASE_URL`. |
 | Existing cPanel account cannot log in | cPanel passwords are no longer used. Claim eligible legacy employee accounts with email verification. |
 

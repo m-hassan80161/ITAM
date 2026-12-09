@@ -123,6 +123,17 @@ export class AuthController {
     return this.cpanelArchiveService.listAccounts(request.user, prefix, search);
   }
 
+  @Get("cpanel/assignment-emails")
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
+  searchCpanelAssignmentEmails(
+    @Req() request: AuthenticatedRequest,
+    @Query("search") search?: string,
+  ) {
+    if (!request.user) throw new UnauthorizedException("Authentication required");
+    return this.cpanelArchiveService.searchAssignmentEmails(request.user, search);
+  }
+
   @Post("cpanel/accounts")
   @UseGuards(RolesGuard)
   @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
@@ -131,7 +142,7 @@ export class AuthController {
     @Body() dto: CreateCpanelAccountDto,
   ) {
     if (!request.user) throw new UnauthorizedException("Authentication required");
-    return this.cpanelArchiveService.addAccount(request.user, dto.email);
+    return this.cpanelArchiveService.addAccount(request.user, dto.email, dto.displayName);
   }
 
   @Post("cpanel/accounts/import")

@@ -5,8 +5,10 @@ support tickets, user accounts, and application logs.
 
 ## Current features
 
-- **Inventory:** Windows PowerShell collection of hardware and installed
-  software, device details, manual component records, and change history.
+- **Inventory:** Windows Agent collection of hardware and installed software,
+  device details, manual component records, change history, and employee
+  assignments for PCs and laptops. Employees can view their assigned computers
+  and assets without seeing installed-software inventory.
 - **Accounts:** Local password login and self-registration with an email
   verification code. Every self-registered account is created as an
   `EMPLOYEE`; administrators manage branches and elevated roles.
@@ -17,10 +19,10 @@ support tickets, user accounts, and application logs.
   filters, monthly totals, repeated problems, and branch/admin rankings.
 - **Knowledge base:** Searchable problem-and-solution articles for support staff
   with PDF, image, and MP4/WebM video attachments (25 MB per file).
-- **cPanel Mails:** Searchable email registry for assisted ticket creation.
-  New email addresses can be saved for future selection, searched, and removed
-  from the registry; no cPanel synchronization, mailbox-password login,
-  linking, or provisioning is active.
+- **cPanel Mails:** Searchable email and display-name registry for asset/device
+  assignments and assisted ticket creation. New records can be saved for future
+  selection, searched, imported, and removed; this does not provision real
+  mailboxes or enable cPanel synchronization or mailbox-password login.
 
 Active Directory synchronization, LDAP integration, and AD-based onboarding
 have been removed. Legacy cPanel, AD, and onboarding database records remain
@@ -34,8 +36,7 @@ in place; the current migrations do not drop those historical tables.
 | Backend | NestJS, Express, Prisma |
 | Database | PostgreSQL |
 | Deployment | Docker Compose, Nginx |
-| Legacy device collection | PowerShell |
-| New Windows Agent | .NET 10 Worker Service, Windows MSI |
+| Device collection | .NET 10 Windows Agent Worker Service, Windows MSI |
 | Signup email | SMTP |
 
 ## Quick start
@@ -88,7 +89,6 @@ values as deployment secrets; never commit `.env`.
 - `GET /api/v1/auth/registration/branches`
 - `POST /api/v1/auth/registration/code`
 - `POST /api/v1/auth/registration/complete`
-- `POST /api/v1/inventory` — PowerShell agent ingestion
 - `/api/v1/windows-agent` — one-time enrollment and per-agent authenticated
   heartbeat/release downloads
 - `/api/v1/agent-management` — admin-only agent status and signed update
@@ -111,10 +111,8 @@ assigned branch is preserved.
 
 ## Device management
 
-The legacy PowerShell collector is in
-[`scripts/Collect-Inventory.ps1`](./scripts/Collect-Inventory.ps1); its reports
-remain keyed by computer name. The new Windows Agent is a separate .NET
-service keyed by a stable install identity and indexed by its MAC addresses.
-The two systems can run in parallel while the new agent is piloted. Admins can
-inspect hardware/software snapshots, maintain manually managed peripherals,
-and review the component change history.
+Windows device inventory is collected by the .NET Windows Agent, which uses a
+stable installation identity and indexed MAC addresses. The backend retains
+historical device records; the retired PowerShell ingestion endpoint is no
+longer available. Admins can inspect hardware/software snapshots, maintain
+manually managed peripherals, and review the component change history.

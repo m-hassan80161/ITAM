@@ -72,7 +72,7 @@ export function Navigation({ user, loggingOut, onLogout }: NavigationProps) {
         data-open={mobileMenuOpen}
         className="app-sidebar fixed inset-y-0 flex w-64 flex-col bg-blue-950 text-white shadow-xl transition-transform duration-200"
       >
-        <Link to={canMonitor || isAdmin ? "/manager/dashboard" : "/tickets"} onClick={closeMobileMenu} className="border-b border-blue-800 px-5 py-6 text-lg font-bold text-white hover:bg-blue-900">
+        <Link to={canMonitor || isAdmin ? "/manager/dashboard" : isEmployee ? "/my-equipment" : "/tickets"} onClick={closeMobileMenu} className="border-b border-blue-800 px-5 py-6 text-lg font-bold text-white hover:bg-blue-900">
           IT Asset Platform
         </Link>
         <div className="border-b border-blue-800 px-4 py-3">
@@ -117,6 +117,17 @@ export function Navigation({ user, loggingOut, onLogout }: NavigationProps) {
             <NavLink to="/knowledge-base" onClick={closeMobileMenu} className={navLinkClass}>
               <BookOpen className="h-4 w-4 shrink-0" /> {isEnglish ? "Knowledge base" : "قاعدة المعرفة"}
             </NavLink>
+          )}
+
+          {isEmployee && (
+            <>
+              <NavLink to="/my-equipment" onClick={closeMobileMenu} className={navLinkClass}>
+                {isEnglish ? "My devices & equipment" : "أجهزتي ومعداتي"}
+              </NavLink>
+              <NavLink to="/tickets" onClick={closeMobileMenu} className={navLinkClass}>
+                {isEnglish ? "My tickets" : "طلباتي"}
+              </NavLink>
+            </>
           )}
 
           {isAdmin && (

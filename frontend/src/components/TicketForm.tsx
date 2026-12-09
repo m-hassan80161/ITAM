@@ -61,6 +61,7 @@ export function TicketForm({ branch: initialBranch = "", requesterPhone: initial
   const canAddRequesterEmail =
     callTicketMode &&
     /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedRequesterEmail) &&
+    requesterName.trim().length >= 2 &&
     searchedEmailPrefix === normalizedRequesterEmail &&
     !loadingEmails &&
     !requesterEmailExists;
@@ -122,7 +123,7 @@ export function TicketForm({ branch: initialBranch = "", requesterPhone: initial
     setSavingEmail(true);
     setError("");
     try {
-      const { data } = await authApi.addCpanelAccount(email);
+      const { data } = await authApi.addCpanelAccount(email, requesterName.trim());
       setRequesterEmail(data.username);
       setEmailSuggestions([data]);
       setSearchedEmailPrefix(email);
@@ -271,11 +272,15 @@ export function TicketForm({ branch: initialBranch = "", requesterPhone: initial
                 type="button"
                 onClick={() => {
                   setRequesterEmail(account.username);
+                  if (account.displayName) setRequesterName(account.displayName);
                   setEmailSuggestions([]);
                 }}
                 className="block w-full px-3 py-2 text-left text-sm hover:bg-blue-50"
                 dir="ltr"
-              >{account.username}</button>
+              >
+                <span className="block" dir="ltr">{account.username}</span>
+                {account.displayName && <span className="block text-xs text-slate-600">{account.displayName}</span>}
+              </button>
             ))}
           </div>
         )}
