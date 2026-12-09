@@ -6,6 +6,8 @@ import {
   Ticket,
   TicketCategory,
   TicketList,
+  TicketProgressList,
+  TicketProgressUpdate,
   TicketPriority,
   TicketStatus,
 } from "./api";
@@ -16,6 +18,7 @@ export interface TicketFilters {
   category?: TicketCategory;
   branch?: string;
   closed?: boolean;
+  personalHistory?: boolean;
   from?: string;
   to?: string;
   assignedAdminId?: string;
@@ -26,7 +29,10 @@ export interface TicketFilters {
 }
 
 export const ticketsApi = {
+  branches: () => apiClient.get<Array<{ name: string }>>("/tickets/branches"),
   list: (filters: TicketFilters = {}) => apiClient.get<TicketList>("/tickets", { params: filters }),
+  openQueue: (filters: Pick<TicketFilters, "branch" | "priority" | "category" | "skip" | "take"> = {}) =>
+    apiClient.get<TicketList>("/tickets/open-queue", { params: filters }),
   branch: (branch: string, filters: TicketFilters = {}) =>
     apiClient.get<TicketList>(`/tickets/admin/branch/${encodeURIComponent(branch)}`, { params: filters }),
   managerList: (filters: TicketFilters = {}) =>
@@ -65,6 +71,10 @@ export const ticketsApi = {
     apiClient.post(`/tickets/${id}/comment`, { content }),
   assign: (id: string, assignedAdminId: string) =>
     apiClient.patch<Ticket>(`/tickets/${id}/assign`, { assignedAdminId }),
+  progress: (id: string, skip = 0, take = 15) =>
+    apiClient.get<TicketProgressList>(`/tickets/${id}/progress`, { params: { skip, take } }),
+  addProgress: (id: string, content: string) =>
+    apiClient.post<TicketProgressUpdate>(`/tickets/${id}/progress`, { content }),
   upload: (id: string, file: File) => {
     const form = new FormData();
     form.append("file", file);
@@ -76,14 +86,14 @@ export const ticketsApi = {
     apiClient.get<{ fileName: string; fileUrl: string }>(
       `/tickets/${ticketId}/attachments/${attachmentId}`,
     ),
-  adminDashboard: () => apiClient.get<{
+  adminDashboard: (branch?: string) => apiClient.get<{
     branch: string | null;
     open: number;
     inProgress: number;
     waitingUser: number;
     high: number;
     urgent: number;
-  }>("/tickets/admin/dashboard"),
+  }>("/tickets/admin/dashboard", { params: branch ? { branch } : {} }),
   managerDashboard: (filters: TicketFilters = {}) =>
     apiClient.get<ManagerDashboardData>("/tickets/manager/dashboard", { params: filters }),
   transferTargets: () => apiClient.get<Array<{

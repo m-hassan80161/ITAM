@@ -9,13 +9,15 @@ address using a one-time code sent through SMTP.
 Support admins can create tickets for callers, including employee name,
 optional email, location, branch and department-based ticket titles, and an
 editable opening date. Ticket contact phone numbers may contain a single
-digit. Admin ticket lists
-show tickets assigned to that admin and unassigned tickets in their branch;
-the super administrator can see every branch. Managers can assign or
-reassign tickets within their managed branches, and the receiving admin must
-confirm acceptance before the ticket assignment changes. The staff-only
-knowledge base supports search and PDF, PNG/JPEG, MP4, and WebM attachments
-up to 25 MB per file.
+digit. Admins, managers, and super admins can browse the unassigned open-ticket queue
+across branches and filter it by branch. An admin claiming a ticket moves it to
+their assigned branch. Managers and super admins can assign tickets to an
+admin in another branch; the receiving admin must confirm acceptance before
+the assignment and current branch change. The original branch is retained.
+Private solution-progress updates are visible only to admin, manager, and super
+admin accounts; employee comments remain separate. The staff-only knowledge
+base supports search and PDF, PNG/JPEG, MP4, and WebM attachments up to 25 MB
+per file.
 
 Ticket creation is available on its own page, separate from the ticket
 register. Tickets receive a chronological display code such as `000001A` while
