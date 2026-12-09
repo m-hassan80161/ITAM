@@ -27,6 +27,7 @@ import { CreateAssetMaintenanceDto } from "./dto/create-asset-maintenance.dto";
 import { AssetMaintenanceReportQueryDto } from "./dto/asset-maintenance-report-query.dto";
 import { UpdateAssetMaintenanceDto } from "./dto/update-asset-maintenance.dto";
 import { UpdateAssetAssignmentDto } from "./dto/update-asset-assignment.dto";
+import { CreateAssetTypeOptionDto } from "./dto/create-asset-type-option.dto";
 
 interface AuthenticatedRequest extends Request {
   user?: AuthenticatedUser;
@@ -62,6 +63,16 @@ export class AssetsController {
   @Get("options")
   options() {
     return this.assetsService.options();
+  }
+
+  @Get("types")
+  assetTypes() {
+    return this.assetsService.assetTypes();
+  }
+
+  @Post("types")
+  createAssetType(@Body() dto: CreateAssetTypeOptionDto) {
+    return this.assetsService.createAssetType(dto);
   }
 
   @Get("branches")

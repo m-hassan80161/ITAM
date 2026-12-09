@@ -218,7 +218,7 @@ export function LocalUsers({ user, onCredentialsChanged }: LocalUsersProps) {
             `تم تعطيل الحساب وجدولة حذفه نهائيًا في ${new Date(data.deleteAfter).toLocaleDateString("ar")}.`,
             `The account has been deactivated. Permanent deletion is scheduled for ${new Date(data.deleteAfter).toLocaleDateString("en-US")}.`,
           )
-        : localize(isEnglish, "تم تعطيل الحساب مع الاحتفاظ بتيكتس وتعليقات صاحبه.", "The account has been deactivated. The owner's tickets and comments have been retained."));
+        : localize(isEnglish, "تم تعطيل الحساب مع الاحتفاظ بتذاكر وتعليقات صاحبه.", "The account has been deactivated. The owner's tickets and comments have been retained."));
       setDeleteTarget(null);
       setPermanentlyAfter30Days(false);
       if (deletingSelf) {
@@ -227,7 +227,7 @@ export function LocalUsers({ user, onCredentialsChanged }: LocalUsersProps) {
       }
       await loadUsers();
     } catch {
-      setError(localize(isEnglish, "تعذر تعطيل الحساب. تحقق من الصلاحيات ومن وجود سوبر أدمن آخر نشط.", "Unable to deactivate the account. Check your permissions and make sure another active super admin exists."));
+      setError(localize(isEnglish, "تعذر تعطيل الحساب. تحقق من الصلاحيات ومن وجود مسؤول نظام آخر نشط.", "Unable to deactivate the account. Check your permissions and make sure another active super admin exists."));
     }
   };
 
@@ -267,12 +267,12 @@ export function LocalUsers({ user, onCredentialsChanged }: LocalUsersProps) {
           <label className="text-sm font-semibold text-slate-800">{localize(isEnglish, "اسم المستخدم", "Username")}
             <input required minLength={3} maxLength={64} pattern="[a-zA-Z0-9._@-]+" value={username} onChange={(event) => setUsername(event.target.value)} className={fieldClass} dir="ltr" />
           </label>
-          <label className="text-sm font-semibold text-slate-800">{localize(isEnglish, "كلمة المرور (12 حرفًا على الأقل)", "Password (at least 12 characters)")}
-            <input required type="password" minLength={12} maxLength={256} value={password} onChange={(event) => setPassword(event.target.value)} className={fieldClass} dir="ltr" />
+          <label className="text-sm font-semibold text-slate-800">{localize(isEnglish, "كلمة المرور (6 أحرف على الأقل)", "Password (at least 6 characters)")}
+            <input required type="password" minLength={6} maxLength={256} value={password} onChange={(event) => setPassword(event.target.value)} className={fieldClass} dir="ltr" />
           </label>
           <label className="text-sm font-semibold text-slate-800">{localize(isEnglish, "الدور", "Role")}
             <select value={role} onChange={(event) => setRole(event.target.value as UserRole)} className={fieldClass}>
-              <option value="EMPLOYEE">{localize(isEnglish, "موظف", "Employee")}</option><option value="ADMIN">{localize(isEnglish, "أدمن فرع", "Branch Admin")}</option><option value="MANAGER">{localize(isEnglish, "مدير", "Manager")}</option><option value="SUPER_ADMIN">{localize(isEnglish, "سوبر أدمن", "Super Admin")}</option>
+              <option value="EMPLOYEE">{localize(isEnglish, "موظف", "Employee")}</option><option value="ADMIN">{localize(isEnglish, "مسؤول فرع", "Branch Admin")}</option><option value="MANAGER">{localize(isEnglish, "مدير", "Manager")}</option><option value="SUPER_ADMIN">{localize(isEnglish, "مسؤول النظام", "Super Admin")}</option>
             </select>
           </label>
           {(role === "EMPLOYEE" || role === "ADMIN") && (
@@ -323,14 +323,14 @@ export function LocalUsers({ user, onCredentialsChanged }: LocalUsersProps) {
           <label className="text-sm font-semibold text-slate-800">{localize(isEnglish, "اسم المستخدم", "Username")}
             <input required minLength={3} maxLength={64} pattern="[a-zA-Z0-9._@-]+" value={editUsername} onChange={(event) => setEditUsername(event.target.value)} className={fieldClass} dir="ltr" />
           </label>
-          <label className="text-sm font-semibold text-slate-800 md:col-span-2">{localize(isEnglish, "كلمة مرور جديدة (اختياري، 12 حرفًا على الأقل)", "New Password (optional, at least 12 characters)")}
-            <input type="password" minLength={12} maxLength={256} value={editPassword} onChange={(event) => setEditPassword(event.target.value)} className={fieldClass} dir="ltr" />
+          <label className="text-sm font-semibold text-slate-800 md:col-span-2">{localize(isEnglish, "كلمة مرور جديدة (اختياري، 6 أحرف على الأقل)", "New Password (optional, at least 6 characters)")}
+            <input type="password" minLength={6} maxLength={256} value={editPassword} onChange={(event) => setEditPassword(event.target.value)} className={fieldClass} dir="ltr" />
           </label>
           {isSuperAdmin && (
             <>
               <label className="text-sm font-semibold text-slate-800">{localize(isEnglish, "الدور", "Role")}
                 <select value={editRole} onChange={(event) => setEditRole(event.target.value as UserRole)} className={fieldClass}>
-                  <option value="EMPLOYEE">{localize(isEnglish, "موظف", "Employee")}</option><option value="ADMIN">{localize(isEnglish, "أدمن فرع", "Branch Admin")}</option><option value="MANAGER">{localize(isEnglish, "مدير", "Manager")}</option><option value="SUPER_ADMIN">{localize(isEnglish, "سوبر أدمن", "Super Admin")}</option>
+                  <option value="EMPLOYEE">{localize(isEnglish, "موظف", "Employee")}</option><option value="ADMIN">{localize(isEnglish, "مسؤول فرع", "Branch Admin")}</option><option value="MANAGER">{localize(isEnglish, "مدير", "Manager")}</option><option value="SUPER_ADMIN">{localize(isEnglish, "مسؤول النظام", "Super Admin")}</option>
                 </select>
               </label>
               {(editRole === "EMPLOYEE" || editRole === "ADMIN") && (
@@ -365,10 +365,10 @@ export function LocalUsers({ user, onCredentialsChanged }: LocalUsersProps) {
       {deleteTarget && (
         <section className="space-y-4 rounded-xl border border-red-200 bg-red-50 p-5" aria-labelledby="deactivate-account-title">
           <h2 id="deactivate-account-title" className="font-semibold text-red-950">{localize(isEnglish, `تعطيل حساب ${deleteTarget.fullName}`, `Deactivate account: ${deleteTarget.fullName}`)}</h2>
-          <p className="text-sm text-slate-700">{localize(isEnglish, "سيُمنع الحساب من تسجيل الدخول فورًا، وتظل التيكتس والتعليقات محفوظة.", "This account will lose access immediately. Its tickets and comments will be retained.")}</p>
+          <p className="text-sm text-slate-700">{localize(isEnglish, "سيُمنع الحساب من تسجيل الدخول فورًا، وتظل التذاكر والتعليقات محفوظة.", "This account will lose access immediately. Its tickets and comments will be retained.")}</p>
           <label className="flex items-start gap-3 text-sm leading-6 text-slate-800">
             <input type="checkbox" checked={permanentlyAfter30Days} onChange={(event) => setPermanentlyAfter30Days(event.target.checked)} className="mt-1 h-5 w-5 shrink-0 rounded border-slate-300 text-red-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600" />
-            <span>{localize(isEnglish, "حذف الحساب نهائيًا بعد 30 يومًا. سيتم فصل اسمه عن سجل الحساب مع الاحتفاظ بنصوص التيكتس والتعليقات لأغراض التدقيق.", "Permanently delete the account after 30 days. Its name will be detached from the account record while ticket and comment text is retained for auditing.")}</span>
+            <span>{localize(isEnglish, "حذف الحساب نهائيًا بعد 30 يومًا. سيتم فصل اسمه عن سجل الحساب مع الاحتفاظ بنصوص التذاكر والتعليقات لأغراض التدقيق.", "Permanently delete the account after 30 days. Its name will be detached from the account record while ticket and comment text is retained for auditing.")}</span>
           </label>
           <div className="flex gap-2">
             <button onClick={() => void deactivateAccount()} className="min-h-11 rounded-lg bg-red-700 px-4 py-2 font-semibold text-white transition hover:bg-red-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700">

@@ -392,6 +392,7 @@ export interface MyEquipmentResponse {
       id: string;
       assetCode: string;
       type: AssetType;
+      typeOption?: AssetTypeOption | null;
       modelName: string;
       serialNumber: string | null;
       location: string;
@@ -402,12 +403,21 @@ export interface MyEquipmentResponse {
   };
 }
 
-export type AssetType = "PRINTER" | "SCANNER" | "PC" | "MONITOR" | "OTHER";
+export type AssetType = string;
+
+export interface AssetTypeOption {
+  id: string;
+  nameAr: string;
+  nameEn: string;
+  codePrefix: string;
+  createdAt?: string;
+}
 
 export interface TrackedAsset {
   id: string;
   assetCode: string;
   type: AssetType;
+  typeOption?: AssetTypeOption | null;
   modelName: string;
   serialNumber: string | null;
   manufacturerSerialNumber: string | null;
@@ -515,6 +525,7 @@ export interface AssetReport {
     id: string;
     assetCode: string;
     type: AssetType;
+    typeOption?: AssetTypeOption | null;
     modelName: string;
     location: string;
     branch: string | null;
@@ -583,6 +594,9 @@ export interface WindowsAgentReleaseList {
 }
 
 export const assetsApi = {
+  types: () => api.get<AssetTypeOption[]>("/assets/types"),
+  createType: (type: { nameAr: string; nameEn: string; codePrefix: string }) =>
+    api.post<AssetTypeOption>("/assets/types", type),
   options: () =>
     api.get<{ branches: Array<{ name: string }>; employees: AssetEmployee[] }>("/assets/options"),
   branches: () => api.get<Array<{ name: string }>>("/assets/branches"),

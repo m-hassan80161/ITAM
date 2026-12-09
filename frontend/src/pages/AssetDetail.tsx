@@ -1,29 +1,16 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import JsBarcode from "jsbarcode";
+import { createPortal } from "react-dom";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
-import { AssetMaintenance, AssetType, TrackedAsset, assetsApi } from "../lib/api";
+import { AssetMaintenance, TrackedAsset, assetsApi } from "../lib/api";
 import { ConfirmDialog, EmptyState, ErrorState, Modal, PageHeader, Skeleton } from "../components/Ui";
 import { Pagination } from "../components/ui/Pagination";
 import { usePagination } from "../hooks/usePagination";
 import { useLanguage } from "../lib/locale";
 import { ChevronDown, ChevronUp, Pencil, Trash2 } from "lucide-react";
 import { CpanelEmployeePicker } from "../components/CpanelEmployeePicker";
-
-const ASSET_TYPE_LABELS: Record<AssetType, string> = {
-  PRINTER: "طابعة",
-  SCANNER: "ماسح ضوئي",
-  PC: "كمبيوتر",
-  MONITOR: "شاشة",
-  OTHER: "أخرى",
-};
-
-const ASSET_TYPE_LABELS_EN: Record<AssetType, string> = {
-  PRINTER: "Printer",
-  SCANNER: "Scanner",
-  PC: "Computer",
-  MONITOR: "Monitor",
-  OTHER: "Other",
-};
+import { getAssetTypeName } from "../lib/assetTypeLabels";
+import { printAssetLabels } from "../lib/assetPrinting";
 
 const ENGLISH_MESSAGES: Record<string, string> = {
   "رقم الجهاز غير موجود.": "Device ID is missing.",
@@ -329,19 +316,18 @@ export function AssetDetail() {
 
   return (
     <section className="space-y-6">
-      <style>{`@media print { body * { visibility: hidden !important; } .asset-label, .asset-label * { visibility: visible !important; } .asset-label { position: fixed; inset: 0 auto auto 0; width: 64mm; padding: 2mm; color: #000; background: #fff; } }`}</style>
       <div className="print:hidden">
         <Link to="/assets" className="text-sm text-blue-700 hover:underline">{t("العودة إلى سجل الأصول", "Back to the asset register")}</Link>
         <p className="mb-2 font-mono text-lg font-semibold text-blue-800" dir="ltr">{asset.assetCode}</p>
         <PageHeader
           title={asset.modelName}
-          description={`${isEnglish ? ASSET_TYPE_LABELS_EN[asset.type] : ASSET_TYPE_LABELS[asset.type]} · ${asset.location}`}
+          description={`${getAssetTypeName(asset.type, asset.typeOption, isEnglish)} · ${asset.location}`}
           actions={<div className="flex flex-wrap gap-2">
             <button type="button" onClick={() => setDeleteAssetOpen(true)} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-red-300 px-4 py-2 text-center font-medium text-red-800 transition hover:bg-red-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700">
               <Trash2 className="h-4 w-4" aria-hidden="true" />
               {t("حذف الأصل", "Delete asset")}
             </button>
-            <button type="button" onClick={() => window.print()} className="inline-flex min-h-11 items-center justify-center rounded-xl bg-blue-700 px-4 py-2 text-center font-medium text-white transition hover:bg-blue-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">{t("طباعة ملصق الجهاز", "Print device label")}</button>
+            <button type="button" onClick={printAssetLabels} className="inline-flex min-h-11 items-center justify-center rounded-xl bg-blue-700 px-4 py-2 text-center font-medium text-white transition hover:bg-blue-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">{t("طباعة ملصق الجهاز", "Print device label")}</button>
           </div>}
         />
         {asset.manufacturerSerialNumber && <p className="mt-2 text-sm text-slate-600">{t("السيريال الأصلي للجهاز: ", "Manufacturer serial number: ")}<span className="font-mono" dir="ltr">{asset.manufacturerSerialNumber}</span></p>}
@@ -349,12 +335,16 @@ export function AssetDetail() {
         {error && <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 p-4 text-red-800">{translateMessage(error, isEnglish)}</p>}
       </div>
 
-      <div className="asset-label print-label hidden rounded border border-slate-300 bg-white p-3 text-center print:block">
-        <p className="text-xs">{isEnglish ? ASSET_TYPE_LABELS_EN[asset.type] : ASSET_TYPE_LABELS[asset.type]} · {asset.modelName}</p>
-        <svg ref={barcodeRef} className="mx-auto mt-1 h-12 max-w-full" aria-label={`${t("باركود الجهاز", "Device barcode")} ${asset.assetCode}`} />
-        <p className="font-mono text-lg font-bold tracking-wider" dir="ltr">{asset.assetCode}</p>
-        <p className="mt-1 text-xs">{asset.location}</p>
-      </div>
+      {createPortal(
+        <div className="asset-label-print-root hidden" aria-hidden="true">
+          <div className="print-label text-center">
+            <p className="max-w-full truncate text-xs">{getAssetTypeName(asset.type, asset.typeOption, isEnglish)} · {asset.modelName}</p>
+            <svg ref={barcodeRef} className="asset-print-barcode mx-auto mt-1 h-12 max-w-full" aria-label={`${t("باركود الجهاز", "Device barcode")} ${asset.assetCode}`} />
+            <p className="font-mono text-lg font-bold tracking-wider" dir="ltr">{asset.assetCode}</p>
+          </div>
+        </div>,
+        document.body,
+      )}
 
       <div className="grid gap-6 lg:grid-cols-2 print:hidden">
         <form onSubmit={(event) => void updateAssignment(event)} className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">

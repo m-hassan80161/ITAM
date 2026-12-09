@@ -232,12 +232,12 @@ export function Register() {
               />
             </label>
             <label className="block text-sm font-semibold text-slate-800">
-              {isEnglish ? "Password (at least 12 characters)" : "كلمة المرور (12 حرفًا على الأقل)"}
+              {isEnglish ? "Password (at least 6 characters)" : "كلمة المرور (6 أحرف على الأقل)"}
               <input
                 type="password"
                 autoComplete="new-password"
                 required
-                minLength={12}
+                minLength={6}
                 maxLength={256}
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
@@ -251,7 +251,7 @@ export function Register() {
                 type="password"
                 autoComplete="new-password"
                 required
-                minLength={12}
+                minLength={6}
                 maxLength={256}
                 value={confirmation}
                 onChange={(event) => setConfirmation(event.target.value)}
