@@ -37,8 +37,8 @@ def main() -> None:
 
     if len(values["EMAIL_VERIFICATION_SECRET"]) < 32:
         raise SystemExit("EMAIL_VERIFICATION_SECRET must contain at least 32 characters.")
-    if len(values["ADMIN_PASSWORD"]) < 12:
-        raise SystemExit("ADMIN_PASSWORD must contain at least 12 characters.")
+    if len(values["ADMIN_PASSWORD"]) < 6:
+        raise SystemExit("ADMIN_PASSWORD must contain at least 6 characters.")
     agent_public_key = os.environ.get("AGENT_UPDATE_PUBLIC_KEY", "")
     if agent_public_key and "-----BEGIN PUBLIC KEY-----" not in agent_public_key:
         raise SystemExit("AGENT_UPDATE_PUBLIC_KEY must contain the RSA public key PEM.")

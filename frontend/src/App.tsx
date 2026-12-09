@@ -1,7 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
-import { authApi } from "./lib/api";
-import { AppUser } from "./lib/api";
+import { authApi, AppUser } from "./lib/api";
 import { Navigation } from "./components/Navigation";
 import { useLanguage } from "./lib/locale";
 import { useResizableFrames } from "./hooks/useResizableFrames";
@@ -27,6 +26,7 @@ const Login = lazy(() => import("./pages/Login").then(({ Login }) => ({ default:
 const ForgotPassword = lazy(() => import("./pages/ForgotPassword").then(({ ForgotPassword }) => ({ default: ForgotPassword })));
 const Register = lazy(() => import("./pages/Register").then(({ Register }) => ({ default: Register })));
 const Settings = lazy(() => import("./pages/Settings").then(({ Settings }) => ({ default: Settings })));
+const AssetTypeSettings = lazy(() => import("./pages/AssetTypeSettings").then(({ AssetTypeSettings }) => ({ default: AssetTypeSettings })));
 const SoftwareInventory = lazy(() => import("./pages/SoftwareInventory").then(({ SoftwareInventory }) => ({ default: SoftwareInventory })));
 const LocalUsers = lazy(() => import("./pages/LocalUsers").then(({ LocalUsers }) => ({ default: LocalUsers })));
 const CpanelUsers = lazy(() => import("./pages/CpanelUsers").then(({ CpanelUsers }) => ({ default: CpanelUsers })));
@@ -77,7 +77,7 @@ export default function App() {
     setAuthState("checking");
     setAuthError("");
     authApi.me()
-      .then(({ data }) => {
+      .then(async ({ data }) => {
         if (!isAppUser(data)) {
           throw new Error("Authentication endpoint returned an invalid user profile");
         }
@@ -86,6 +86,7 @@ export default function App() {
       })
       .catch((error: { response?: { status?: number } }) => {
         if (error.response?.status === 401) {
+          setCurrentUser(null);
           setAuthState("unauthenticated");
         } else {
           setAuthError(isEnglish ? "Unable to connect to the server to verify your sign-in." : "تعذر الاتصال بالخادم للتحقق من تسجيل الدخول.");
@@ -181,7 +182,11 @@ export default function App() {
       <a className="ui-skip-link" href="#main-content">
         {isEnglish ? "Skip to main content" : "انتقل إلى المحتوى الرئيسي"}
       </a>
-      <Navigation user={currentUser} loggingOut={loggingOut} onLogout={handleLogout} />
+      <Navigation
+        user={currentUser}
+        loggingOut={loggingOut}
+        onLogout={handleLogout}
+      />
       <div className="app-shell-content min-h-screen">
         {authError && (
           <div role="alert" className="mx-auto mt-4 max-w-7xl rounded bg-red-100 p-3 text-red-700">
@@ -240,6 +245,7 @@ export default function App() {
           <Route path="/devices" element={isAdmin ? <DeviceList user={currentUser} /> : <Navigate to="/tickets" replace />} />
           <Route path="/devices/:id" element={isAdmin ? <DeviceDetail /> : <Navigate to="/tickets" replace />} />
           <Route path="/software" element={isAdmin ? <SoftwareInventory /> : <Navigate to="/tickets" replace />} />
+          <Route path="/settings/asset-types" element={isAdmin ? <AssetTypeSettings /> : <Navigate to="/tickets" replace />} />
           <Route
             path="/settings"
             element={

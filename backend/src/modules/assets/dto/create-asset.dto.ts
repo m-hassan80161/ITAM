@@ -1,9 +1,10 @@
-import { AssetType } from "@prisma/client";
-import { IsEnum, IsEmail, IsOptional, IsString, MaxLength, MinLength } from "class-validator";
+import { IsEmail, IsNotEmpty, IsOptional, IsString, MaxLength, MinLength } from "class-validator";
 
 export class CreateAssetDto {
-  @IsEnum(AssetType)
-  type: AssetType;
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  type: string;
 
   @IsString()
   @MinLength(1)
