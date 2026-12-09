@@ -16,13 +16,12 @@ import { ApiTags } from "@nestjs/swagger";
 import { UserRole } from "@prisma/client";
 import { InventoryService } from "./inventory.service";
 import { DeviceComponentDto } from "./dto/device-component.dto";
-import { InventoryPayloadDto } from "./dto/inventory-payload.dto";
-import { Public } from "../auth/public.decorator";
 import { Roles } from "../auth/roles.decorator";
 import { RolesGuard } from "../auth/roles.guard";
 import { AuthenticatedUser } from "../auth/authenticated-user";
 import { BranchPatternDto } from "./dto/branch-pattern.dto";
 import { CreateBranchDto } from "./dto/create-branch.dto";
+import { AssignDeviceOwnerDto } from "./dto/assign-device-owner.dto";
 
 interface AuthenticatedRequest extends Request {
   user?: AuthenticatedUser;
@@ -35,11 +34,46 @@ interface AuthenticatedRequest extends Request {
 export class InventoryController {
   constructor(private readonly inventoryService: InventoryService) {}
 
-  // Called by the PowerShell GPO collector script (Invoke-RestMethod)
-  @Public()
-  @Post()
-  ingest(@Body() payload: InventoryPayloadDto) {
-    return this.inventoryService.ingest(payload);
+  @Get("mine")
+  @Roles(UserRole.EMPLOYEE)
+  myEquipment(
+    @Req() request: AuthenticatedRequest,
+    @Query("deviceSkip") deviceSkip?: string,
+    @Query("deviceTake") deviceTake?: string,
+    @Query("assetSkip") assetSkip?: string,
+    @Query("assetTake") assetTake?: string,
+  ) {
+    if (!request.user) throw new BadRequestException("Authentication required");
+    return this.inventoryService.myEquipment(request.user, {
+      deviceSkip: deviceSkip ? Number(deviceSkip) : undefined,
+      deviceTake: deviceTake ? Number(deviceTake) : undefined,
+      assetSkip: assetSkip ? Number(assetSkip) : undefined,
+      assetTake: assetTake ? Number(assetTake) : undefined,
+    });
+  }
+
+  @Get("owners")
+  listAssignableDeviceOwners(
+    @Req() request: AuthenticatedRequest,
+    @Query("search") search?: string,
+  ) {
+    if (!request.user) throw new BadRequestException("Authentication required");
+    return this.inventoryService.listAssignableDeviceOwners(request.user, search);
+  }
+
+  @Put(":id/owner")
+  assignOwner(
+    @Param("id") id: string,
+    @Req() request: AuthenticatedRequest,
+    @Body() dto: AssignDeviceOwnerDto,
+  ) {
+    if (!request.user) throw new BadRequestException("Authentication required");
+    return this.inventoryService.assignDeviceOwner(
+      request.user,
+      id,
+      dto.ownerId ?? null,
+      dto.displayName,
+    );
   }
 
   @Get()

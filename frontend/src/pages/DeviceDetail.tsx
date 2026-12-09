@@ -1,7 +1,7 @@
-import { Fragment, type FormEvent, useEffect, useState } from "react";
+import { Fragment, type FormEvent, type KeyboardEvent, useEffect, useState } from "react";
 import { useParams, useNavigate, useSearchParams } from "react-router-dom";
-import { DeviceComponentInput, inventoryApi } from "../lib/api";
-import { ArrowLeft, Pencil, Plus, Save, Search, Trash2, X } from "lucide-react";
+import { DeviceComponentInput, DeviceOwnerOption, inventoryApi } from "../lib/api";
+import { ArrowLeft, Pencil, Plus, Save, Search, Trash2, UserRound, X } from "lucide-react";
 import { ErrorState, PageHeader, Skeleton } from "../components/Ui";
 import { useLanguage } from "../lib/locale";
 import { usePagination } from "../hooks/usePagination";
@@ -273,6 +273,19 @@ export function DeviceDetail() {
   const [editingComponentId, setEditingComponentId] = useState<string | null>(null);
   const [componentError, setComponentError] = useState("");
   const [savingComponent, setSavingComponent] = useState(false);
+  const [ownerOptions, setOwnerOptions] = useState<DeviceOwnerOption[]>([]);
+  const [ownerSearch, setOwnerSearch] = useState("");
+  const [selectedOwnerId, setSelectedOwnerId] = useState("");
+  const [selectedOwner, setSelectedOwner] = useState<Pick<DeviceOwnerOption, "id" | "username" | "fullName" | "displayName"> | null>(null);
+  const [ownerDisplayName, setOwnerDisplayName] = useState("");
+  const [ownerListOpen, setOwnerListOpen] = useState(false);
+  const [activeOwnerIndex, setActiveOwnerIndex] = useState(0);
+  const [ownerError, setOwnerError] = useState("");
+  const [ownerListError, setOwnerListError] = useState("");
+  const [ownerSuccess, setOwnerSuccess] = useState("");
+  const [loadingOwners, setLoadingOwners] = useState(false);
+  const [savingOwner, setSavingOwner] = useState(false);
+  const [ownerRetry, setOwnerRetry] = useState(0);
   const installedSoftware = (device?.installedSoftware ?? device?.software ?? []) as Array<{
     id?: string;
     name: string;
@@ -314,7 +327,12 @@ export function DeviceDetail() {
       }
       try {
         const res = await inventoryApi.detail(id);
-        if (active) setDevice(res.data);
+        if (active) {
+          setDevice(res.data);
+          setSelectedOwnerId(res.data.owner?.id ?? "");
+          setSelectedOwner(res.data.owner ?? null);
+          setOwnerDisplayName(res.data.owner?.displayName ?? res.data.owner?.fullName ?? "");
+        }
       } catch {
         if (active) setError(t("تعذر تحميل بيانات الجهاز.", "Unable to load device details."));
       } finally {
@@ -328,6 +346,40 @@ export function DeviceDetail() {
     };
   }, [id, retry, isEnglish]);
 
+  useEffect(() => {
+    if (!device || !["LAPTOP", "PC"].includes(device.formFactor ?? "")) return;
+    const query = ownerSearch.trim();
+    if (query.length < 1) {
+      setOwnerOptions([]);
+      setOwnerListError("");
+      setLoadingOwners(false);
+      return;
+    }
+
+    let active = true;
+    setOwnerOptions([]);
+    setOwnerListError("");
+    setLoadingOwners(true);
+    const timer = window.setTimeout(() => {
+      void inventoryApi.deviceOwners(query)
+        .then(({ data }) => {
+          if (!active) return;
+          setOwnerOptions(data);
+          setActiveOwnerIndex(0);
+        })
+        .catch(() => {
+          if (active) setOwnerListError(t("تعذر تحميل قائمة الموظفين.", "Unable to load employee list."));
+        })
+        .finally(() => {
+          if (active) setLoadingOwners(false);
+        });
+    }, 250);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [device?.formFactor, ownerSearch, ownerRetry, isEnglish]);
+
   if (loading) return <div className="mx-auto w-full max-w-screen-2xl p-3 sm:p-5 lg:p-6"><div className="ui-card p-4 sm:p-5"><Skeleton label={t("جارٍ تحميل بيانات الجهاز...", "Loading device details...")} /></div></div>;
   if (error) return <div className="mx-auto w-full max-w-screen-2xl p-3 sm:p-5 lg:p-6"><ErrorState description={localizeStoredText(error, isEnglish)} onRetry={() => setRetry((current) => current + 1)} /></div>;
   if (!device) return <div className="mx-auto w-full max-w-screen-2xl p-3 sm:p-5 lg:p-6"><ErrorState title={t("الجهاز غير موجود", "Device not found")} description={t("تعذر العثور على بيانات هذا الجهاز.", "The device details could not be found.")} /></div>;
@@ -336,6 +388,58 @@ export function DeviceDetail() {
     if (!id) return;
     const res = await inventoryApi.detail(id);
     setDevice(res.data);
+  };
+
+  const saveDeviceOwner = async () => {
+    if (!id) return;
+    setSavingOwner(true);
+    setOwnerError("");
+    setOwnerSuccess("");
+    try {
+      const { data } = await inventoryApi.assignDeviceOwner(id, selectedOwnerId || null, ownerDisplayName);
+      setDevice((current: any) => ({ ...current, owner: data.owner }));
+      setSelectedOwnerId(data.owner?.id ?? "");
+      setSelectedOwner(data.owner ?? null);
+      setOwnerDisplayName(data.owner ? ownerDisplayName : "");
+      setOwnerSearch("");
+      setOwnerListOpen(false);
+      setOwnerSuccess(t("تم حفظ مالك الجهاز.", "Device owner saved."));
+    } catch {
+      setOwnerError(t("تعذر حفظ مالك الجهاز. تحقق من صلاحيات الفرع وحاول مرة أخرى.", "Unable to save the device owner. Check branch permissions and try again."));
+    } finally {
+      setSavingOwner(false);
+    }
+  };
+
+  const selectDeviceOwner = (ownerId: string) => {
+    const owner = ownerId ? ownerOptions.find((option) => option.id === ownerId) ?? device.owner ?? null : null;
+    setSelectedOwner(owner);
+    setOwnerDisplayName(owner?.displayName ?? owner?.fullName ?? "");
+    setSelectedOwnerId(ownerId);
+    setOwnerSearch("");
+    setOwnerOptions([]);
+    setOwnerListOpen(false);
+    setOwnerSuccess("");
+    setOwnerError("");
+  };
+
+  const handleOwnerSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Escape") {
+      setOwnerListOpen(false);
+      return;
+    }
+    if (event.key === "ArrowDown" && ownerOptions.length > 0) {
+      event.preventDefault();
+      setOwnerListOpen(true);
+      setActiveOwnerIndex((index) => Math.min(index + 1, ownerOptions.length - 1));
+    } else if (event.key === "ArrowUp" && ownerOptions.length > 0) {
+      event.preventDefault();
+      setOwnerListOpen(true);
+      setActiveOwnerIndex((index) => Math.max(index - 1, 0));
+    } else if (event.key === "Enter" && ownerListOpen && ownerOptions[activeOwnerIndex]) {
+      event.preventDefault();
+      selectDeviceOwner(ownerOptions[activeOwnerIndex].id);
+    }
   };
 
   const resetComponentForm = () => {
@@ -473,6 +577,148 @@ export function DeviceDetail() {
       </button>
 
       <PageHeader title={device.computerName} description={t("تفاصيل الجهاز ومكوناته وبرامجه المثبتة.", "Device details, components, and installed software.")} />
+
+      {["LAPTOP", "PC"].includes(device.formFactor ?? "") && (
+        <section className="ui-card space-y-4 p-4 sm:p-5" aria-labelledby="device-owner-heading">
+          <div className="flex items-center gap-3">
+            <span className="rounded-lg bg-indigo-50 p-2 text-indigo-700"><UserRound className="h-5 w-5" aria-hidden="true" /></span>
+            <div>
+              <h2 id="device-owner-heading" className="font-semibold text-slate-900">{t("موظف الجهاز", "Device owner")}</h2>
+              <p className="text-sm text-slate-600">{t("يمكن إسناد الجهاز لموظف واحد أو إلغاء الإسناد.", "Assign this computer to one employee or clear its assignment.")}</p>
+              <p className="text-xs text-slate-600">{t("لإسناد الكمبيوتر، يجب أن يكون البريد مربوطًا بحساب موظف نشط في الفرع.", "The email must belong to an active employee account in the branch to assign this computer.")}</p>
+            </div>
+          </div>
+          <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_auto] md:items-end">
+            <div className="space-y-3">
+              <label htmlFor="device-owner-search" className="block space-y-1 text-sm font-medium text-slate-700">
+                <span>{t("الموظف المسؤول", "Assigned employee")}</span>
+                <span className="block text-xs font-normal text-slate-600">
+                  {t("ابحث ببداية البريد الإلكتروني المسجل في cPanel.", "Search by the beginning of the email recorded in cPanel.")}
+                </span>
+              </label>
+              <div
+                className="relative"
+                onBlur={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                    setOwnerListOpen(false);
+                  }
+                }}
+              >
+                <input
+                  id="device-owner-search"
+                  type="text"
+                  value={ownerSearch}
+                  onFocus={() => setOwnerListOpen(true)}
+                  onChange={(event) => {
+                    setOwnerSearch(event.target.value);
+                    setOwnerListOpen(true);
+                    setActiveOwnerIndex(0);
+                  }}
+                  onKeyDown={handleOwnerSearchKeyDown}
+                  dir="auto"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded={ownerListOpen}
+                  aria-controls="device-owner-options"
+                  aria-activedescendant={ownerListOpen && ownerOptions[activeOwnerIndex] ? `device-owner-option-${activeOwnerIndex}` : undefined}
+                  autoComplete="off"
+                  className="min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 pe-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                  placeholder={t("مثال: m.hassan@rowad-eg.com", "e.g. m.hassan@rowad-eg.com")}
+                />
+                {ownerListOpen && (
+                  <div
+                    id="device-owner-options"
+                    role="listbox"
+                    aria-label={t("نتائج البحث عن الموظفين", "Employee search results")}
+                    className="absolute inset-x-0 top-full z-20 mt-1 max-h-64 overflow-y-auto rounded-lg border border-slate-200 bg-white p-1 shadow-lg"
+                  >
+                    {ownerSearch.trim().length < 1 ? (
+                      <p className="px-3 py-3 text-sm text-slate-600">{t("اكتب حرفًا واحدًا على الأقل لبدء البحث.", "Enter at least one character to search.")}</p>
+                    ) : loadingOwners ? (
+                      <p className="px-3 py-3 text-sm text-slate-600" role="status">{t("جارٍ البحث عن الموظفين...", "Searching employees...")}</p>
+                    ) : ownerListError ? (
+                      <p className="px-3 py-3 text-sm text-red-700" role="alert">{ownerListError}</p>
+                    ) : ownerOptions.length > 0 ? (
+                      ownerOptions.map((owner, index) => (
+                        <button
+                          key={owner.id}
+                          id={`device-owner-option-${index}`}
+                          type="button"
+                          role="option"
+                          aria-selected={owner.id === selectedOwnerId}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onMouseEnter={() => setActiveOwnerIndex(index)}
+                          onClick={() => selectDeviceOwner(owner.id)}
+                          className={`flex min-h-11 w-full flex-col items-start rounded-md px-3 py-2 text-start hover:bg-indigo-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600 ${
+                            activeOwnerIndex === index ? "bg-indigo-50" : ""
+                          }`}
+                        >
+                          <span className="font-medium text-slate-900">{owner.fullName}</span>
+                          <span className="text-sm text-slate-600" dir="ltr">{owner.username}</span>
+                        </button>
+                      ))
+                    ) : (
+                      <p className="px-3 py-3 text-sm text-slate-600">{t("لا يوجد موظف نشط بهذا البريد في الفرع. راجع سجل cPanel وحساب الموظف.", "No active employee with this email is available in the branch. Check the cPanel record and employee account.")}</p>
+                    )}
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-sm">
+                <p className="text-slate-700">
+                  <span className="text-slate-600">{t("سيتم الإسناد إلى:", "Will be assigned to:")} </span>
+                  {selectedOwner
+                    ? <><strong>{ownerDisplayName || selectedOwner.fullName}</strong> <span dir="ltr">({selectedOwner.username})</span></>
+                    : <strong>{t("بدون مالك", "Unassigned")}</strong>}
+                </p>
+                {selectedOwnerId && (
+                  <button
+                    type="button"
+                    onClick={() => selectDeviceOwner("")}
+                    className="min-h-11 rounded-lg border border-slate-300 px-3 text-slate-700 hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                  >
+                    {t("بدون مالك", "Set as unassigned")}
+                  </button>
+                )}
+              </div>
+              {selectedOwnerId && (
+                <label className="block space-y-1 text-sm font-medium text-slate-700">
+                  <span>{t("Display Name", "Display Name")}</span>
+                  <input
+                    value={ownerDisplayName}
+                    onChange={(event) => setOwnerDisplayName(event.target.value)}
+                    minLength={2}
+                    maxLength={160}
+                    required
+                    dir="auto"
+                    className="min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                    placeholder={t("مثال: mohamed hassan", "e.g. mohamed hassan")}
+                  />
+                </label>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => void saveDeviceOwner()}
+              disabled={savingOwner || (selectedOwnerId === (device.owner?.id ?? "") && ownerDisplayName === (device.owner?.displayName ?? device.owner?.fullName ?? ""))}
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-indigo-700 px-4 py-2 font-medium text-white hover:bg-indigo-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Save className="h-4 w-4" aria-hidden="true" />
+              {savingOwner ? t("جارٍ الحفظ...", "Saving...") : t("حفظ الإسناد", "Save assignment")}
+            </button>
+          </div>
+          {ownerError && <p role="alert" className="text-sm text-red-700">{ownerError}</p>}
+          {ownerListError && (
+            <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-red-700">
+              <span>{ownerListError}</span>
+              <button type="button" onClick={() => setOwnerRetry((value) => value + 1)} className="min-h-11 rounded-lg border border-red-300 px-3 font-medium hover:bg-red-50">
+                {t("إعادة تحميل الموظفين", "Retry employee list")}
+              </button>
+            </div>
+          )}
+          {ownerSuccess && <p role="status" className="text-sm text-emerald-700">{ownerSuccess}</p>}
+          {loadingOwners && <p className="text-sm text-slate-600" role="status">{t("جارٍ تحميل الموظفين...", "Loading employees...")}</p>}
+        </section>
+      )}
 
       <div role="tablist" aria-label={t("أقسام تفاصيل الجهاز", "Device detail sections")} className="sticky top-0 z-10 flex gap-2 overflow-x-auto rounded-xl border border-slate-200 bg-slate-50 p-2">
         <button

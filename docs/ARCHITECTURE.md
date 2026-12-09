@@ -12,8 +12,12 @@ The active backend modules are:
 - **Authentication** — local password authentication, role checks, sessions,
   email-code registration, and a read-only view of historical cPanel mailbox
   imports.
-- **Inventory** — PowerShell agent ingestion, device and component management,
-  and inventory queries.
+- **Inventory** — Windows Agent ingestion through a shared inventory service,
+  device and component management, employee ownership for PCs and laptops, and
+  inventory queries. Employees can view their assigned computers and tracked
+  assets without access to installed-software inventory. The legacy public
+  PowerShell ingestion endpoint has been retired; existing device records are
+  retained.
 - **Tickets** — employee ticket creation, branch-scoped administration,
   comments, attachments, assignment, and transfers. A sequential six-digit
   display number is separate from the UUID primary key. Manager reporting

@@ -47,6 +47,13 @@ export class AssetsService {
     return { branches, employees };
   }
 
+  branches() {
+    return this.prisma.branch.findMany({
+      orderBy: { name: "asc" },
+      select: { name: true },
+    });
+  }
+
   async list(search?: string) {
     const query = search?.trim();
     const where: Prisma.TrackedAssetWhereInput = query
@@ -534,10 +541,14 @@ export class AssetsService {
     if (!name || !email) {
       throw new BadRequestException("Both employee name and email are required");
     }
+    await transaction.cpanelAccount.updateMany({
+      where: { username: email },
+      data: { displayName: name },
+    });
     return transaction.assetEmployee.upsert({
       where: { email },
       create: { name, email },
-      update: { email },
+      update: { name, email },
     });
   }
 

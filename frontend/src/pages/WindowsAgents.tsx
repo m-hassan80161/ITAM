@@ -128,7 +128,7 @@ export function WindowsAgents() {
     <section className="mx-auto w-full max-w-screen-2xl space-y-6 p-3 sm:p-5 lg:p-6">
       <div className="space-y-2">
         <Link to="/devices" className="inline-flex min-h-10 items-center rounded px-2 text-sm text-blue-700 hover:bg-blue-50 hover:text-blue-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">{t("العودة إلى جرد الأجهزة", "Back to device inventory")}</Link>
-        <PageHeader title={t("إدارة Windows Agent", "Windows Agent management")} description={t("النسخة الجديدة تعمل في سجل منفصل ولا تغيّر تسجيل PowerShell الحالي.", "The new version uses a separate registry and does not change the existing PowerShell registration.")} />
+        <PageHeader title={t("إدارة Windows Agent", "Windows Agent management")} description={t("يتم جمع بيانات الأجهزة عبر Windows Agent مع الاحتفاظ بسجلات الأجهزة التاريخية.", "Device inventory is collected through the Windows Agent while historical device records are retained.")} />
       </div>
 
       {loadError && <ErrorState description={localizeStoredText(loadError, isEnglish)} onRetry={() => setLoadRetry((current) => current + 1)} />}
