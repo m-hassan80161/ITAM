@@ -9,6 +9,7 @@ import { PrismaService } from "../../common/prisma/prisma.service";
 import { DeviceComponentDto } from "./dto/device-component.dto";
 import { InventoryPayloadDto } from "./dto/inventory-payload.dto";
 import { BranchPatternDto } from "./dto/branch-pattern.dto";
+import { AuthenticatedUser } from "../auth/authenticated-user";
 
 type ComponentSnapshot = Prisma.InputJsonObject;
 
@@ -21,7 +22,7 @@ export class InventoryService {
   ) {}
 
   /**
-   * Full upsert of a device report coming from a collector or Windows Agent.
+   * Full upsert of a device inventory report from the Windows Agent.
    * Runs as a single transaction so a partial failure never leaves the
    * device in a half-updated state.
    */
@@ -226,6 +227,7 @@ export class InventoryService {
       software: softwareName
         ? { where: { name: { contains: softwareName, mode: "insensitive" as const } } }
         : true,
+      owner: { select: { id: true, username: true, fullName: true } },
     } satisfies Prisma.DeviceInclude;
     const safeSkip = Number.isFinite(params.skip) ? params.skip! : 0;
     const safeTake = Number.isFinite(params.take) ? params.take! : 50;
@@ -242,12 +244,187 @@ export class InventoryService {
       }),
       this.prisma.device.count({ where }),
     ]);
+    const ownerEmails = [...new Set(devices.flatMap((device) => device.owner ? [device.owner.username] : []))];
+    const ownerNames = ownerEmails.length
+      ? await this.prisma.cpanelAccount.findMany({
+          where: { username: { in: ownerEmails } },
+          select: { username: true, displayName: true },
+        })
+      : [];
+    const displayNameByEmail = new Map(
+      ownerNames.map(({ username, displayName }) => [username.toLowerCase(), displayName]),
+    );
     return {
-      data: devices.map((device) => ({
-        ...device,
-        branch: this.resolveBranch(device, rules),
-      })),
+      data: devices.map((device) => {
+        const displayName = device.owner
+          ? displayNameByEmail.get(device.owner.username.toLowerCase()) ?? null
+          : null;
+        return {
+          ...device,
+          branch: this.resolveBranch(device, rules),
+          owner: device.owner
+            ? {
+                ...device.owner,
+                displayName,
+                fullName: displayName || device.owner.fullName,
+              }
+            : null,
+        };
+      }),
       total,
+    };
+  }
+
+  async listAssignableDeviceOwners(actor: AuthenticatedUser, search?: string) {
+    const normalizedSearch = search?.trim();
+    if (!normalizedSearch) return [];
+    const emails = await this.prisma.cpanelAccount.findMany({
+      where: {
+        username: { startsWith: normalizedSearch, mode: "insensitive" },
+      },
+      select: { username: true, displayName: true },
+      orderBy: { username: "asc" },
+      take: 50,
+    });
+    if (!emails.length) return [];
+    const accounts = await this.prisma.adminAccount.findMany({
+      where: {
+        username: { in: emails.map(({ username }) => username) },
+        role: UserRole.EMPLOYEE,
+        isActive: true,
+        ...(actor.role === UserRole.ADMIN ? { branch: actor.branch ?? "" } : {}),
+      },
+      select: { id: true, username: true, fullName: true, branch: true },
+    });
+    const accountByEmail = new Map(accounts.map((account) => [account.username.toLowerCase(), account]));
+    return emails.flatMap(({ username, displayName }) => {
+      const account = accountByEmail.get(username.toLowerCase());
+      return account
+        ? [{ ...account, displayName, fullName: displayName || account.fullName }]
+        : [];
+    });
+  }
+
+  async assignDeviceOwner(
+    actor: AuthenticatedUser,
+    deviceId: string,
+    ownerId: string | null,
+    displayName?: string,
+  ) {
+    const [device, owner] = await Promise.all([
+      this.prisma.device.findUnique({
+        where: { id: deviceId },
+        select: { id: true, computerName: true, formFactor: true, domain: true },
+      }),
+      ownerId
+        ? this.prisma.adminAccount.findFirst({
+            where: {
+              id: ownerId,
+              role: UserRole.EMPLOYEE,
+              isActive: true,
+              ...(actor.role === UserRole.ADMIN ? { branch: actor.branch ?? "" } : {}),
+            },
+            select: { id: true, username: true, fullName: true, branch: true },
+          })
+        : Promise.resolve(null),
+    ]);
+    if (!device) throw new NotFoundException("Device not found");
+    if (!["LAPTOP", "PC"].includes(device.formFactor ?? "")) {
+      throw new BadRequestException("Only laptops and PCs can be assigned to an employee");
+    }
+    if (ownerId && !owner) throw new NotFoundException("Active employee not found in your branch");
+
+    if (actor.role === UserRole.ADMIN) {
+      if (!actor.branch) throw new BadRequestException("Admin account has no assigned branch");
+      const rules = await this.prisma.branchPattern.findMany({
+        where: { branch: actor.branch },
+        orderBy: [{ pattern: "desc" }],
+      });
+      if (this.resolveBranch(device, rules) !== actor.branch) {
+        throw new BadRequestException("Admins can only assign devices from their assigned branch");
+      }
+    }
+
+    return this.prisma.$transaction(async (transaction) => {
+      const result = await transaction.device.update({
+        where: { id: deviceId },
+        data: { ownerId },
+        select: {
+          id: true,
+          owner: { select: { id: true, username: true, fullName: true } },
+        },
+      });
+      if (owner && displayName?.trim()) {
+        await transaction.cpanelAccount.updateMany({
+          where: { username: owner.username },
+          data: { displayName: displayName.trim() },
+        });
+      }
+      return {
+        ...result,
+        owner: result.owner
+          ? { ...result.owner, displayName: displayName?.trim() || null }
+          : null,
+      };
+    });
+  }
+
+  async myEquipment(
+    actor: AuthenticatedUser,
+    params: {
+      deviceSkip?: number;
+      deviceTake?: number;
+      assetSkip?: number;
+      assetTake?: number;
+    } = {},
+  ) {
+    const deviceSkip = Math.max(Number.isFinite(params.deviceSkip) ? params.deviceSkip! : 0, 0);
+    const assetSkip = Math.max(Number.isFinite(params.assetSkip) ? params.assetSkip! : 0, 0);
+    const deviceTake = Math.min(Math.max(Number.isFinite(params.deviceTake) ? params.deviceTake! : 10, 1), 100);
+    const assetTake = Math.min(Math.max(Number.isFinite(params.assetTake) ? params.assetTake! : 10, 1), 100);
+    const assetWhere: Prisma.TrackedAssetWhereInput = {
+      employee: {
+        is: { email: { equals: actor.username, mode: "insensitive" } },
+      },
+    };
+    const [devices, deviceTotal, assets, assetTotal] = await Promise.all([
+      this.prisma.device.findMany({
+        where: { ownerId: actor.id },
+        skip: deviceSkip,
+        take: deviceTake,
+        orderBy: [{ lastSeenAt: "desc" }, { computerName: "asc" }],
+        select: {
+          id: true,
+          computerName: true,
+          formFactor: true,
+          osName: true,
+          osVersion: true,
+          lastSeenAt: true,
+        },
+      }),
+      this.prisma.device.count({ where: { ownerId: actor.id } }),
+      this.prisma.trackedAsset.findMany({
+        where: assetWhere,
+        skip: assetSkip,
+        take: assetTake,
+        orderBy: [{ createdAt: "desc" }, { assetCode: "asc" }],
+        select: {
+          id: true,
+          assetCode: true,
+          type: true,
+          modelName: true,
+          serialNumber: true,
+          location: true,
+          branch: true,
+          department: true,
+        },
+      }),
+      this.prisma.trackedAsset.count({ where: assetWhere }),
+    ]);
+
+    return {
+      devices: { data: devices, total: deviceTotal },
+      assets: { data: assets, total: assetTotal },
     };
   }
 
@@ -567,7 +744,7 @@ export class InventoryService {
   }
 
   async getDeviceDetail(id: string) {
-    return this.prisma.device.findUnique({
+    const device = await this.prisma.device.findUnique({
       where: { id },
       include: {
         cpu: true,
@@ -575,10 +752,23 @@ export class InventoryService {
         ramModules: true,
         disks: true,
         software: true,
+        owner: { select: { id: true, username: true, fullName: true } },
         gitConfig: true,
         components: { orderBy: [{ category: "asc" }, { name: "asc" }] },
         componentHistory: { orderBy: { changedAt: "desc" } },
       },
     });
+    if (!device?.owner) return device;
+    const cpanelAccount = await this.prisma.cpanelAccount.findUnique({
+      where: { username: device.owner.username },
+      select: { displayName: true },
+    });
+    return {
+      ...device,
+      owner: {
+        ...device.owner,
+        displayName: cpanelAccount?.displayName ?? null,
+      },
+    };
   }
 }

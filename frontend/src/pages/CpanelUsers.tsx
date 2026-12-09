@@ -1,4 +1,5 @@
-import { ChangeEvent, useEffect, useRef, useState } from "react";
+import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from "react";
+import { isAxiosError } from "axios";
 import { authApi, CpanelAccount } from "../lib/api";
 import { EmptyState, ErrorState, PageHeader, Skeleton } from "../components/Ui";
 import { usePagination } from "../hooks/usePagination";
@@ -85,6 +86,10 @@ export function CpanelUsers() {
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState("");
   const [importNotice, setImportNotice] = useState("");
+  const [newEmail, setNewEmail] = useState("");
+  const [newDisplayName, setNewDisplayName] = useState("");
+  const [addingAccount, setAddingAccount] = useState(false);
+  const [addError, setAddError] = useState("");
   const importFileRef = useRef<HTMLInputElement>(null);
   const pagination = usePagination(accounts, {
     storageKey: "cpanel-users",
@@ -136,9 +141,30 @@ export function CpanelUsers() {
     }
   };
 
+  const addAccount = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setAddingAccount(true);
+    setAddError("");
+    try {
+      await authApi.addCpanelAccount(newEmail.trim(), newDisplayName.trim());
+      setNewEmail("");
+      setNewDisplayName("");
+      setRetry((current) => current + 1);
+      setImportNotice(localize(isEnglish, "تمت إضافة البريد واسم العرض إلى السجل.", "Email and display name added to the registry."));
+    } catch (requestError: unknown) {
+      const status = isAxiosError(requestError) ? requestError.response?.status : undefined;
+      setAddError(status === 409
+        ? localize(isEnglish, "هذا البريد مسجل بالفعل. ابحث عنه لتحديث أو استخدام سجله.", "This email is already registered. Search for it to use its record.")
+        : localize(isEnglish, "تعذرت إضافة البريد. راجع البيانات وحاول مرة أخرى.", "Could not add the email. Check the information and try again."));
+    } finally {
+      setAddingAccount(false);
+    }
+  };
+
   const exportCsv = () => {
     const headers = [
       "البريد الإلكتروني",
+      "اسم العرض",
       "النطاق",
       "حساب الاستضافة",
       "الحالة المسجلة",
@@ -152,6 +178,7 @@ export function CpanelUsers() {
     ];
     const rows = accounts.map((account) => [
       account.username,
+      account.displayName ?? "",
       account.domain,
       account.hostingAccountUsername ?? "",
       statusLabel(false, account.status),
@@ -242,7 +269,7 @@ export function CpanelUsers() {
     <section className="space-y-6">
       <PageHeader
         title={localize(isEnglish, "سجلات cPanel Mails", "cPanel Mails")}
-        description={localize(isEnglish, "سجل عناوين البريد المحفوظة لاختيارها عند فتح تيكت؛ لا توجد مزامنة حالية ولا تُستخدم هذه السجلات لتسجيل الدخول.", "A registry of saved email addresses for selecting when opening a ticket. It is not currently synchronized and these records are not used to sign in.")}
+        description={localize(isEnglish, "سجل البريد واسم العرض لاستخدامهما في إسناد الأصول والأجهزة وفتح التيكتس؛ الإضافة تحفظ سجلًا داخليًا فقط.", "Email and display-name records used for asset/device assignments and tickets; adding an entry only saves it to this internal registry.")}
         actions={<>
           <input
             ref={importFileRef}
@@ -279,9 +306,48 @@ export function CpanelUsers() {
       {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</p>}
       {importError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{importError}</p>}
       {importNotice && <p role="status" className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-900">{importNotice}</p>}
+      {addError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{addError}</p>}
       <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
         {localize(isEnglish, "هذا سجل داخلي غير متصل بخدمة cPanel. استيراد CSV يضيف عناوين إلى السجل فقط ولا ينشئ صناديق بريد حقيقية؛ وحذف سجل لا يحذف صندوق البريد أو حساب المستخدم الداخلي.", "This is an internal registry and is not connected to the cPanel service. CSV import only adds addresses to this registry; it does not create mailboxes. Deleting a record does not delete the actual mailbox or internal user account.")}
       </p>
+
+      <form onSubmit={(event) => void addAccount(event)} className="ui-card grid gap-3 p-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
+        <label className="block space-y-1 text-sm font-medium text-slate-700">
+          <span>{localize(isEnglish, "البريد الإلكتروني", "Email address")}</span>
+          <input
+            required
+            type="email"
+            maxLength={254}
+            value={newEmail}
+            onChange={(event) => setNewEmail(event.target.value)}
+            dir="ltr"
+            className="min-h-11 w-full rounded-lg border border-slate-300 px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+            placeholder="m.hassan@rowad-eg.com"
+          />
+        </label>
+        <label className="block space-y-1 text-sm font-medium text-slate-700">
+          <span>{localize(isEnglish, "Display Name", "Display Name")}</span>
+          <input
+            required
+            minLength={2}
+            maxLength={160}
+            value={newDisplayName}
+            onChange={(event) => setNewDisplayName(event.target.value)}
+            dir="auto"
+            className="min-h-11 w-full rounded-lg border border-slate-300 px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+            placeholder={localize(isEnglish, "مثال: mohamed hassan", "e.g. mohamed hassan")}
+          />
+        </label>
+        <button
+          type="submit"
+          disabled={addingAccount}
+          className="inline-flex min-h-11 items-center justify-center rounded-lg bg-blue-700 px-4 py-2 font-medium text-white hover:bg-blue-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {addingAccount
+            ? localize(isEnglish, "جارٍ الإضافة...", "Adding...")
+            : localize(isEnglish, "إضافة بريد", "Add email")}
+        </button>
+      </form>
 
       <section className="ui-card overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 p-5">
@@ -300,10 +366,11 @@ export function CpanelUsers() {
         </div>
         {loading ? <div className="p-5"><Skeleton label={localize(isEnglish, "جارٍ تحميل الحسابات...", "Loading accounts...")} /></div> : (
           <div className="overflow-x-auto">
-          <ResizableTable storageKey="cpanel-users" className="w-full min-w-[72rem] text-start text-sm">
+          <ResizableTable storageKey="cpanel-users" className="w-full min-w-[76rem] text-start text-sm">
             <thead className="sticky top-0 z-10 bg-slate-50 text-slate-700">
               <tr>
                 <th scope="col" className="p-3 text-start font-semibold">{localize(isEnglish, "البريد", "Email")}</th>
+                <th scope="col" className="p-3 text-start font-semibold">{localize(isEnglish, "اسم العرض", "Display Name")}</th>
                 <th scope="col" className="p-3 text-start font-semibold">{localize(isEnglish, "النطاق", "Domain")}</th>
                 <th scope="col" className="p-3 text-start font-semibold">{localize(isEnglish, "حساب الاستضافة", "Hosting Account")}</th>
                 <th scope="col" className="p-3 text-start font-semibold">{localize(isEnglish, "آخر حالة مسجلة", "Last Recorded Status")}</th>
@@ -315,7 +382,7 @@ export function CpanelUsers() {
             <tbody className="divide-y divide-slate-100">
               {!accounts.length && (
                 <tr>
-                  <td colSpan={7} className="p-5">
+                  <td colSpan={8} className="p-5">
                     <EmptyState
                       title={localize(isEnglish, "لا توجد سجلات مطابقة", "No matching records")}
                       description={search.trim()
@@ -330,6 +397,7 @@ export function CpanelUsers() {
                 return (
                   <tr key={account.username} className="text-slate-700 transition-colors hover:bg-slate-50">
                     <td className="p-3 font-medium" dir="ltr">{account.username}</td>
+                    <td className="p-3">{account.displayName || "—"}</td>
                     <td className="p-3" dir="ltr">{account.domain}</td>
                     <td className="p-3" dir="ltr">{account.hostingAccountUsername ?? localize(isEnglish, "غير معروف", "Unknown")}</td>
                     <td className="p-3">

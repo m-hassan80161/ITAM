@@ -1,14 +1,16 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { authApi } from "./lib/api";
 import { AppUser } from "./lib/api";
 import { Navigation } from "./components/Navigation";
 import { useLanguage } from "./lib/locale";
+import { useResizableFrames } from "./hooks/useResizableFrames";
 
 const AdminDashboard = lazy(() => import("./pages/AdminDashboard").then(({ AdminDashboard }) => ({ default: AdminDashboard })));
 const AdminTicketCreate = lazy(() => import("./pages/AdminTicketCreate").then(({ AdminTicketCreate }) => ({ default: AdminTicketCreate })));
 const BranchPatternSettings = lazy(() => import("./pages/BranchPatternSettings").then(({ BranchPatternSettings }) => ({ default: BranchPatternSettings })));
 const EmployeeTickets = lazy(() => import("./pages/EmployeeTickets").then(({ EmployeeTickets }) => ({ default: EmployeeTickets })));
+const MyEquipment = lazy(() => import("./pages/MyEquipment").then(({ MyEquipment }) => ({ default: MyEquipment })));
 const SystemLogs = lazy(() => import("./pages/SystemLogs").then(({ SystemLogs }) => ({ default: SystemLogs })));
 const DeviceDetail = lazy(() => import("./pages/DeviceDetail").then(({ DeviceDetail }) => ({ default: DeviceDetail })));
 const DeviceList = lazy(() => import("./pages/DeviceList").then(({ DeviceList }) => ({ default: DeviceList })));
@@ -61,10 +63,15 @@ function isAppUser(value: unknown): value is AppUser {
 export default function App() {
   const { isEnglish } = useLanguage();
   const location = useLocation();
+  const appRootRef = useRef<HTMLElement | null>(null);
   const [authState, setAuthState] = useState<AuthState>("checking");
   const [currentUser, setCurrentUser] = useState<AppUser | null>(null);
   const [authError, setAuthError] = useState("");
   const [loggingOut, setLoggingOut] = useState(false);
+  useEffect(() => {
+    appRootRef.current = document.getElementById("root");
+  }, []);
+  useResizableFrames(appRootRef, location.pathname, authState !== "checking");
 
   const checkSession = () => {
     setAuthState("checking");
@@ -167,6 +174,7 @@ export default function App() {
 
   const isAdmin = currentUser.role === "ADMIN" || currentUser.role === "SUPER_ADMIN";
   const canMonitor = currentUser.role === "MANAGER" || currentUser.role === "SUPER_ADMIN";
+  const isEmployee = currentUser.role === "EMPLOYEE";
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -174,17 +182,17 @@ export default function App() {
         {isEnglish ? "Skip to main content" : "انتقل إلى المحتوى الرئيسي"}
       </a>
       <Navigation user={currentUser} loggingOut={loggingOut} onLogout={handleLogout} />
-      <div className="app-shell-content min-h-screen pt-16 md:pt-0">
+      <div className="app-shell-content min-h-screen">
         {authError && (
           <div role="alert" className="mx-auto mt-4 max-w-7xl rounded bg-red-100 p-3 text-red-700">
             {authError}
           </div>
         )}
 
-        <main id="main-content" tabIndex={-1} className="mx-auto max-w-7xl px-4 py-8">
+        <main id="main-content" tabIndex={-1} className="app-page-container">
           <Suspense fallback={<PageLoadingFallback isEnglish={isEnglish} />}>
           <Routes>
-          <Route path="/" element={<Navigate to={isAdmin || canMonitor ? "/manager/dashboard" : "/tickets"} replace />} />
+          <Route path="/" element={<Navigate to={isAdmin || canMonitor ? "/manager/dashboard" : isEmployee ? "/my-equipment" : "/tickets"} replace />} />
           <Route path="/tickets" element={
             currentUser.role === "EMPLOYEE"
               ? <EmployeeTickets user={currentUser} />
@@ -192,6 +200,7 @@ export default function App() {
                 ? <AdminDashboard user={currentUser} />
                 : <Navigate to="/manager/dashboard" replace />
           } />
+          <Route path="/my-equipment" element={currentUser.role === "EMPLOYEE" ? <MyEquipment /> : <Navigate to="/tickets" replace />} />
           <Route path="/tickets/new" element={
             currentUser.role === "EMPLOYEE"
               ? <EmployeeTickets user={currentUser} create />

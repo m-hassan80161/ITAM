@@ -70,7 +70,19 @@ export class CpanelArchiveService {
       : matches;
   }
 
-  async addAccount(actor: AuthenticatedUser, email: string) {
+  async searchAssignmentEmails(actor: AuthenticatedUser, search?: string) {
+    this.assertSupportStaff(actor);
+    const prefix = search?.trim();
+    if (!prefix) return [];
+    return this.prisma.cpanelAccount.findMany({
+      where: { username: { startsWith: prefix, mode: "insensitive" } },
+      select: { username: true, displayName: true },
+      orderBy: { username: "asc" },
+      take: 50,
+    });
+  }
+
+  async addAccount(actor: AuthenticatedUser, email: string, displayName?: string) {
     this.assertSupportStaff(actor);
     const username = email.trim().toLowerCase();
     const existing = await this.prisma.cpanelAccount.findUnique({ where: { username } });
@@ -80,6 +92,7 @@ export class CpanelArchiveService {
       return await this.prisma.cpanelAccount.create({
         data: {
           username,
+          displayName: displayName?.trim() || null,
           domain: username.slice(username.lastIndexOf("@") + 1),
           status: "MISSING",
         },

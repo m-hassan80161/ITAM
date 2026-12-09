@@ -30,6 +30,7 @@ import { AgentUpdateStatusDto } from "./dto/agent-update-status.dto";
 
 const ONLINE_WINDOW_MS = 5 * 60 * 1000;
 const SCAN_RETRY_AFTER_MS = 10 * 60 * 1000;
+const UPDATE_INSTALL_TIMEOUT_MS = 15 * 60 * 1000;
 const MAX_RELEASE_SIZE = 200 * 1024 * 1024;
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
@@ -580,6 +581,47 @@ export class WindowsAgentService {
         enrolledAt: true,
       },
     });
+    const now = new Date();
+    const staleInstallCutoff = new Date(now.getTime() - UPDATE_INSTALL_TIMEOUT_MS);
+    for (const agent of agents) {
+      if (
+        agent.updateStatus !== "INSTALLING" ||
+        !agent.updateTargetVersion ||
+        agent.agentVersion === agent.updateTargetVersion ||
+        !agent.updateStatusAt ||
+        agent.updateStatusAt >= staleInstallCutoff
+      ) {
+        continue;
+      }
+
+      const message = `Installation of ${agent.updateTargetVersion} did not complete within 15 minutes; Agent is still running ${agent.agentVersion}. Check C:\\ProgramData\\ITAM\\WindowsAgent\\updates\\install-${agent.updateTargetVersion}.log on the device.`;
+      const expired = await this.prisma.windowsAgent.updateMany({
+        where: {
+          id: agent.id,
+          updateStatus: "INSTALLING",
+          updateTargetVersion: agent.updateTargetVersion,
+          updateStatusAt: { lt: staleInstallCutoff },
+        },
+        data: {
+          updateStatus: "FAILED",
+          updateMessage: message,
+          updateStatusAt: now,
+        },
+      });
+      if (expired.count === 0) continue;
+
+      agent.updateStatus = "FAILED";
+      agent.updateMessage = message;
+      agent.updateStatusAt = now;
+      await this.logs.agentUpdateEvent(
+        agent.id,
+        agent.computerName,
+        "FAILED",
+        agent.updateTargetVersion,
+        message,
+      );
+    }
+
     const onlineCutoff = Date.now() - ONLINE_WINDOW_MS;
     return agents.map((agent) => ({
       ...agent,
@@ -702,7 +744,7 @@ export class WindowsAgentService {
         agent.agentVersion !== agent.updateTargetVersion
       ) {
         const statusIsRecent = agent.updateStatusAt !== null &&
-          Date.now() - agent.updateStatusAt.getTime() <= 15 * 60 * 1000;
+          Date.now() - agent.updateStatusAt.getTime() <= UPDATE_INSTALL_TIMEOUT_MS;
         if (statusIsRecent) {
           return {
             version: null,

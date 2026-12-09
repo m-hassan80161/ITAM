@@ -16,11 +16,17 @@ describe("CpanelArchiveService.importAccounts", () => {
     managedBranches: [],
   };
   let createMany: jest.Mock;
+  let findMany: jest.Mock;
+  let create: jest.Mock;
+  let findUnique: jest.Mock;
   let service: CpanelArchiveService;
 
   beforeEach(() => {
     createMany = jest.fn().mockResolvedValue({ count: 2 });
-    const prisma = { cpanelAccount: { createMany } };
+    findMany = jest.fn();
+    create = jest.fn();
+    findUnique = jest.fn();
+    const prisma = { cpanelAccount: { createMany, findMany, create, findUnique } };
     service = new CpanelArchiveService(prisma as unknown as PrismaService);
   });
 
@@ -46,5 +52,39 @@ describe("CpanelArchiveService.importAccounts", () => {
       ["it@example.com"],
     )).rejects.toBeInstanceOf(ForbiddenException);
     expect(createMany).not.toHaveBeenCalled();
+  });
+
+  it("searches registered assignment emails by prefix with a bounded result set", async () => {
+    findMany.mockResolvedValue([{ username: "m.hassan@rowad-eg.com", displayName: "mohamed hassan" }]);
+
+    await expect(service.searchAssignmentEmails(admin, "m")).resolves.toEqual([
+      { username: "m.hassan@rowad-eg.com", displayName: "mohamed hassan" },
+    ]);
+
+    expect(findMany).toHaveBeenCalledWith({
+      where: { username: { startsWith: "m", mode: "insensitive" } },
+      select: { username: true, displayName: true },
+      orderBy: { username: "asc" },
+      take: 50,
+    });
+  });
+
+  it("stores the display name when adding an email record", async () => {
+    findUnique.mockResolvedValue(null);
+    create.mockResolvedValue({
+      username: "m.hassan@rowad-eg.com",
+      displayName: "mohamed hassan",
+    });
+
+    await service.addAccount(admin, " M.Hassan@Rowad-EG.com ", " mohamed hassan ");
+
+    expect(create).toHaveBeenCalledWith({
+      data: {
+        username: "m.hassan@rowad-eg.com",
+        displayName: "mohamed hassan",
+        domain: "rowad-eg.com",
+        status: "MISSING",
+      },
+    });
   });
 });

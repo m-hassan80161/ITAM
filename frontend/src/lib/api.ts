@@ -85,8 +85,12 @@ export const authApi = {
         ...(search?.trim() ? { search: search.trim() } : {}),
       },
     }),
-  addCpanelAccount: (email: string) =>
-    api.post<CpanelAccount>("/auth/cpanel/accounts", { email }),
+  cpanelAssignmentEmails: (search: string) =>
+    api.get<CpanelAssignmentEmail[]>("/auth/cpanel/assignment-emails", {
+      params: search.trim() ? { search: search.trim() } : {},
+    }),
+  addCpanelAccount: (email: string, displayName?: string) =>
+    api.post<CpanelAccount>("/auth/cpanel/accounts", { email, ...(displayName?.trim() ? { displayName: displayName.trim() } : {}) }),
   importCpanelAccounts: (emails: string[]) =>
     api.post<{ imported: number; skipped: number }>("/auth/cpanel/accounts/import", { emails }),
   deleteCpanelAccount: (username: string) =>
@@ -95,6 +99,7 @@ export const authApi = {
 
 export interface CpanelAccount {
   username: string;
+  displayName: string | null;
   domain: string;
   hostingAccountUsername: string | null;
   status: "ACTIVE" | "SUSPENDED" | "MISSING";
@@ -105,6 +110,11 @@ export interface CpanelAccount {
     isActive: boolean;
     authProvider: "LOCAL" | "CPANEL";
   } | null;
+}
+
+export interface CpanelAssignmentEmail {
+  username: string;
+  displayName: string | null;
 }
 
 export type UserRole = "EMPLOYEE" | "ADMIN" | "MANAGER" | "SUPER_ADMIN";
@@ -269,6 +279,19 @@ export const inventoryApi = {
       },
     }),
   detail: (id: string) => api.get(`/inventory/${id}`),
+  myEquipment: (params: {
+    deviceSkip: number;
+    deviceTake: number;
+    assetSkip: number;
+    assetTake: number;
+  }) => api.get<MyEquipmentResponse>("/inventory/mine", { params }),
+  deviceOwners: (search = "") =>
+    api.get<DeviceOwnerOption[]>("/inventory/owners", { params: { search: search || undefined } }),
+  assignDeviceOwner: (deviceId: string, ownerId: string | null, displayName?: string) =>
+    api.put<{ id: string; owner: Pick<DeviceOwnerOption, "id" | "username" | "fullName" | "displayName"> | null }>(
+      `/inventory/${deviceId}/owner`,
+      { ownerId, ...(displayName?.trim() ? { displayName: displayName.trim() } : {}) },
+    ),
   remove: (id: string) => api.delete(`/inventory/${id}`),
   addComponent: (deviceId: string, component: DeviceComponentInput) =>
     api.post(`/inventory/${deviceId}/components`, component),
@@ -279,7 +302,6 @@ export const inventoryApi = {
   ) => api.put(`/inventory/${deviceId}/components/${componentId}`, component),
   removeComponent: (deviceId: string, componentId: string) =>
     api.delete(`/inventory/${deviceId}/components/${componentId}`),
-  ingest: (payload: any) => api.post("/inventory", payload),
   exportDevices: (branch?: string, softwareName?: string, computerName?: string) =>
     api.get<ExportDevice[]>("/inventory/export", {
       params: {
@@ -317,6 +339,7 @@ export interface InventoryListItem {
   formFactor?: "LAPTOP" | "PC" | "UNKNOWN" | null;
   lastSeenAt: string;
   branch?: string | null;
+  owner?: Pick<DeviceOwnerOption, "id" | "username" | "fullName" | "displayName"> | null;
   software?: Array<{ id: string; name: string; version: string }>;
   installedSoftware?: Array<{ id: string; name: string; version: string }>;
 }
@@ -324,6 +347,41 @@ export interface InventoryListItem {
 export interface InventoryListResponse {
   data: InventoryListItem[];
   total: number;
+}
+
+export interface DeviceOwnerOption {
+  id: string;
+  username: string;
+  fullName: string;
+  branch: string | null;
+  displayName?: string | null;
+}
+
+export interface MyEquipmentResponse {
+  devices: {
+    data: Array<{
+      id: string;
+      computerName: string;
+      formFactor: "LAPTOP" | "PC" | "UNKNOWN" | null;
+      osName: string | null;
+      osVersion: string | null;
+      lastSeenAt: string;
+    }>;
+    total: number;
+  };
+  assets: {
+    data: Array<{
+      id: string;
+      assetCode: string;
+      type: AssetType;
+      modelName: string;
+      serialNumber: string | null;
+      location: string;
+      branch: string | null;
+      department: string | null;
+    }>;
+    total: number;
+  };
 }
 
 export type AssetType = "PRINTER" | "SCANNER" | "PC" | "MONITOR" | "OTHER";
@@ -509,6 +567,7 @@ export interface WindowsAgentReleaseList {
 export const assetsApi = {
   options: () =>
     api.get<{ branches: Array<{ name: string }>; employees: AssetEmployee[] }>("/assets/options"),
+  branches: () => api.get<Array<{ name: string }>>("/assets/branches"),
   list: (search = "") =>
     api.get<{ data: TrackedAsset[]; total: number }>("/assets", {
       params: search.trim() ? { search: search.trim() } : {},

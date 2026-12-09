@@ -26,6 +26,8 @@ model Device {
   domain       String?
   ipAddresses  String[]          @default([])
   formFactor   DeviceFormFactor?
+  ownerId      String?
+  owner        AdminAccount?     @relation("DeviceOwner", fields: [ownerId], references: [id], onDelete: SetNull)
   lastSeenAt   DateTime          @default(now())
   createdAt    DateTime          @default(now())
   updatedAt    DateTime          @updatedAt
@@ -41,6 +43,7 @@ model Device {
   componentHistory DeviceComponentHistory[]
 
   @@index([computerName])
+  @@index([ownerId])
 }
 
 model WindowsAgent {
@@ -178,10 +181,13 @@ model AdminAccount {
   transferRequestsSent     TicketTransferRequest[] @relation("TicketTransferRequester")
   transferRequestsReceived TicketTransferRequest[] @relation("TicketTransferRecipient")
   trackedAssetsCreated     TrackedAsset[]          @relation("TrackedAssetCreator")
+  ownedDevices             Device[]                @relation("DeviceOwner")
   assetLocationChanges     AssetLocationHistory[]  @relation("AssetLocationChanger")
   assetMaintenanceCreated  AssetMaintenance[]      @relation("AssetMaintenanceCreator")
 
   @@index([isActive, deleteAfter])
+  @@index([role, isActive, fullName])
+  @@index([role, branch, isActive, fullName])
 }
 
 enum AuthProvider {
@@ -197,6 +203,7 @@ enum CpanelAccountStatus {
 
 model CpanelAccount {
   username               String              @id
+  displayName            String?
   domain                 String
   hostingAccountUsername String?
   status                 CpanelAccountStatus

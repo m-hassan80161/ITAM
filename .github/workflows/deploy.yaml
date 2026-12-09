@@ -250,6 +250,8 @@ jobs:
             to_regclass('public.\"TrackedAsset\"') IS NOT NULL
             AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='Ticket' AND column_name='ticketNumber')
             AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='Device' AND column_name='formFactor')
+            AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='Device' AND column_name='ownerId')
+            AND EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname='public' AND tablename='Device' AND indexname='Device_ownerId_idx')
             AND EXISTS (SELECT 1 FROM pg_type WHERE typname='DeviceFormFactor')
             AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='InstalledSoftware' AND column_name='lastCheckedAt')
             AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='WindowsAgent' AND column_name='ipAddresses')

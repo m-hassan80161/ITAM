@@ -285,7 +285,7 @@ export function DeviceList({ user }: DeviceListProps) {
       )}
 
       <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm" aria-busy={loading}>
-        <ResizableTable storageKey="managed-device-inventory" className="w-full min-w-[1150px] text-start">
+        <ResizableTable storageKey="managed-device-inventory" className="w-full min-w-[1280px] text-start">
           <thead className="sticky top-0 border-b bg-slate-100 text-slate-700">
             <tr>
               <th scope="col" className="px-6 py-3 text-start">{t("اسم الجهاز", "Computer name")}</th>
@@ -293,6 +293,7 @@ export function DeviceList({ user }: DeviceListProps) {
               <th scope="col" className="px-6 py-3 text-start">{t("نوع الجهاز", "Device type")}</th>
               <th scope="col" className="px-6 py-3 text-start">{t("الفرع", "Branch")}</th>
               <th scope="col" className="px-6 py-3 text-start">{t("المستخدم", "User")}</th>
+              <th scope="col" className="px-6 py-3 text-start">{t("الموظف المسؤول", "Assigned employee")}</th>
               <th scope="col" className="px-6 py-3 text-start">{t("نظام التشغيل", "Operating system")}</th>
               <th scope="col" className="px-6 py-3 text-start">{t("البرنامج / الإصدار", "Software / version")}</th>
               <th scope="col" className="px-6 py-3 text-start">{t("آخر ظهور", "Last seen")}</th>
@@ -321,6 +322,14 @@ export function DeviceList({ user }: DeviceListProps) {
                 <td className="px-6 py-4 text-sm">{device.branch ?? t("غير محدد", "Unspecified")}</td>
                 <td className="px-6 py-4 text-sm text-slate-600">
                   {device.loggedInUser || "—"}
+                </td>
+                <td className="px-6 py-4 text-sm">
+                  {device.owner ? (
+                    <>
+                      <span className="block font-medium">{device.owner.fullName}</span>
+                      <span className="block text-xs text-slate-600" dir="ltr">{device.owner.username}</span>
+                    </>
+                  ) : <span className="text-slate-500">{t("غير مسند", "Unassigned")}</span>}
                 </td>
                 <td className="px-6 py-4 text-sm">
                   {device.osName} {device.osVersion ? `(${device.osVersion})` : ""}
@@ -378,14 +387,14 @@ export function DeviceList({ user }: DeviceListProps) {
             })}
             {loading && devices.length === 0 && (
               <tr>
-                <td colSpan={9} className="px-6 py-8 text-center text-slate-500">
+                <td colSpan={10} className="px-6 py-8 text-center text-slate-500">
                   <div className="ui-skeleton mx-auto h-5 w-full max-w-sm" role="status" aria-label={t("جارٍ تحميل الأجهزة...", "Loading devices...")} />
                 </td>
               </tr>
             )}
             {!loading && devices.length === 0 && (
               <tr>
-                <td colSpan={9} className="px-6 py-8 text-center text-slate-500">
+                <td colSpan={10} className="px-6 py-8 text-center text-slate-500">
                   {computerName || softwareName
                     ? t("لا توجد أجهزة مطابقة لخيارات البحث.", "No devices match the selected filters.")
                     : t("لا توجد أجهزة مسجلة.", "No devices have been registered.")}
