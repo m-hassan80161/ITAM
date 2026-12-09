@@ -10,7 +10,7 @@ export class CompletePasswordResetDto {
   code: string;
 
   @IsString()
-  @MinLength(12)
+  @MinLength(6)
   @MaxLength(256)
   password: string;
 }

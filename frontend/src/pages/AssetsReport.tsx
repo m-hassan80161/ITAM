@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { AssetReport, AssetType, Ticket, assetsApi, windowsAgentApi } from "../lib/api";
+import { AssetReport, Ticket, assetsApi, windowsAgentApi } from "../lib/api";
 import { EmptyState, ErrorState, PageHeader, Skeleton } from "../components/Ui";
 import { Pagination } from "../components/ui/Pagination";
 import { ResizableTable } from "../components/ui/ResizableTable";
@@ -9,6 +9,7 @@ import { useLanguage } from "../lib/locale";
 import { ticketsApi } from "../lib/ticketsApi";
 import { TicketReportDialog } from "../components/tickets/TicketReportDialog";
 import { FileText } from "lucide-react";
+import { getAssetTypeName } from "../lib/assetTypeLabels";
 
 type ChartValue = {
   label: string;
@@ -59,22 +60,6 @@ function downloadReportFile(content: string, type: string, filename: string) {
   anchor.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-
-const ASSET_TYPE_LABELS: Record<AssetType, string> = {
-  PRINTER: "طابعة",
-  SCANNER: "ماسح ضوئي",
-  PC: "كمبيوتر",
-  MONITOR: "شاشة",
-  OTHER: "أخرى",
-};
-
-const ASSET_TYPE_LABELS_EN: Record<AssetType, string> = {
-  PRINTER: "Printer",
-  SCANNER: "Scanner",
-  PC: "Computer",
-  MONITOR: "Monitor",
-  OTHER: "Other",
-};
 
 function formatDate(value: string | null, isEnglish: boolean) {
   return value ? new Date(value).toLocaleDateString(isEnglish ? "en-US" : "ar-EG") : "—";
@@ -181,7 +166,7 @@ export function AssetsReport() {
       setTicketRows(allTickets);
       setTicketReportOpen(true);
     } catch {
-      setTicketReportError(t("تعذر تحميل بيانات تقرير التيكتس. حاول مرة أخرى.", "Could not load ticket report data. Please try again."));
+      setTicketReportError(t("تعذر تحميل بيانات تقرير التذاكر. حاول مرة أخرى.", "Could not load ticket report data. Please try again."));
     } finally {
       setTicketReportLoading(false);
     }
@@ -213,7 +198,7 @@ export function AssetsReport() {
       ...report.frequentMaintenanceAssets.map((asset) => [
         t("صيانة متكررة", "Frequent maintenance"),
         asset.assetCode,
-        `${isEnglish ? ASSET_TYPE_LABELS_EN[asset.type] : ASSET_TYPE_LABELS[asset.type]} - ${asset.modelName}`,
+        `${getAssetTypeName(asset.type, asset.typeOption, isEnglish)} - ${asset.modelName}`,
         asset.branch ?? asset.location,
         asset.maintenanceCount,
         asset.lastMaintenanceDate ? new Date(asset.lastMaintenanceDate).toISOString() : "",
@@ -255,7 +240,7 @@ export function AssetsReport() {
       [t("رقم الأصل", "Asset ID"), t("النوع", "Type"), t("الموديل", "Model"), t("المكان", "Location"), t("عدد الصيانات", "Maintenance count"), t("آخر صيانة", "Last maintenance")],
       ...report.frequentMaintenanceAssets.map((asset) => [
         asset.assetCode,
-        isEnglish ? ASSET_TYPE_LABELS_EN[asset.type] : ASSET_TYPE_LABELS[asset.type],
+        getAssetTypeName(asset.type, asset.typeOption, isEnglish),
         asset.modelName,
         asset.branch ?? asset.location,
         asset.maintenanceCount,
@@ -332,7 +317,7 @@ footer{margin-top:24px;color:#475569;font-size:13px}
 ${charts}
 <h2>${escapeHtml(t("الأجهزة كثيرة الصيانة", "Devices with frequent maintenance"))}</h2>
 <table><thead><tr>${[t("رقم الأصل", "Asset ID"), t("النوع والموديل", "Type and model"), t("المكان", "Location"), t("عدد الصيانات", "Maintenance count"), t("آخر صيانة", "Last maintenance")].map((cell) => `<th>${escapeHtml(cell)}</th>`).join("")}</tr></thead>
-<tbody>${report.frequentMaintenanceAssets.map((asset) => `<tr><td>${escapeHtml(asset.assetCode)}</td><td>${escapeHtml(`${isEnglish ? ASSET_TYPE_LABELS_EN[asset.type] : ASSET_TYPE_LABELS[asset.type]} · ${asset.modelName}`)}</td><td>${escapeHtml(asset.branch ?? asset.location)}</td><td>${asset.maintenanceCount}</td><td>${escapeHtml(formatDate(asset.lastMaintenanceDate, isEnglish))}</td></tr>`).join("")}</tbody></table>
+<tbody>${report.frequentMaintenanceAssets.map((asset) => `<tr><td>${escapeHtml(asset.assetCode)}</td><td>${escapeHtml(`${getAssetTypeName(asset.type, asset.typeOption, isEnglish)} · ${asset.modelName}`)}</td><td>${escapeHtml(asset.branch ?? asset.location)}</td><td>${asset.maintenanceCount}</td><td>${escapeHtml(formatDate(asset.lastMaintenanceDate, isEnglish))}</td></tr>`).join("")}</tbody></table>
 <h2>${escapeHtml(t("ملخصات الصيانة المتكررة", "Recurring maintenance summaries"))}</h2>
 <table><thead><tr>${[t("الملخص", "Summary"), t("عدد الأصول", "Asset count"), t("عدد التكرار", "Occurrences")].map((cell) => `<th>${escapeHtml(cell)}</th>`).join("")}</tr></thead>
 <tbody>${report.recurringIssues.map((issue) => `<tr><td>${escapeHtml(issue.summary)}</td><td>${issue.assetCount}</td><td>${issue.count}</td></tr>`).join("")}</tbody></table>
@@ -349,7 +334,7 @@ ${charts}
     <section className="report-page print-report space-y-6">
       <PageHeader
         title={t("تقارير الأصول والتذاكر والأجهزة", "Asset, Ticket, and Device Reports")}
-        description={t("اختر القسم لعرض تقرير الأصول أو التيكتس أو الأجهزة والصيانة.", "Choose a section to view the asset, ticket, or device and maintenance report.")}
+        description={t("اختر القسم لعرض تقرير الأصول أو التذاكر أو الأجهزة والصيانة.", "Choose a section to view the asset, ticket, or device and maintenance report.")}
         actions={<>
           <Link to="/assets" className="inline-flex min-h-11 items-center justify-center rounded-xl border border-slate-300 px-4 py-2 text-center font-medium text-slate-700 transition hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" data-print-hidden="true">{t("العودة إلى سجل الأصول", "Back to the asset register")}</Link>
           <Link to="/assets/maintenance" className="inline-flex min-h-11 items-center justify-center rounded-xl border border-blue-700 px-4 py-2 text-center font-medium text-blue-700 transition hover:bg-blue-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" data-print-hidden="true">
@@ -374,7 +359,7 @@ ${charts}
       <div className="flex flex-wrap gap-2 border-b border-slate-200" role="tablist" aria-label={t("أقسام التقارير", "Report sections")}>
         {([
           ["assets", t("تقرير الأصول", "Asset report")],
-          ["tickets", t("تقرير التيكتس", "Ticket report")],
+          ["tickets", t("تقرير التذاكر", "Ticket report")],
           ["devices", t("تقرير الأجهزة والصيانة", "Device and maintenance report")],
         ] as const).map(([key, label]) => (
           <button
@@ -411,12 +396,12 @@ ${charts}
         <section id="report-panel-tickets" role="tabpanel" aria-labelledby="report-tab-tickets" className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
             <div>
-              <h2 className="font-semibold">{t("التقرير التفصيلي للتيكتس", "Detailed ticket report")}</h2>
+              <h2 className="font-semibold">{t("التقرير التفصيلي للتذاكر", "Detailed ticket report")}</h2>
               <p className="mt-1 text-sm text-slate-600">{t("اعرض الرسوم والتفاصيل وصدّر النتائج المطابقة لصلاحيات حسابك.", "View charts and ticket details, then export results within your account permissions.")}</p>
             </div>
             <button type="button" onClick={() => void openTicketReport()} disabled={ticketReportLoading} className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 font-medium text-white hover:bg-blue-800 disabled:cursor-wait disabled:opacity-60">
               <FileText className="h-4 w-4" aria-hidden="true" />
-              {ticketReportLoading ? t("جارٍ إعداد التقرير...", "Preparing report...") : t("فتح تقرير التيكتس", "Open ticket report")}
+              {ticketReportLoading ? t("جارٍ إعداد التقرير...", "Preparing report...") : t("فتح تقرير التذاكر", "Open ticket report")}
             </button>
             {ticketReportError && <p role="alert" className="w-full rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{ticketReportError}</p>}
           </div>
@@ -426,7 +411,7 @@ ${charts}
             <ReportCard title={t("بانتظار الموظف", "Waiting for employee")} value={ticketStatus.waitingUser} isEnglish={isEnglish} />
           </div>
           <StatusChart
-            title={t("حالة التيكتس", "Ticket status")}
+            title={t("حالة التذاكر", "Ticket status")}
             isEnglish={isEnglish}
             values={[
               { label: t("مفتوحة", "Open"), value: ticketStatus.open, color: "bg-blue-600" },
@@ -487,7 +472,7 @@ ${charts}
                     <td className="p-3 font-mono" dir="ltr">
                       <Link to={`/assets/${asset.id}`} className="font-semibold text-blue-700 hover:underline">{asset.assetCode}</Link>
                     </td>
-                    <td className="p-3">{isEnglish ? ASSET_TYPE_LABELS_EN[asset.type] : ASSET_TYPE_LABELS[asset.type]} · {asset.modelName}</td>
+                    <td className="p-3">{getAssetTypeName(asset.type, asset.typeOption, isEnglish)} · {asset.modelName}</td>
                     <td className="p-3">{asset.branch ?? asset.location}</td>
                     <td className="p-3 font-semibold">{asset.maintenanceCount}</td>
                     <td className="p-3">{formatDate(asset.lastMaintenanceDate, isEnglish)}</td>
@@ -517,7 +502,7 @@ ${charts}
                 {report.frequentMaintenanceAssets.map((asset) => (
                   <tr key={asset.id} className="align-top">
                     <td className="p-3 font-mono" dir="ltr"><Link to={`/assets/${asset.id}`} className="font-semibold text-blue-700">{asset.assetCode}</Link></td>
-                    <td className="p-3">{isEnglish ? ASSET_TYPE_LABELS_EN[asset.type] : ASSET_TYPE_LABELS[asset.type]} · {asset.modelName}</td>
+                    <td className="p-3">{getAssetTypeName(asset.type, asset.typeOption, isEnglish)} · {asset.modelName}</td>
                     <td className="p-3">{asset.branch ?? asset.location}</td>
                     <td className="p-3 font-semibold">{asset.maintenanceCount}</td>
                     <td className="p-3">{formatDate(asset.lastMaintenanceDate, isEnglish)}</td>
@@ -577,7 +562,7 @@ ${charts}
         open={ticketReportOpen}
         onClose={() => setTicketReportOpen(false)}
         tickets={ticketRows}
-        filters={[t("كل التيكتس التي يسمح بها حسابك", "All tickets visible to your account")]}
+        filters={[t("كل التذاكر التي يسمح بها حسابك", "All tickets visible to your account")]}
         generatedBy={t("مسؤول النظام", "System administrator")}
         isEnglish={isEnglish}
       />

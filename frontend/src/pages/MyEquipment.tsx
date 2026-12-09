@@ -5,6 +5,7 @@ import { Pagination } from "../components/ui/Pagination";
 import { EmptyState, ErrorState, PageHeader, Skeleton } from "../components/Ui";
 import { inventoryApi, MyEquipmentResponse } from "../lib/api";
 import { useLanguage } from "../lib/locale";
+import { getAssetTypeName } from "../lib/assetTypeLabels";
 
 type DeviceRow = MyEquipmentResponse["devices"]["data"][number];
 type AssetRow = MyEquipmentResponse["assets"]["data"][number];
@@ -146,7 +147,7 @@ export function MyEquipment() {
                   {assets.map((asset) => (
                     <tr key={asset.id} className="border-t border-slate-100 hover:bg-slate-50">
                       <td className="px-4 py-3 font-medium" dir="ltr">{asset.assetCode}</td>
-                      <td className="px-4 py-3">{asset.type === "PRINTER" ? t("طابعة", "Printer") : asset.type === "SCANNER" ? t("ماسح ضوئي", "Scanner") : asset.type === "MONITOR" ? t("شاشة", "Monitor") : asset.type === "PC" ? t("كمبيوتر", "Computer") : t("أخرى", "Other")}</td>
+                      <td className="px-4 py-3">{getAssetTypeName(asset.type, asset.typeOption, isEnglish)}</td>
                       <td className="px-4 py-3">{asset.modelName}</td>
                       <td className="px-4 py-3" dir="ltr">{asset.serialNumber || "—"}</td>
                       <td className="px-4 py-3">{asset.location}</td>

@@ -34,6 +34,7 @@ services:
         condition: service_healthy
     env_file:
       - .env
+    command: ["sh", "-c", "npx prisma migrate deploy && exec npm run start:dev"]
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-itam_admin}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/${POSTGRES_DB:-itam_platform}
       AGENT_UPDATE_PUBLIC_KEY: ${AGENT_UPDATE_PUBLIC_KEY:-}

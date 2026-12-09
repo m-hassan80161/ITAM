@@ -412,6 +412,7 @@ export class InventoryService {
           id: true,
           assetCode: true,
           type: true,
+          typeOption: { select: { id: true, nameAr: true, nameEn: true, codePrefix: true } },
           modelName: true,
           serialNumber: true,
           location: true,

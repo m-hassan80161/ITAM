@@ -269,7 +269,7 @@ export function CpanelUsers() {
     <section className="space-y-6">
       <PageHeader
         title={localize(isEnglish, "سجلات cPanel Mails", "cPanel Mails")}
-        description={localize(isEnglish, "سجل البريد واسم العرض لاستخدامهما في إسناد الأصول والأجهزة وفتح التيكتس؛ الإضافة تحفظ سجلًا داخليًا فقط.", "Email and display-name records used for asset/device assignments and tickets; adding an entry only saves it to this internal registry.")}
+        description={localize(isEnglish, "سجل البريد واسم العرض لاستخدامهما في إسناد الأصول والأجهزة وفتح التذاكر؛ الإضافة تحفظ سجلًا داخليًا فقط.", "Email and display-name records used for asset/device assignments and tickets; adding an entry only saves it to this internal registry.")}
         actions={<>
           <input
             ref={importFileRef}

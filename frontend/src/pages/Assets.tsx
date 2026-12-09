@@ -1,28 +1,15 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
-import { AssetType, TrackedAsset, assetsApi } from "../lib/api";
+import { TrackedAsset, assetsApi } from "../lib/api";
 import { BarcodeCameraScanner } from "../components/BarcodeCameraScanner";
 import { EmptyState, ErrorState, PageHeader, Skeleton } from "../components/Ui";
 import { useLanguage } from "../lib/locale";
 import { usePagination } from "../hooks/usePagination";
 import { Pagination } from "../components/ui/Pagination";
 import { ResizableTable } from "../components/ui/ResizableTable";
-
-const ASSET_TYPE_LABELS: Record<AssetType, string> = {
-  PRINTER: "طابعة",
-  SCANNER: "ماسح ضوئي",
-  PC: "كمبيوتر",
-  MONITOR: "شاشة",
-  OTHER: "أخرى",
-};
-
-const ASSET_TYPE_LABELS_EN: Record<AssetType, string> = {
-  PRINTER: "Printer",
-  SCANNER: "Scanner",
-  PC: "Computer",
-  MONITOR: "Monitor",
-  OTHER: "Other",
-};
+import { getAssetTypeName } from "../lib/assetTypeLabels";
+import { printAssetLabels } from "../lib/assetPrinting";
 
 export function Assets() {
   const { isEnglish } = useLanguage();
@@ -33,11 +20,69 @@ export function Assets() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
+  const [selectedAssets, setSelectedAssets] = useState<Map<string, TrackedAsset>>(() => new Map());
+  const [barcodesReady, setBarcodesReady] = useState(false);
+  const selectedAssetsList = useMemo(
+    () => [...selectedAssets.values()].sort((left, right) => left.assetCode.localeCompare(right.assetCode)),
+    [selectedAssets],
+  );
   const pagination = usePagination(assets, {
     storageKey: "asset-register",
     defaultSize: 10,
     resetKey: search.trim(),
   });
+
+  useEffect(() => {
+    setBarcodesReady(false);
+    if (!selectedAssetsList.length) return;
+    let active = true;
+    void import("jsbarcode").then(({ default: JsBarcode }) => {
+      if (!active) return;
+      document.querySelectorAll<SVGSVGElement>(".asset-print-barcode[data-asset-code]").forEach((barcode) => {
+        const code = barcode.dataset.assetCode;
+        if (!code) return;
+        JsBarcode(barcode, code, {
+          format: "CODE128",
+          displayValue: false,
+          height: 48,
+          width: 1.6,
+          margin: 0,
+          background: "#ffffff",
+          lineColor: "#000000",
+        });
+      });
+      setBarcodesReady(true);
+    }).catch(() => {
+      if (active) {
+        setError(t("تعذر تجهيز الباركود للطباعة.", "Could not prepare barcodes for printing."));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [isEnglish, selectedAssetsList]);
+
+  const selectCurrentPage = () => {
+    const pageAssets = pagination.pageItems;
+    const allSelected = pageAssets.length > 0 && pageAssets.every((asset) => selectedAssets.has(asset.id));
+    setSelectedAssets((current) => {
+      const next = new Map(current);
+      pageAssets.forEach((asset) => {
+        if (allSelected) next.delete(asset.id);
+        else next.set(asset.id, asset);
+      });
+      return next;
+    });
+  };
+
+  const toggleAssetSelection = (asset: TrackedAsset) => {
+    setSelectedAssets((current) => {
+      const next = new Map(current);
+      if (next.has(asset.id)) next.delete(asset.id);
+      else next.set(asset.id, asset);
+      return next;
+    });
+  };
 
   useEffect(() => {
     let active = true;
@@ -51,7 +96,7 @@ export function Assets() {
           setTotal(data.total);
         })
         .catch(() => {
-          if (active) setError("تعذر تحميل سجل الأجهزة.");
+          if (active) setError("تعذر تحميل سجل الأصول. إذا بدأت المشكلة بعد التحديث، تأكد من اكتمال نشر تحديث قاعدة البيانات.");
         })
         .finally(() => {
           if (active) setLoading(false);
@@ -75,7 +120,7 @@ export function Assets() {
         </>}
       />
 
-      {error && <ErrorState description={isEnglish ? "Could not load the asset register." : error} onRetry={() => setRetry((current) => current + 1)} />}
+      {error && <ErrorState description={isEnglish ? "Could not load the asset register. If this started after an update, confirm the database migration completed successfully." : error} onRetry={() => setRetry((current) => current + 1)} />}
 
       <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <label className="block text-sm font-medium">
@@ -92,6 +137,46 @@ export function Assets() {
         <div className="mt-2"><BarcodeCameraScanner onDetected={setSearch} /></div>
       </div>
 
+      {assets.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+          <label className="inline-flex min-h-11 items-center gap-2 text-sm font-medium">
+            <input
+              type="checkbox"
+              checked={pagination.pageItems.length > 0 && pagination.pageItems.every((asset) => selectedAssets.has(asset.id))}
+              onChange={selectCurrentPage}
+              className="h-5 w-5 rounded border-slate-300 text-blue-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+            />
+            {t("تحديد أصول الصفحة الحالية", "Select current page")}
+          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm text-slate-600">
+              {t(`تم تحديد ${selectedAssets.size} أصل`, `${selectedAssets.size} assets selected`)}
+            </span>
+            {selectedAssets.size > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={printAssetLabels}
+                  disabled={!barcodesReady}
+                  className="inline-flex min-h-11 items-center justify-center rounded-xl bg-blue-700 px-4 py-2 font-medium text-white transition hover:bg-blue-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+                >
+                  {barcodesReady
+                    ? t(`طباعة البطاقات (${selectedAssets.size})`, `Print labels (${selectedAssets.size})`)
+                    : t("جارٍ تجهيز الباركود...", "Preparing barcodes...")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedAssets(new Map())}
+                  className="inline-flex min-h-11 items-center justify-center rounded-xl border border-slate-300 px-4 py-2 font-medium text-slate-700 transition hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+                >
+                  {t("مسح التحديد", "Clear selection")}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
       {loading ? <div className="ui-card p-5"><Skeleton label={t("جارٍ تحميل الأجهزة...", "Loading devices...")} /></div> : assets.length === 0 ? (
         <EmptyState title={t("لا توجد أجهزة مطابقة", "No matching devices found")} description={t("جرّب تغيير كلمات البحث أو امسحها لعرض جميع النتائج.", "Try changing or clearing your search to see all results.")} />
       ) : (
@@ -99,6 +184,9 @@ export function Assets() {
           <ResizableTable storageKey="assets-register" className="w-full min-w-[48rem] text-start text-sm">
             <thead className="sticky top-0 bg-slate-100 text-slate-700">
               <tr>
+                <th scope="col" className="w-12 p-3">
+                  <span className="sr-only">{t("تحديد الأصل", "Select asset")}</span>
+                </th>
                 <th scope="col" className="p-3">{t("ID الجهاز", "Asset ID")}</th>
                 <th scope="col" className="p-3">{t("النوع", "Type")}</th>
                 <th scope="col" className="p-3">{t("الموديل", "Model")}</th>
@@ -109,10 +197,19 @@ export function Assets() {
             <tbody className="divide-y">
               {pagination.pageItems.map((asset) => (
                 <tr key={asset.id} className="border-t border-slate-100 transition-colors hover:bg-slate-50">
+                  <td className="p-3">
+                    <input
+                      type="checkbox"
+                      checked={selectedAssets.has(asset.id)}
+                      onChange={() => toggleAssetSelection(asset)}
+                      aria-label={t(`تحديد الأصل ${asset.assetCode}`, `Select asset ${asset.assetCode}`)}
+                      className="h-5 w-5 rounded border-slate-300 text-blue-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+                    />
+                  </td>
                   <td className="p-3 font-mono font-semibold" dir="ltr">
                     <Link to={`/assets/${asset.id}`} className="text-blue-700 hover:underline">{asset.assetCode}</Link>
                   </td>
-                  <td className="p-3">{isEnglish ? ASSET_TYPE_LABELS_EN[asset.type] : ASSET_TYPE_LABELS[asset.type]}</td>
+                  <td className="p-3">{getAssetTypeName(asset.type, asset.typeOption, isEnglish)}</td>
                   <td className="p-3">{asset.modelName}</td>
                   <td className="p-3">
                     <div>{asset.branch ?? asset.location}{asset.department ? ` · ${asset.department}` : ""}</div>
@@ -126,6 +223,22 @@ export function Assets() {
           {total > assets.length && <p className="p-3 text-sm text-slate-500">{isEnglish ? `Showing the first ${assets.length} of ${total} results. Use search to narrow the results.` : `يتم عرض أول ${assets.length} نتيجة من أصل ${total}. استخدم البحث لتضييق النتائج.`}</p>}
           <Pagination {...pagination} onPage={pagination.setPage} onPageSize={pagination.setPageSize} />
         </div>
+      )}
+      {selectedAssetsList.length > 0 && createPortal(
+        <div className="asset-label-print-root hidden" aria-hidden="true">
+          {selectedAssetsList.map((asset) => (
+            <div key={asset.id} className="print-label text-center">
+              <p className="max-w-full truncate text-xs">{getAssetTypeName(asset.type, asset.typeOption, isEnglish)} · {asset.modelName}</p>
+              <svg
+                className="asset-print-barcode mx-auto mt-1 h-12 max-w-full"
+                data-asset-code={asset.assetCode}
+                aria-label={`${t("باركود الجهاز", "Device barcode")} ${asset.assetCode}`}
+              />
+              <p className="font-mono text-lg font-bold tracking-wider" dir="ltr">{asset.assetCode}</p>
+            </div>
+          ))}
+        </div>,
+        document.body,
       )}
     </section>
   );

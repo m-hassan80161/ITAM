@@ -277,3 +277,6 @@ jobs:
             docker tag "${local_image}" "${latest_image}"
             docker push "${latest_image}"
           done
+
+
+          

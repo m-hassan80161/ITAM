@@ -261,6 +261,10 @@ jobs:
             AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='WindowsAgentRelease' AND column_name='targetAll')
             AND to_regclass('public.\"WindowsAgentReleaseTarget\"') IS NOT NULL
             AND to_regclass('public.\"WindowsAgentConfigurationPassword\"') IS NOT NULL
+            AND to_regclass('public.\"AssetTypeOption\"') IS NOT NULL
+            AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='TrackedAsset' AND column_name='type' AND data_type='text')
+            AND EXISTS (SELECT 1 FROM information_schema.table_constraints WHERE table_schema='public' AND table_name='TrackedAsset' AND constraint_name='TrackedAsset_type_fkey' AND constraint_type='FOREIGN KEY')
+            AND (SELECT count(*) FROM public.\"AssetTypeOption\" WHERE id IN ('PRINTER', 'SCANNER', 'PC', 'MONITOR', 'OTHER')) = 5
             AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='Device' AND column_name='ipAddresses');"
           result="$(
             ./scripts/production-compose.sh exec -T \

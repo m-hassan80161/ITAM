@@ -72,7 +72,7 @@ are not dropped by the new migration.
    ```env
    POSTGRES_PASSWORD=use_a_unique_database_password
    ADMIN_USERNAME=admin
-   ADMIN_PASSWORD=use_a_unique_password_at_least_12_characters
+   ADMIN_PASSWORD=use_a_unique_password_at_least_6_characters
    EMAIL_VERIFICATION_SECRET=use_a_random_secret_at_least_32_characters
    MAIL_HOST=smtp.example.com
    MAIL_PORT=587
@@ -118,15 +118,18 @@ Because this local certificate is self-signed, clients must explicitly trust
 it. For production, prefer a certificate issued by the organization's trusted
 certificate authority rather than distributing a self-signed certificate.
 
-The backend does not change the database schema automatically on startup.
-Apply checked-in Prisma migrations explicitly with
+The local development Compose stack applies checked-in Prisma migrations
+before starting the backend. A migration failure prevents the backend from
+starting, rather than leaving the frontend connected to an incompatible
+schema. For a one-time manual application, run
 `docker compose run --rm --no-deps backend npx prisma migrate deploy`.
 Do not use `prisma db push` or `--accept-data-loss` for this database; the
 ticket display number migration backfills existing rows before adding its
 unique constraint. The tracked-asset migrations add the asset registry,
 per-type ID counters, location history, maintenance records, employee links,
-maintenance invoices, and condition photos. These migrations add new tables
-and nullable asset fields; they do not reset existing inventory or tickets.
+maintenance invoices, condition photos, and a database-managed asset-type
+catalog. The catalog migration preserves the existing asset types and their
+records; these migrations do not reset existing inventory or tickets.
 
 ### Baseline a database previously managed with `db push`
 
@@ -231,8 +234,8 @@ dropping or resetting existing application data. Do not use this procedure if
 the schema diff contains anything beyond the asset-registry objects described
 above.
 
-   Development Compose starts PostgreSQL and the backend/frontend containers.
-   The backend does not apply Prisma migrations at startup. Open
+   Development Compose starts PostgreSQL and applies Prisma migrations before
+   starting the backend/frontend containers. Open
    `https://localhost:8443`; the local self-signed certificate will show a
    browser warning until you explicitly trust it. Plain HTTP on port 8080
    redirects to HTTPS.
@@ -518,9 +521,11 @@ employee role and an existing assigned branch are preserved.
 
 ## Database migrations and production deployment
 
-The new registration migration creates the email verification challenge table
-only. It does not delete or transform existing accounts, cPanel records, AD
-cache data, or onboarding history.
+The registration migration creates the email verification challenge table.
+The dynamic asset-type migration preserves existing asset types and records
+while moving the type list into a database table. These migrations do not
+delete existing accounts, cPanel records, AD cache data, onboarding history,
+or inventory.
 
 Production deployment:
 
@@ -530,8 +535,8 @@ Production deployment:
   checked-out commit, then deploys those immutable commit-tagged images.
 - Backs up PostgreSQL before applying Prisma migrations.
 - Applies migrations before starting the application and verifies that the
-  ticket-number, tracked-asset, Agent form-factor, and Agent update-status
-  schema is present.
+  ticket-number, tracked-asset, dynamic asset-type, Agent form-factor, and
+  Agent update-status schema is present.
 - Fails before starting the backend if the migrations are missing or the
   database schema does not match the application release.
 - Does not run `prisma db push` against the production database.

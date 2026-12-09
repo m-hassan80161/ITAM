@@ -530,6 +530,39 @@ html[dir="rtl"] .ui-resize-handle {
 }
 
 @media print {
+  body.asset-label-print-mode > *:not(.asset-label-print-root) {
+    display: none !important;
+  }
+
+  body.asset-label-print-mode > .asset-label-print-root {
+    display: flex !important;
+    flex-direction: column;
+    width: 70mm;
+    margin: 0;
+  }
+
+  .asset-label-print-root .print-label {
+    display: flex !important;
+    box-sizing: border-box;
+    width: 70mm;
+    height: 45mm;
+    flex: 0 0 45mm;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    padding: 2mm;
+    color: #000;
+    background: #fff;
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .asset-label-print-root .print-label:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+
   body {
     background: #fff !important;
     color: #000 !important;
