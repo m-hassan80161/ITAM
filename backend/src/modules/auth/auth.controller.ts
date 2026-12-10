@@ -1,5 +1,6 @@
 import {
   Body,
+  BadRequestException,
   Controller,
   Delete,
   Get,
@@ -12,7 +13,10 @@ import {
   Res,
   UnauthorizedException,
   UseGuards,
+  UseInterceptors,
+  UploadedFile,
 } from "@nestjs/common";
+import { FileInterceptor } from "@nestjs/platform-express";
 import { Request, Response } from "express";
 import { ApiTags } from "@nestjs/swagger";
 import { AuthService } from "./auth.service";
@@ -34,6 +38,7 @@ import { CompleteRegistrationDto } from "./dto/complete-registration.dto";
 import { CompletePasswordResetDto } from "./dto/complete-password-reset.dto";
 import { CreateCpanelAccountDto } from "./dto/create-cpanel-account.dto";
 import { ImportCpanelAccountsDto } from "./dto/import-cpanel-accounts.dto";
+import { CPANEL_CSV_MAX_BYTES } from "./cpanel-csv";
 
 interface AuthenticatedRequest extends Request {
   adminSessionId?: string;
@@ -154,6 +159,21 @@ export class AuthController {
   ) {
     if (!request.user) throw new UnauthorizedException("Authentication required");
     return this.cpanelArchiveService.importAccounts(request.user, dto.emails);
+  }
+
+  @Post("cpanel/accounts/import-csv")
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
+  @UseInterceptors(FileInterceptor("file", {
+    limits: { fileSize: CPANEL_CSV_MAX_BYTES, files: 1 },
+  }))
+  importCpanelCsv(
+    @Req() request: AuthenticatedRequest,
+    @UploadedFile() file?: { originalname: string; buffer: Buffer },
+  ) {
+    if (!request.user) throw new UnauthorizedException("Authentication required");
+    if (!file) throw new BadRequestException("يرجى اختيار ملف CSV.");
+    return this.cpanelArchiveService.importCsv(request.user, file);
   }
 
   @Delete("cpanel/accounts/:username")

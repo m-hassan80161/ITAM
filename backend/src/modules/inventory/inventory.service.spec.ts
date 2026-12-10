@@ -1,4 +1,3 @@
-import { BadRequestException } from "@nestjs/common";
 import { BranchPatternSource, DeviceFormFactor, UserRole } from "@prisma/client";
 import { PrismaService } from "../../common/prisma/prisma.service";
 import { AuthenticatedUser } from "../auth/authenticated-user";
@@ -15,6 +14,23 @@ describe("InventoryService employee equipment", () => {
     branch: "North",
     managedBranches: [],
   };
+
+  it("searches imported emails by substring without filtering activity or domain", async () => {
+    const queryRaw = jest.fn().mockResolvedValue([
+      { username: "inactive@one.example", displayName: null },
+      { username: "user@another.example", displayName: "User" },
+    ]);
+    const service = new InventoryService({ $queryRaw: queryRaw } as unknown as PrismaService);
+    await expect(service.searchAssignmentEmails(" ExAmPle ")).resolves.toHaveLength(2);
+    const query = queryRaw.mock.calls[0][0];
+    expect(query.values).toEqual(["%ExAmPle%"]);
+    expect(query.sql).not.toContain("isActive");
+    expect(query.sql).not.toContain("domain");
+    expect(query.sql).toContain("ILIKE");
+    expect(query.sql).toContain("LIMIT 10");
+    await service.searchAssignmentEmails("_%\\");
+    expect(queryRaw.mock.calls[1][0].values).toEqual(["%\\_\\%\\\\%"]);
+  });
 
   it("returns only the employee's assigned devices and assets without software data", async () => {
     const deviceFindMany = jest.fn().mockResolvedValue([
@@ -52,19 +68,21 @@ describe("InventoryService employee equipment", () => {
     expect(result).not.toHaveProperty("software");
   });
 
-  it("assigns a PC only to an active employee in the admin's branch", async () => {
+  it("assigns a PC to an employee regardless of branch or active status", async () => {
     const owner = {
       id: employee.id,
       username: employee.username,
       fullName: employee.fullName,
-      branch: "North",
+      branch: "South",
     };
     const deviceUpdate = jest.fn().mockResolvedValue({ id: "device-1", owner });
     const ownerDisplayNameUpdate = jest.fn();
     const transaction = {
       device: { update: deviceUpdate },
       cpanelAccount: { updateMany: ownerDisplayNameUpdate },
+      applicationLog: { create: jest.fn() },
     };
+    const findOwner = jest.fn().mockResolvedValue(owner);
     const prisma = {
       device: {
         findUnique: jest.fn().mockResolvedValue({
@@ -75,7 +93,7 @@ describe("InventoryService employee equipment", () => {
         }),
         update: deviceUpdate,
       },
-      adminAccount: { findFirst: jest.fn().mockResolvedValue(owner) },
+      adminAccount: { findFirst: findOwner },
       $transaction: jest.fn((callback: (tx: typeof transaction) => unknown) => callback(transaction)),
       branchPattern: {
         findMany: jest.fn().mockResolvedValue([{
@@ -91,9 +109,13 @@ describe("InventoryService employee equipment", () => {
 
     await service.assignDeviceOwner(admin, "device-1", employee.id, "Mohamed Employee");
 
+    expect(findOwner).toHaveBeenCalledWith({
+      where: { id: employee.id, role: UserRole.EMPLOYEE },
+      select: { id: true, username: true, fullName: true, branch: true },
+    });
     expect(deviceUpdate).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: "device-1" },
-      data: { ownerId: employee.id },
+      data: { ownerId: employee.id, assignedEmail: employee.username },
     }));
     expect(ownerDisplayNameUpdate).toHaveBeenCalledWith({
       where: { username: employee.username },
@@ -101,7 +123,7 @@ describe("InventoryService employee equipment", () => {
     });
   });
 
-  it("searches only cPanel emails that match active employees in the admin branch", async () => {
+  it("searches cPanel emails matching employees in any branch regardless of active status", async () => {
     const queryRaw = jest.fn().mockResolvedValue([{
       id: employee.id,
       username: employee.username,
@@ -123,10 +145,10 @@ describe("InventoryService employee equipment", () => {
     const query = queryRaw.mock.calls[0][0];
     expect(query.sql).toContain('INNER JOIN "AdminAccount" AS account ON account."username" = email."username"');
     expect(query.sql).toContain('account."role" = ?::"UserRole"');
-    expect(query.sql).toContain('account."isActive" = true');
-    expect(query.sql).toContain('account."branch" = ?');
+    expect(query.sql).not.toContain('account."isActive"');
+    expect(query.sql).not.toContain('account."branch" = ?');
     expect(query.sql).toMatch(/ORDER BY email\."username" ASC\s+LIMIT 50/);
-    expect(query.values).toEqual(["m%", UserRole.EMPLOYEE, "North"]);
+    expect(query.values).toEqual(["m%", UserRole.EMPLOYEE]);
   });
 
   it("escapes wildcard characters and does not apply the branch filter for super admins", async () => {
@@ -160,14 +182,18 @@ describe("InventoryService employee equipment", () => {
     expect(queryRaw).not.toHaveBeenCalled();
   });
 
-  it("rejects assigning a device outside the admin's branch", async () => {
+  it("allows assigning a device outside the admin's branch", async () => {
     const owner = {
       id: employee.id,
       username: employee.username,
       fullName: employee.fullName,
       branch: "North",
     };
-    const deviceUpdate = jest.fn();
+    const deviceUpdate = jest.fn().mockResolvedValue({ id: "device-1", owner });
+    const transaction = {
+      device: { update: deviceUpdate },
+      applicationLog: { create: jest.fn() },
+    };
     const prisma = {
       device: {
         findUnique: jest.fn().mockResolvedValue({
@@ -179,6 +205,7 @@ describe("InventoryService employee equipment", () => {
         update: deviceUpdate,
       },
       adminAccount: { findFirst: jest.fn().mockResolvedValue(owner) },
+      $transaction: jest.fn((callback: (tx: typeof transaction) => unknown) => callback(transaction)),
       branchPattern: {
         findMany: jest.fn().mockResolvedValue([{
           id: "north-domain",
@@ -191,8 +218,11 @@ describe("InventoryService employee equipment", () => {
     const service = new InventoryService(prisma);
     const admin: AuthenticatedUser = { ...employee, id: "admin-1", role: UserRole.ADMIN };
 
-    await expect(service.assignDeviceOwner(admin, "device-1", employee.id))
-      .rejects.toThrow(BadRequestException);
-    expect(deviceUpdate).not.toHaveBeenCalled();
+    await service.assignDeviceOwner(admin, "device-1", employee.id);
+    expect(deviceUpdate).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: "device-1" },
+      data: { ownerId: employee.id, assignedEmail: employee.username },
+    }));
+    expect(transaction.applicationLog.create).toHaveBeenCalled();
   });
 });
