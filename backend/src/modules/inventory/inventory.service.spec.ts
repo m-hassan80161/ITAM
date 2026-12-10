@@ -102,36 +102,62 @@ describe("InventoryService employee equipment", () => {
   });
 
   it("searches only cPanel emails that match active employees in the admin branch", async () => {
-    const findManyCpanel = jest.fn().mockResolvedValue([
-      { username: employee.username, displayName: "Mohamed Employee" },
-    ]);
-    const findManyAccounts = jest.fn().mockResolvedValue([{
+    const queryRaw = jest.fn().mockResolvedValue([{
       id: employee.id,
       username: employee.username,
       fullName: employee.fullName,
       branch: "North",
+      displayName: "Mohamed Employee",
     }]);
-    const prisma = {
-      cpanelAccount: { findMany: findManyCpanel },
-      adminAccount: { findMany: findManyAccounts },
-    } as unknown as PrismaService;
+    const prisma = { $queryRaw: queryRaw } as unknown as PrismaService;
     const service = new InventoryService(prisma);
     const admin: AuthenticatedUser = { ...employee, id: "admin-1", role: UserRole.ADMIN };
 
-    await expect(service.listAssignableDeviceOwners(admin, "m")).resolves.toEqual([{
+    await expect(service.listAssignableDeviceOwners(admin, " m ")).resolves.toEqual([{
       id: employee.id,
       username: employee.username,
       fullName: "Mohamed Employee",
       branch: "North",
       displayName: "Mohamed Employee",
     }]);
-    expect(findManyCpanel).toHaveBeenCalledWith(expect.objectContaining({
-      where: { username: { startsWith: "m", mode: "insensitive" } },
-      take: 50,
-    }));
-    expect(findManyAccounts).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ role: UserRole.EMPLOYEE, isActive: true, branch: "North" }),
-    }));
+    const query = queryRaw.mock.calls[0][0];
+    expect(query.sql).toContain('INNER JOIN "AdminAccount" AS account ON account."username" = email."username"');
+    expect(query.sql).toContain('account."role" = ?::"UserRole"');
+    expect(query.sql).toContain('account."isActive" = true');
+    expect(query.sql).toContain('account."branch" = ?');
+    expect(query.sql).toMatch(/ORDER BY email\."username" ASC\s+LIMIT 50/);
+    expect(query.values).toEqual(["m%", UserRole.EMPLOYEE, "North"]);
+  });
+
+  it("escapes wildcard characters and does not apply the branch filter for super admins", async () => {
+    const queryRaw = jest.fn().mockResolvedValue([{
+      id: employee.id,
+      username: employee.username,
+      fullName: employee.fullName,
+      branch: employee.branch,
+      displayName: null,
+    }]);
+    const service = new InventoryService({ $queryRaw: queryRaw } as unknown as PrismaService);
+    const admin: AuthenticatedUser = { ...employee, role: UserRole.SUPER_ADMIN };
+
+    await expect(service.listAssignableDeviceOwners(admin, "a_%\\")).resolves.toEqual([{
+      id: employee.id,
+      username: employee.username,
+      fullName: employee.fullName,
+      branch: employee.branch,
+      displayName: null,
+    }]);
+    const query = queryRaw.mock.calls[0][0];
+    expect(query.sql).not.toContain('account."branch" = ?');
+    expect(query.values).toEqual(["a\\_\\%\\\\%", UserRole.EMPLOYEE]);
+  });
+
+  it("does not query for an empty owner search", async () => {
+    const queryRaw = jest.fn();
+    const service = new InventoryService({ $queryRaw: queryRaw } as unknown as PrismaService);
+
+    await expect(service.listAssignableDeviceOwners(employee, "  ")).resolves.toEqual([]);
+    expect(queryRaw).not.toHaveBeenCalled();
   });
 
   it("rejects assigning a device outside the admin's branch", async () => {
