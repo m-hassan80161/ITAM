@@ -10,6 +10,7 @@ import { DeviceComponentDto } from "./dto/device-component.dto";
 import { InventoryPayloadDto } from "./dto/inventory-payload.dto";
 import { BranchPatternDto } from "./dto/branch-pattern.dto";
 import { AuthenticatedUser } from "../auth/authenticated-user";
+import { isEmail } from "class-validator";
 
 type ComponentSnapshot = Prisma.InputJsonObject;
 
@@ -191,10 +192,7 @@ export class InventoryService {
   ) {
     const softwareName = params.softwareName?.trim();
     const computerName = params.computerName?.trim();
-    const branch = params.role === UserRole.ADMIN ? params.actorBranch : params.branch;
-    if (params.role === UserRole.ADMIN && !branch) {
-      throw new BadRequestException("Admin account has no assigned branch");
-    }
+    const branch = params.branch;
     const rules = await this.prisma.branchPattern.findMany({
       orderBy: [{ pattern: "desc" }],
     });
@@ -275,13 +273,24 @@ export class InventoryService {
     };
   }
 
-  async listAssignableDeviceOwners(actor: AuthenticatedUser, search?: string) {
+  async searchAssignmentEmails(search?: string) {
+    const term = search?.trim();
+    if (!term) return [];
+    if (term.length > 254) throw new BadRequestException("Search must not exceed 254 characters");
+    const pattern = `%${term.replace(/[\\%_]/g, "\\$&")}%`;
+    return this.prisma.$queryRaw<Array<{ username: string; displayName: string | null }>>(Prisma.sql`
+      SELECT "username", "displayName"
+      FROM "CpanelAccount"
+      WHERE "username" ILIKE ${pattern}
+      ORDER BY "username" ASC
+      LIMIT 10
+    `);
+  }
+
+  async listAssignableDeviceOwners(_actor: AuthenticatedUser, search?: string) {
     const normalizedSearch = search?.trim();
     if (!normalizedSearch) return [];
     const prefix = `${normalizedSearch.replace(/[\\%_]/g, "\\$&")}%`;
-    const branchFilter = actor.role === UserRole.ADMIN
-      ? Prisma.sql`AND account."branch" = ${actor.branch ?? ""}`
-      : Prisma.empty;
     const accounts = await this.prisma.$queryRaw<Array<{
       id: string;
       username: string;
@@ -295,8 +304,6 @@ export class InventoryService {
       INNER JOIN "AdminAccount" AS account ON account."username" = email."username"
       WHERE email."username" ILIKE ${prefix}
         AND account."role" = ${UserRole.EMPLOYEE}::"UserRole"
-        AND account."isActive" = true
-        ${branchFilter}
       ORDER BY email."username" ASC
       LIMIT 50
     `);
@@ -304,6 +311,51 @@ export class InventoryService {
       ...account,
       fullName: account.displayName || account.fullName,
     }));
+  }
+
+  async assignDeviceEmail(actor: AuthenticatedUser, deviceId: string, input: string) {
+    const email = input.trim().toLowerCase();
+    return this.prisma.$transaction(async (transaction) => {
+      const devices = await transaction.$queryRaw<Array<{
+        id: string; computerName: string; formFactor: string | null;
+        domain: string | null; ownerId: string | null; assignedEmail: string | null;
+      }>>(Prisma.sql`
+        SELECT "id", "computerName", "formFactor"::text, "domain", "ownerId", "assignedEmail"
+        FROM "Device" WHERE "id" = ${deviceId} FOR UPDATE
+      `);
+      const device = devices[0];
+      if (!device) throw new NotFoundException("Device not found");
+      if (!["LAPTOP", "PC"].includes(device.formFactor ?? "")) {
+        throw new BadRequestException("Only laptops and PCs can be assigned to an employee");
+      }
+      const registry = await transaction.cpanelAccount.findUnique({
+        where: { username: email }, select: { username: true, displayName: true },
+      });
+      if (!registry) throw new NotFoundException("Email not found in cPanel Mails");
+      const employee = await transaction.adminAccount.findFirst({
+        where: {
+          username: email, verifiedEmail: email, role: UserRole.EMPLOYEE, isActive: true,
+        },
+        select: { id: true },
+      });
+      const ownerId = employee?.id ?? null;
+      const result = await transaction.device.update({
+        where: { id: deviceId },
+        data: { assignedEmail: email, ownerId },
+        select: { id: true, assignedEmail: true, ownerId: true },
+      });
+      await transaction.applicationLog.create({
+        data: {
+          userId: actor.id, level: "INFO", source: "BACKEND", message: "Device email assignment changed",
+          details: {
+            deviceId, computerName: device.computerName,
+            previousEmail: device.assignedEmail, previousOwnerId: device.ownerId,
+            assignedEmail: email, ownerId,
+          },
+        },
+      });
+      return result;
+    });
   }
 
   async assignDeviceOwner(
@@ -315,15 +367,13 @@ export class InventoryService {
     const [device, owner] = await Promise.all([
       this.prisma.device.findUnique({
         where: { id: deviceId },
-        select: { id: true, computerName: true, formFactor: true, domain: true },
+        select: { id: true, computerName: true, formFactor: true, domain: true, ownerId: true, assignedEmail: true },
       }),
       ownerId
         ? this.prisma.adminAccount.findFirst({
             where: {
               id: ownerId,
               role: UserRole.EMPLOYEE,
-              isActive: true,
-              ...(actor.role === UserRole.ADMIN ? { branch: actor.branch ?? "" } : {}),
             },
             select: { id: true, username: true, fullName: true, branch: true },
           })
@@ -333,23 +383,15 @@ export class InventoryService {
     if (!["LAPTOP", "PC"].includes(device.formFactor ?? "")) {
       throw new BadRequestException("Only laptops and PCs can be assigned to an employee");
     }
-    if (ownerId && !owner) throw new NotFoundException("Active employee not found in your branch");
-
-    if (actor.role === UserRole.ADMIN) {
-      if (!actor.branch) throw new BadRequestException("Admin account has no assigned branch");
-      const rules = await this.prisma.branchPattern.findMany({
-        where: { branch: actor.branch },
-        orderBy: [{ pattern: "desc" }],
-      });
-      if (this.resolveBranch(device, rules) !== actor.branch) {
-        throw new BadRequestException("Admins can only assign devices from their assigned branch");
-      }
-    }
+    if (ownerId && !owner) throw new NotFoundException("Employee not found");
 
     return this.prisma.$transaction(async (transaction) => {
+      const email = owner && isEmail(owner.username.trim())
+        ? owner.username.trim().toLowerCase()
+        : null;
       const result = await transaction.device.update({
         where: { id: deviceId },
-        data: { ownerId },
+        data: { ownerId, assignedEmail: email },
         select: {
           id: true,
           owner: { select: { id: true, username: true, fullName: true } },
@@ -361,6 +403,16 @@ export class InventoryService {
           data: { displayName: displayName.trim() },
         });
       }
+      await transaction.applicationLog.create({
+        data: {
+          userId: actor.id, level: "INFO", source: "BACKEND", message: "Device owner assignment changed",
+          details: {
+            deviceId, computerName: device.computerName,
+            previousEmail: device.assignedEmail ?? null, previousOwnerId: device.ownerId ?? null,
+            assignedEmail: email, ownerId,
+          },
+        },
+      });
       return {
         ...result,
         owner: result.owner

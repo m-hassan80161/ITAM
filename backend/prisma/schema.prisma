@@ -28,6 +28,7 @@ model Device {
   formFactor   DeviceFormFactor?
   ownerId      String?
   owner        AdminAccount?     @relation("DeviceOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  assignedEmail String?
   lastSeenAt   DateTime          @default(now())
   createdAt    DateTime          @default(now())
   updatedAt    DateTime          @updatedAt
@@ -44,6 +45,7 @@ model Device {
 
   @@index([computerName])
   @@index([ownerId])
+  @@index([assignedEmail])
 }
 
 model WindowsAgent {
@@ -157,6 +159,7 @@ model Branch {
 model AdminAccount {
   id                       String                  @id
   username                 String                  @unique
+  verifiedEmail            String?
   passwordHash             String?
   fullName                 String                  @default("System Administrator")
   phone                    String?
@@ -208,6 +211,7 @@ model CpanelAccount {
   domain                 String
   hostingAccountUsername String?
   status                 CpanelAccountStatus
+  isActive               Boolean             @default(false)
   lastSyncedAt           DateTime            @default(now())
   lastSeenAt             DateTime            @default(now())
   itamAccountId          String?             @unique
