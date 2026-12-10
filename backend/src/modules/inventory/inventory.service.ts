@@ -278,31 +278,32 @@ export class InventoryService {
   async listAssignableDeviceOwners(actor: AuthenticatedUser, search?: string) {
     const normalizedSearch = search?.trim();
     if (!normalizedSearch) return [];
-    const emails = await this.prisma.cpanelAccount.findMany({
-      where: {
-        username: { startsWith: normalizedSearch, mode: "insensitive" },
-      },
-      select: { username: true, displayName: true },
-      orderBy: { username: "asc" },
-      take: 50,
-    });
-    if (!emails.length) return [];
-    const accounts = await this.prisma.adminAccount.findMany({
-      where: {
-        username: { in: emails.map(({ username }) => username) },
-        role: UserRole.EMPLOYEE,
-        isActive: true,
-        ...(actor.role === UserRole.ADMIN ? { branch: actor.branch ?? "" } : {}),
-      },
-      select: { id: true, username: true, fullName: true, branch: true },
-    });
-    const accountByEmail = new Map(accounts.map((account) => [account.username.toLowerCase(), account]));
-    return emails.flatMap(({ username, displayName }) => {
-      const account = accountByEmail.get(username.toLowerCase());
-      return account
-        ? [{ ...account, displayName, fullName: displayName || account.fullName }]
-        : [];
-    });
+    const prefix = `${normalizedSearch.replace(/[\\%_]/g, "\\$&")}%`;
+    const branchFilter = actor.role === UserRole.ADMIN
+      ? Prisma.sql`AND account."branch" = ${actor.branch ?? ""}`
+      : Prisma.empty;
+    const accounts = await this.prisma.$queryRaw<Array<{
+      id: string;
+      username: string;
+      fullName: string;
+      branch: string | null;
+      displayName: string | null;
+    }>>(Prisma.sql`
+      SELECT account."id", account."username", account."fullName", account."branch",
+             email."displayName"
+      FROM "CpanelAccount" AS email
+      INNER JOIN "AdminAccount" AS account ON account."username" = email."username"
+      WHERE email."username" ILIKE ${prefix}
+        AND account."role" = ${UserRole.EMPLOYEE}::"UserRole"
+        AND account."isActive" = true
+        ${branchFilter}
+      ORDER BY email."username" ASC
+      LIMIT 50
+    `);
+    return accounts.map((account) => ({
+      ...account,
+      fullName: account.displayName || account.fullName,
+    }));
   }
 
   async assignDeviceOwner(
