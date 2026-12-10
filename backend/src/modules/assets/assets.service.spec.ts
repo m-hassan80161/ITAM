@@ -1,4 +1,5 @@
 import { PrismaService } from "../../common/prisma/prisma.service";
+import { UserRole } from "@prisma/client";
 import { AssetsService } from "./assets.service";
 
 describe("AssetsService.maintenanceReport", () => {
@@ -37,6 +38,54 @@ describe("AssetsService.maintenanceReport", () => {
       $transaction: jest.fn((operations: Promise<unknown>[]) => Promise.all(operations)),
     };
     service = new AssetsService(prisma as unknown as PrismaService);
+  });
+
+  describe("AssetsService.updateAssignment", () => {
+    it("assigns an asset to an email without looking up a user account and records the movement", async () => {
+      const employee = { id: "asset-employee-1", name: "Employee", email: "person@example.com" };
+      const update = jest.fn().mockResolvedValue({});
+      const createHistory = jest.fn().mockResolvedValue({});
+      const upsertEmployee = jest.fn().mockResolvedValue(employee);
+      const transaction = {
+        trackedAsset: {
+          findUnique: jest.fn().mockResolvedValue({
+            branch: "North", location: "North", department: null, employeeId: null, employee: null,
+          }),
+          update,
+          findUniqueOrThrow: jest.fn().mockResolvedValue({ id: "asset-1", employee }),
+        },
+        cpanelAccount: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+        assetEmployee: { upsert: upsertEmployee },
+        assetLocationHistory: { create: createHistory },
+      };
+      const prisma = {
+        branch: { findUnique: jest.fn().mockResolvedValue({ name: "North" }) },
+        $transaction: jest.fn((callback: (tx: typeof transaction) => unknown) => callback(transaction)),
+      };
+      const service = new AssetsService(prisma as unknown as PrismaService);
+      const actor = {
+        id: "admin-1", username: "admin", fullName: "Admin", phone: null, department: null,
+        role: UserRole.ADMIN, branch: "North", managedBranches: [],
+      };
+
+      await service.updateAssignment("asset-1", actor, {
+        branch: "North", employeeName: " Employee ", employeeEmail: " Person@Example.com ",
+      });
+
+      expect(upsertEmployee).toHaveBeenCalledWith({
+        where: { email: "person@example.com" },
+        create: { name: "Employee", email: "person@example.com" },
+        update: { name: "Employee", email: "person@example.com" },
+      });
+      expect(update).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ employeeId: employee.id }),
+      }));
+      expect(createHistory).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({
+          assetId: "asset-1", toEmployeeEmail: employee.email, changedById: actor.id,
+        }),
+      }));
+    });
   });
 
   it("returns a stable page with complete maintenance and movement history", async () => {

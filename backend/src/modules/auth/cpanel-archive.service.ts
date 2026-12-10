@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   Injectable,
@@ -7,6 +8,7 @@ import {
 import { Prisma, UserRole } from "@prisma/client";
 import { PrismaService } from "../../common/prisma/prisma.service";
 import { AuthenticatedUser } from "./authenticated-user";
+import { CPANEL_CSV_MAX_BYTES, parseCpanelCsv } from "./cpanel-csv";
 
 @Injectable()
 export class CpanelArchiveService {
@@ -125,6 +127,38 @@ export class CpanelArchiveService {
       imported: result.count,
       skipped: emails.length - result.count,
     };
+  }
+
+  async importCsv(actor: AuthenticatedUser, file: { originalname: string; buffer: Buffer }) {
+    this.assertSupportStaff(actor);
+    if (!file.originalname.toLowerCase().endsWith(".csv")) {
+      throw new BadRequestException("يجب اختيار ملف CSV.");
+    }
+    if (file.buffer.length > CPANEL_CSV_MAX_BYTES) {
+      throw new BadRequestException("حجم ملف CSV يجب ألا يتجاوز 2 ميجابايت.");
+    }
+    const { entries, duplicates } = parseCpanelCsv(file.buffer);
+    const values = Prisma.join(entries.map(({ email, displayName }) =>
+      Prisma.sql`(${email}::text, ${displayName}::text)`));
+
+    await this.prisma.$executeRaw`
+      INSERT INTO "CpanelAccount"
+        ("username", "displayName", "domain", "status", "isActive", "updatedAt")
+      SELECT input.email, input.name, split_part(input.email, '@', 2),
+        'MISSING'::"CpanelAccountStatus",
+        EXISTS (
+          SELECT 1 FROM "AdminAccount" AS account
+          WHERE lower(account."username") = input.email
+            AND account."role" = 'EMPLOYEE'::"UserRole"
+            AND account."isActive" = true
+        ), CURRENT_TIMESTAMP
+      FROM (VALUES ${values}) AS input(email, name)
+      ON CONFLICT ("username") DO UPDATE SET
+        "displayName" = COALESCE(EXCLUDED."displayName", "CpanelAccount"."displayName"),
+        "isActive" = EXCLUDED."isActive",
+        "updatedAt" = CURRENT_TIMESTAMP
+    `;
+    return { processed: entries.length, duplicates };
   }
 
   async deleteAccount(actor: AuthenticatedUser, username: string) {

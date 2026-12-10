@@ -22,6 +22,7 @@ import { AuthenticatedUser } from "../auth/authenticated-user";
 import { BranchPatternDto } from "./dto/branch-pattern.dto";
 import { CreateBranchDto } from "./dto/create-branch.dto";
 import { AssignDeviceOwnerDto } from "./dto/assign-device-owner.dto";
+import { AssignDeviceEmailDto } from "./dto/assign-device-email.dto";
 
 interface AuthenticatedRequest extends Request {
   user?: AuthenticatedUser;
@@ -61,6 +62,11 @@ export class InventoryController {
     return this.inventoryService.listAssignableDeviceOwners(request.user, search);
   }
 
+  @Get("assignment-emails")
+  searchAssignmentEmails(@Query("search") search?: string) {
+    return this.inventoryService.searchAssignmentEmails(search);
+  }
+
   @Put(":id/owner")
   assignOwner(
     @Param("id") id: string,
@@ -74,6 +80,16 @@ export class InventoryController {
       dto.ownerId ?? null,
       dto.displayName,
     );
+  }
+
+  @Put(":id/assignment-email")
+  assignEmail(
+    @Param("id") id: string,
+    @Req() request: AuthenticatedRequest,
+    @Body() dto: AssignDeviceEmailDto,
+  ) {
+    if (!request.user) throw new BadRequestException("Authentication required");
+    return this.inventoryService.assignDeviceEmail(request.user, id, dto.assignedEmail);
   }
 
   @Get()

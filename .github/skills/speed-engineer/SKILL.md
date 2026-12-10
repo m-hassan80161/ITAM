@@ -266,13 +266,19 @@ Make sure an index matches the order (`(created_at desc, id desc)`, or with the 
 
 ## Guardrails
 
-- **Don't change behavior** while optimizing: same data, same order, same permissions. Pagination and caching must not hide or leak rows.
-- **Ask before:** adding a dependency, adding a paid/external service (Redis, image CDN), changing the database schema beyond adding indexes, or running anything against a production database.
-- Never weaken security for speed (e.g. disabling RLS, using the service-role key in the browser, caching private data publicly).
+- **Don't change behavior while optimizing:** Preserve the same data, ordering, and permissions when performing performance-only optimizations.
+- **Approved feature changes:** Business logic, database schemas, Prisma models, relationships, columns, nullable fields, and migrations may be changed when explicitly required by a user-approved feature.
+- **Ask before:** adding a dependency, adding a paid/external service (Redis, image CDN), or running anything against a production database.
+- Before applying database schema changes, explain the proposed migration, affected models, existing data impact, and rollback strategy.
+- Do not ask again for general permission to modify the schema when the user has already explicitly approved the feature and its required database changes.
+- Never perform destructive database operations or delete existing records without explicit approval.
+- Never apply migrations to production without explicit approval.
+- Never weaken security or authorization for speed or convenience.
+- Preserve existing role permissions, branch isolation, audit logs, and data ownership unless a specific permission change is explicitly approved.
 - Prefer the project's existing tools and patterns over introducing new ones.
-- Keep fixes small and reviewable. Explain each change in one line a non-expert understands.
+- Keep changes small, reviewable, and focused on the approved feature.
+- Explain each change in one line a non-expert understands.
 - Talk to the user in their language. Keep code, file paths, and technical terms in English.
-
 ---
 
 ## Self-check before you say "done"

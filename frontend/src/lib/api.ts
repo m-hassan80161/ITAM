@@ -93,6 +93,13 @@ export const authApi = {
     api.post<CpanelAccount>("/auth/cpanel/accounts", { email, ...(displayName?.trim() ? { displayName: displayName.trim() } : {}) }),
   importCpanelAccounts: (emails: string[]) =>
     api.post<{ imported: number; skipped: number }>("/auth/cpanel/accounts/import", { emails }),
+  importCpanelCsv: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return api.post<{ processed: number; duplicates: number }>("/auth/cpanel/accounts/import-csv", form, {
+      headers: { "Content-Type": "multipart/form-data" },
+    });
+  },
   deleteCpanelAccount: (username: string) =>
     api.delete<{ username: string }>(`/auth/cpanel/accounts/${encodeURIComponent(username)}`),
 };
