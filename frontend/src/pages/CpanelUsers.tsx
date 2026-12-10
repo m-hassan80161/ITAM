@@ -24,48 +24,7 @@ const statusClass: Record<CpanelAccount["status"], string> = {
   MISSING: "bg-slate-100 text-slate-700",
 };
 
-const maxImportRows = 500;
 const maxImportFileSize = 2 * 1024 * 1024;
-
-function parseCsv(content: string): string[][] {
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let cell = "";
-  let quoted = false;
-
-  for (let index = 0; index < content.length; index += 1) {
-    const character = content[index];
-    if (quoted) {
-      if (character === '"' && content[index + 1] === '"') {
-        cell += '"';
-        index += 1;
-      } else if (character === '"') {
-        quoted = false;
-      } else {
-        cell += character;
-      }
-    } else if (character === '"' && cell.length === 0) {
-      quoted = true;
-    } else if (character === ",") {
-      row.push(cell);
-      cell = "";
-    } else if (character === "\n" || character === "\r") {
-      if (character === "\r" && content[index + 1] === "\n") index += 1;
-      row.push(cell);
-      if (row.some((value) => value.trim())) rows.push(row);
-      row = [];
-      cell = "";
-    } else {
-      cell += character;
-    }
-  }
-  if (quoted) throw new Error("csv-unclosed-quote");
-  if (row.length || cell) {
-    row.push(cell);
-    if (row.some((value) => value.trim())) rows.push(row);
-  }
-  return rows;
-}
 
 function csvCell(value: string) {
   const safeValue = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
@@ -215,46 +174,18 @@ export function CpanelUsers() {
 
     setImporting(true);
     try {
-      const rows = parseCsv((await file.text()).replace(/^\uFEFF/, ""));
-      if (!rows.length) {
-        throw new Error(localize(isEnglish, "ملف CSV فارغ.", "The CSV file is empty."));
-      }
-      const header = rows[0].map((value) => value.trim().toLocaleLowerCase());
-      const emailColumn = header.findIndex((value) =>
-        ["البريد", "البريد الإلكتروني", "email", "email address"].includes(value),
-      );
-      const hasHeader = emailColumn >= 0;
-      const columnIndex = hasHeader ? emailColumn : 0;
-      const dataRows = hasHeader ? rows.slice(1) : rows;
-      if (dataRows.length > maxImportRows) {
-        throw new Error(localize(
-          isEnglish,
-          `الحد الأقصى للاستيراد هو ${maxImportRows} عنوانًا في الملف الواحد.`,
-          `You can import up to ${maxImportRows} email addresses per file.`,
-        ));
-      }
-      const emails = dataRows.map((row) => row[columnIndex]?.trim() ?? "").filter(Boolean);
-      if (!emails.length) {
-        throw new Error(localize(isEnglish, "لم يتم العثور على عناوين بريد في الملف.", "No email addresses were found in the file."));
-      }
-      const invalid = emails.find((email) => !/^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/.test(email));
-      if (invalid) {
-        throw new Error(localize(
-          isEnglish,
-          `عنوان البريد غير صالح: ${invalid}`,
-          `Invalid email address: ${invalid}`,
-        ));
-      }
-
-      const { data } = await authApi.importCpanelAccounts(emails);
+      const { data } = await authApi.importCpanelCsv(file);
       setImportNotice(localize(
         isEnglish,
-        `تم استيراد ${data.imported} سجل، وتخطي ${data.skipped} سجل مكرر.`,
-        `Imported ${data.imported} record(s); skipped ${data.skipped} duplicate(s).`,
+        `تم استيراد أو تحديث ${data.processed} سجل، ودمج ${data.duplicates} صف مكرر في الملف.`,
+        `Imported or updated ${data.processed} record(s); merged ${data.duplicates} duplicate row(s) in the file.`,
       ));
       setRetry((current) => current + 1);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "";
+      const serverMessage = isAxiosError(error) && typeof error.response?.data?.message === "string"
+        ? error.response.data.message
+        : "";
+      const message = serverMessage && !isEnglish ? serverMessage : "";
       setImportError(message || localize(
         isEnglish,
         "تعذر استيراد الملف. تأكد من صحة CSV وعناوين البريد.",
@@ -308,7 +239,10 @@ export function CpanelUsers() {
       {importNotice && <p role="status" className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-900">{importNotice}</p>}
       {addError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{addError}</p>}
       <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-        {localize(isEnglish, "هذا سجل داخلي غير متصل بخدمة cPanel. استيراد CSV يضيف عناوين إلى السجل فقط ولا ينشئ صناديق بريد حقيقية؛ وحذف سجل لا يحذف صندوق البريد أو حساب المستخدم الداخلي.", "This is an internal registry and is not connected to the cPanel service. CSV import only adds addresses to this registry; it does not create mailboxes. Deleting a record does not delete the actual mailbox or internal user account.")}
+        {localize(isEnglish, "هذا سجل داخلي غير متصل بخدمة cPanel. استيراد CSV يضيف أو يحدّث السجلات فقط ولا ينشئ صناديق بريد حقيقية؛ وحذف سجل لا يحذف صندوق البريد أو حساب المستخدم الداخلي.", "This is an internal registry and is not connected to the cPanel service. CSV import adds or updates registry records only; it does not create mailboxes. Deleting a record does not delete the actual mailbox or internal user account.")}
+      </p>
+      <p className="text-sm text-slate-600">
+        {localize(isEnglish, "ملف UTF-8 بحد أقصى 500 صف و2 ميجابايت. استخدم عمود البريد الإلكتروني وعمود اسم العرض اختياريًا.", "Use a UTF-8 CSV with up to 500 rows and 2 MB. Include an email column and an optional display name column.")}
       </p>
 
       <form onSubmit={(event) => void addAccount(event)} className="ui-card grid gap-3 p-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">

@@ -602,8 +602,27 @@ curl -X POST http://localhost:3000/api/v1/auth/registration/complete \
 - `/api/v1/inventory` — Device listing and management.
 - `/api/v1/agent-management` — Admin-only Windows Agent status, enrollment,
   enable/disable, and signed MSI publishing.
-- `GET /api/v1/auth/cpanel/accounts` — Super-administrator-only historical
-  cPanel records.
+- `GET /api/v1/auth/cpanel/accounts` — cPanel records for administrators.
+- `POST /api/v1/auth/cpanel/accounts/import-csv` — administrators can upload a
+  UTF-8 CSV using multipart field `file` (maximum 2 MB and 500 rows). An `email`
+  or `البريد الإلكتروني` header is accepted, with optional `display name` or
+  `اسم العرض`; without a header the first column contains emails. Existing
+  records are updated without changing their cPanel status, and missing names
+  do not overwrite existing names. The internal activity flag reflects whether
+  a matching active employee account exists at import time; it is not a live
+  sync and does not verify email ownership.
+- Verified employee registration links devices with a matching normalized
+  `assignedEmail` only when `ownerId` is empty. Reactivation repeats that
+  linking only for an account whose current username still matches its stored
+  verified email; administrator-created and older accounts are not treated as
+  verified automatically. Changing the username clears that verification.
+- `PUT /api/v1/inventory/:id/assignment-email` assigns a registered cPanel
+  email with `{ "assignedEmail": "employee@example.com" }`. Both admins and
+  super admins can assign devices in any branch; the email can
+  have any domain.
+  A matching active employee is linked immediately if their email is verified,
+  even when the employee belongs to a different branch. Otherwise the assignment
+  remains pending. Changes are recorded in the application log.
 
 Active Directory and onboarding endpoints are not registered.
 

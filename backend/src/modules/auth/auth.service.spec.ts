@@ -20,6 +20,7 @@ describe("AuthService email registration", () => {
   let resetIncrementAttempts: jest.Mock;
   let sendPasswordResetCode: jest.Mock;
   let sendPasswordResetConfirmation: jest.Mock;
+  let linkDevices: jest.Mock;
 
   beforeEach(() => {
     savedChallenge = null;
@@ -59,6 +60,7 @@ describe("AuthService email registration", () => {
       department: data.department,
     }));
     incrementAttempts = jest.fn(async () => ({ count: 1 }));
+    linkDevices = jest.fn(async () => ({ count: 1 }));
 
     const transaction = {
       emailVerificationChallenge: challengeModel,
@@ -86,6 +88,7 @@ describe("AuthService email registration", () => {
         update: updateAccount,
       },
       adminSession: { deleteMany: jest.fn(async () => ({ count: 1 })) },
+      device: { updateMany: linkDevices },
     };
     resetIncrementAttempts = transaction.passwordResetChallenge.updateMany;
     const resetChallengeModel = transaction.passwordResetChallenge;
@@ -150,12 +153,17 @@ describe("AuthService email registration", () => {
           role: UserRole.EMPLOYEE,
           authProvider: AuthProvider.LOCAL,
           username: "new.user@example.com",
+          verifiedEmail: "new.user@example.com",
           branch: "Main",
           department: "IT",
         }),
       }),
     );
     expect(savedChallenge).toBeNull();
+    expect(linkDevices).toHaveBeenCalledWith({
+      where: { assignedEmail: "new.user@example.com", ownerId: null },
+      data: { ownerId: result.account.id },
+    });
   });
 
   it("increments the attempt counter and rejects an incorrect code", async () => {
@@ -179,6 +187,7 @@ describe("AuthService email registration", () => {
       }),
     );
     expect(createAccount).not.toHaveBeenCalled();
+    expect(linkDevices).not.toHaveBeenCalled();
   });
 
   it("converts a verified legacy cPanel employee without changing the saved branch", async () => {

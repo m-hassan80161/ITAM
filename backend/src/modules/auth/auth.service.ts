@@ -442,6 +442,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
       await this.validateConfiguredBranches(UserRole.EMPLOYEE, branch);
       const accountData = {
         username: email,
+        verifiedEmail: email,
         fullName,
         phone: dto.phone?.trim() || null,
         department,
@@ -479,6 +480,10 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
             },
           });
 
+      await transaction.device.updateMany({
+        where: { assignedEmail: email, ownerId: null },
+        data: { ownerId: registeredAccount.id },
+      });
       await transaction.adminSession.deleteMany({ where: { adminId: registeredAccount.id } });
       return registeredAccount;
     });
@@ -658,6 +663,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
         where: { id: target.id },
         data: {
           username,
+          ...(username !== undefined && username !== target.username ? { verifiedEmail: null } : {}),
           fullName: dto.fullName?.trim(),
           phone: dto.phone === undefined ? undefined : dto.phone?.trim() || null,
           passwordHash,
@@ -684,6 +690,14 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
           deleteAfter: true,
         },
       });
+      if (dto.isActive === true && !target.isActive &&
+          account.isActive && account.role === UserRole.EMPLOYEE &&
+          target.verifiedEmail && account.username === target.verifiedEmail) {
+        await transaction.device.updateMany({
+          where: { assignedEmail: target.verifiedEmail, ownerId: null },
+          data: { ownerId: account.id },
+        });
+      }
       if (passwordHash || username) {
         await transaction.adminSession.deleteMany({ where: { adminId: target.id } });
       }
@@ -843,6 +857,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
         where: { id: account.id },
         data: {
           username: settings.username,
+          ...(settings.username !== account.username ? { verifiedEmail: null } : {}),
           passwordHash,
           authProvider: AuthProvider.LOCAL,
         },
