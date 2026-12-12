@@ -12,6 +12,7 @@ import { useLanguage } from "../lib/locale";
 import { usePagination } from "../hooks/usePagination";
 import { Pagination } from "../components/ui/Pagination";
 import { ResizableTable } from "../components/ui/ResizableTable";
+import { CentralizedSelect, CentralizedSelectOption } from "../components/ui/CentralizedSelect";
 
 const localize = (isEnglish: boolean, arabic: string, english: string) =>
   isEnglish ? english : arabic;
@@ -76,7 +77,9 @@ export function LocalUsers({ user, onCredentialsChanged }: LocalUsersProps) {
   const [loadError, setLoadError] = useState("");
   const [loadRetry, setLoadRetry] = useState(0);
   const [search, setSearch] = useState("");
-  const [branches, setBranches] = useState<Array<{ name: string }>>([]);
+  const [branches, setBranches] = useState<Array<{ name: string; isActive: boolean }>>([]);
+  const [branchesLoading, setBranchesLoading] = useState(false);
+  const [branchError, setBranchError] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const isSuperAdmin = user.role === "SUPER_ADMIN";
   const canDelete = isSuperAdmin || user.role === "ADMIN";
@@ -114,11 +117,43 @@ export function LocalUsers({ user, onCredentialsChanged }: LocalUsersProps) {
     setLoadError("");
     void loadUsers();
     if (isSuperAdmin) {
-      inventoryApi.branches()
-        .then(({ data }) => setBranches(data))
-        .catch(() => setLoadError(localize(isEnglishRef.current, "تعذر تحميل قائمة الفروع. أضف الفروع من إعدادات الفروع أولًا.", "Unable to load the branch list. Add branches in Branch Settings first.")));
+      setBranchesLoading(true);
+      setBranchError("");
+      inventoryApi.branches(true)
+        .then(({ data }) => setBranches(data.map(({ name, isActive }) => ({ name, isActive: Boolean(isActive) }))))
+        .catch(() => setBranchError(localize(isEnglishRef.current, "تعذر تحميل قائمة الفروع.", "Unable to load the branch list.")))
+        .finally(() => setBranchesLoading(false));
     }
   }, [isSuperAdmin, loadRetry]);
+
+  const activeBranchOptions: CentralizedSelectOption[] = branches
+    .filter(({ isActive }) => isActive)
+    .map(({ name }) => ({ value: name, label: name }));
+  const editBranchOptions: CentralizedSelectOption[] = branches
+    .filter(({ name, isActive }) => isActive || name === editBranch || editManagedBranches.split(",").map((value) => value.trim()).includes(name))
+    .map(({ name, isActive }) => ({
+      value: name,
+      label: name,
+      ...(!isActive ? { secondaryLabel: localize(isEnglish, "غير نشط — محفوظ في السجل الحالي", "Inactive — retained on the current account") } : {}),
+    }));
+
+  const addBranch = async (name: string): Promise<CentralizedSelectOption> => {
+    try {
+      const { data } = await inventoryApi.createBranch(name);
+      const option = { value: data.name, label: data.name };
+      setBranches((current) =>
+        current.some((branchOption) => branchOption.name === data.name)
+          ? current.map((branchOption) => branchOption.name === data.name ? { ...branchOption, isActive: true } : branchOption)
+          : [...current, { name: data.name, isActive: true }].sort((a, b) => a.name.localeCompare(b.name)),
+      );
+      return option;
+    } catch (requestError) {
+      const status = (requestError as { response?: { status?: number } }).response?.status;
+      throw new Error(status === 400
+        ? localize(isEnglish, "الفرع موجود بالفعل أو أن الاسم غير صالح.", "The branch already exists or the name is invalid.")
+        : localize(isEnglish, "تعذر إضافة الفرع.", "Unable to add the branch."));
+    }
+  };
 
   const createUser = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -276,19 +311,56 @@ export function LocalUsers({ user, onCredentialsChanged }: LocalUsersProps) {
             </select>
           </label>
           {(role === "EMPLOYEE" || role === "ADMIN") && (
-            <label className="text-sm font-semibold text-slate-800 md:col-span-2">{localize(isEnglish, "الفرع", "Branch")}
-              <select required value={branch} onChange={(event) => setBranch(event.target.value)} className={fieldClass}>
-                <option value="">{localize(isEnglish, "اختر الفرع", "Select a branch")}</option>
-                {branches.map(({ name }) => <option key={name} value={name}>{name}</option>)}
-              </select>
-            </label>
+            <CentralizedSelect
+              id="create-user-branch"
+              className="md:col-span-2"
+              mode="single"
+              label={localize(isEnglish, "الفرع", "Branch")}
+              value={branch}
+              onChange={setBranch}
+              options={activeBranchOptions}
+              placeholder={localize(isEnglish, "ابحث عن الفرع", "Search branches")}
+              emptyMessage={localize(isEnglish, "لا توجد فروع مطابقة.", "No matching branches.")}
+              loadingMessage={localize(isEnglish, "جارٍ تحميل الفروع...", "Loading branches...")}
+              retryLabel={localize(isEnglish, "إعادة المحاولة", "Retry")}
+              createErrorFallback={localize(isEnglish, "تعذر إضافة الفرع.", "Unable to add the branch.")}
+              requiredMessage={localize(isEnglish, "اختر فرعًا من القائمة.", "Select a branch from the list.")}
+              selectedLabel={localize(isEnglish, "الفروع المحددة", "Selected branches")}
+              removeLabel={(label) => localize(isEnglish, `إزالة ${label}`, `Remove ${label}`)}
+              required
+              loading={branchesLoading}
+              error={branchError}
+              onRetry={() => setLoadRetry((current) => current + 1)}
+              canCreate
+              onCreate={addBranch}
+              createLabel={(name) => localize(isEnglish, `إضافة فرع «${name}»`, `Add branch “${name}”`)}
+            />
           )}
           {role === "MANAGER" && (
-            <label className="text-sm font-semibold text-slate-800 md:col-span-2">{localize(isEnglish, "الفروع المدارة (افصل بينها بفاصلة)", "Managed Branches")}
-              <select required multiple value={managedBranches.split(", ").filter(Boolean)} onChange={(event) => setManagedBranches(Array.from(event.target.selectedOptions, (option) => option.value).join(", "))} className="mt-2 min-h-28 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600">
-                {branches.map(({ name }) => <option key={name} value={name}>{name}</option>)}
-              </select>
-            </label>
+            <CentralizedSelect
+              id="create-user-managed-branches"
+              className="md:col-span-2"
+              mode="multiple"
+              label={localize(isEnglish, "الفروع المدارة", "Managed branches")}
+              value={managedBranches.split(",").map((value) => value.trim()).filter(Boolean)}
+              onChange={(values) => setManagedBranches(values.join(", "))}
+              options={activeBranchOptions}
+              placeholder={localize(isEnglish, "ابحث واختر الفروع", "Search and select branches")}
+              emptyMessage={localize(isEnglish, "لا توجد فروع مطابقة.", "No matching branches.")}
+              loadingMessage={localize(isEnglish, "جارٍ تحميل الفروع...", "Loading branches...")}
+              retryLabel={localize(isEnglish, "إعادة المحاولة", "Retry")}
+              createErrorFallback={localize(isEnglish, "تعذر إضافة الفرع.", "Unable to add the branch.")}
+              requiredMessage={localize(isEnglish, "اختر فرعًا واحدًا على الأقل.", "Select at least one branch.")}
+              selectedLabel={localize(isEnglish, "الفروع المحددة", "Selected branches")}
+              removeLabel={(label) => localize(isEnglish, `إزالة ${label}`, `Remove ${label}`)}
+              required
+              loading={branchesLoading}
+              error={branchError}
+              onRetry={() => setLoadRetry((current) => current + 1)}
+              canCreate
+              onCreate={addBranch}
+              createLabel={(name) => localize(isEnglish, `إضافة فرع «${name}»`, `Add branch “${name}”`)}
+            />
           )}
           <div className="flex gap-2 md:col-span-2">
             <button className="min-h-11 rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white shadow-sm transition hover:bg-blue-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">{localize(isEnglish, "إنشاء الحساب", "Create Account")}</button>
@@ -334,19 +406,55 @@ export function LocalUsers({ user, onCredentialsChanged }: LocalUsersProps) {
                 </select>
               </label>
               {(editRole === "EMPLOYEE" || editRole === "ADMIN") && (
-                <label className="text-sm font-semibold text-slate-800">{localize(isEnglish, "الفرع", "Branch")}
-                  <select required value={editBranch} onChange={(event) => setEditBranch(event.target.value)} className={fieldClass}>
-                    <option value="">{localize(isEnglish, "اختر الفرع", "Select a branch")}</option>
-                    {branches.map(({ name }) => <option key={name} value={name}>{name}</option>)}
-                  </select>
-                </label>
+                <CentralizedSelect
+                  id="edit-user-branch"
+                  mode="single"
+                  label={localize(isEnglish, "الفرع", "Branch")}
+                  value={editBranch}
+                  onChange={setEditBranch}
+                  options={editBranchOptions}
+                  placeholder={localize(isEnglish, "ابحث عن الفرع", "Search branches")}
+                  emptyMessage={localize(isEnglish, "لا توجد فروع مطابقة.", "No matching branches.")}
+                  loadingMessage={localize(isEnglish, "جارٍ تحميل الفروع...", "Loading branches...")}
+                  retryLabel={localize(isEnglish, "إعادة المحاولة", "Retry")}
+                  createErrorFallback={localize(isEnglish, "تعذر إضافة الفرع.", "Unable to add the branch.")}
+                  requiredMessage={localize(isEnglish, "اختر فرعًا من القائمة.", "Select a branch from the list.")}
+                  selectedLabel={localize(isEnglish, "الفروع المحددة", "Selected branches")}
+                  removeLabel={(label) => localize(isEnglish, `إزالة ${label}`, `Remove ${label}`)}
+                  required
+                  loading={branchesLoading}
+                  error={branchError}
+                  onRetry={() => setLoadRetry((current) => current + 1)}
+                  canCreate
+                  onCreate={addBranch}
+                  createLabel={(name) => localize(isEnglish, `إضافة فرع «${name}»`, `Add branch “${name}”`)}
+                />
               )}
               {editRole === "MANAGER" && (
-                <label className="text-sm font-semibold text-slate-800 md:col-span-2">{localize(isEnglish, "الفروع المدارة (افصل بينها بفاصلة)", "Managed Branches")}
-                  <select required multiple value={editManagedBranches.split(", ").filter(Boolean)} onChange={(event) => setEditManagedBranches(Array.from(event.target.selectedOptions, (option) => option.value).join(", "))} className="mt-2 min-h-28 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600">
-                    {branches.map(({ name }) => <option key={name} value={name}>{name}</option>)}
-                  </select>
-                </label>
+                <CentralizedSelect
+                  id="edit-user-managed-branches"
+                  className="md:col-span-2"
+                  mode="multiple"
+                  label={localize(isEnglish, "الفروع المدارة", "Managed branches")}
+                  value={editManagedBranches.split(",").map((value) => value.trim()).filter(Boolean)}
+                  onChange={(values) => setEditManagedBranches(values.join(", "))}
+                  options={editBranchOptions}
+                  placeholder={localize(isEnglish, "ابحث واختر الفروع", "Search and select branches")}
+                  emptyMessage={localize(isEnglish, "لا توجد فروع مطابقة.", "No matching branches.")}
+                  loadingMessage={localize(isEnglish, "جارٍ تحميل الفروع...", "Loading branches...")}
+                  retryLabel={localize(isEnglish, "إعادة المحاولة", "Retry")}
+                  createErrorFallback={localize(isEnglish, "تعذر إضافة الفرع.", "Unable to add the branch.")}
+                  requiredMessage={localize(isEnglish, "اختر فرعًا واحدًا على الأقل.", "Select at least one branch.")}
+                  selectedLabel={localize(isEnglish, "الفروع المحددة", "Selected branches")}
+                  removeLabel={(label) => localize(isEnglish, `إزالة ${label}`, `Remove ${label}`)}
+                  required
+                  loading={branchesLoading}
+                  error={branchError}
+                  onRetry={() => setLoadRetry((current) => current + 1)}
+                  canCreate
+                  onCreate={addBranch}
+                  createLabel={(name) => localize(isEnglish, `إضافة فرع «${name}»`, `Add branch “${name}”`)}
+                />
               )}
               <label className="flex min-h-11 items-center gap-3 text-sm text-slate-700 md:col-span-2">
                 <input type="checkbox" checked={editIsActive} onChange={(event) => setEditIsActive(event.target.checked)} className="h-5 w-5 rounded border-slate-300 text-blue-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600" />

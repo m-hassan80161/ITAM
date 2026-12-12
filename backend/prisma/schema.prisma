@@ -5,11 +5,13 @@
 
 generator client {
   provider = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [pg_trgm]
 }
 
 // ---------------------------------------------------------
@@ -18,7 +20,11 @@ datasource db {
 
 model Device {
   id           String            @id @default(uuid())
+  barcodeNumber Int              @unique @default(autoincrement())
   computerName String            @unique
+  computerManufacturer String?
+  computerModel String?
+  computerSerialNumber String?
   loggedInUser String?
   osName       String?
   osVersion    String?
@@ -28,6 +34,8 @@ model Device {
   formFactor   DeviceFormFactor?
   ownerId      String?
   owner        AdminAccount?     @relation("DeviceOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  linkedAssetId String?          @unique
+  linkedAsset  TrackedAsset?     @relation("DeviceLinkedAsset", fields: [linkedAssetId], references: [id], onDelete: SetNull)
   assignedEmail String?
   lastSeenAt   DateTime          @default(now())
   createdAt    DateTime          @default(now())
@@ -44,8 +52,28 @@ model Device {
   componentHistory DeviceComponentHistory[]
 
   @@index([computerName])
+  @@index([computerSerialNumber])
   @@index([ownerId])
+  @@index([linkedAssetId])
   @@index([assignedEmail])
+}
+
+model DeviceMovement {
+  id              String   @id @default(uuid())
+  deviceId        String
+  computerName    String
+  type            String
+  source          String
+  previousOwnerId String?
+  newOwnerId      String?
+  previousEmail   String?
+  newEmail        String?
+  previousBranch  String?
+  newBranch       String?
+  actorId         String?
+  occurredAt      DateTime @default(now())
+
+  @@index([deviceId, occurredAt, id])
 }
 
 model WindowsAgent {
@@ -151,9 +179,11 @@ model BranchPattern {
 }
 
 model Branch {
-  name      String   @id
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  name           String   @id
+  normalizedName String   @unique
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 }
 
 model AdminAccount {
@@ -340,13 +370,16 @@ model DeviceComponentHistory {
 }
 
 model AssetTypeOption {
-  id         String            @id @default(uuid())
-  nameAr     String
-  nameEn     String
-  codePrefix String            @unique
-  createdAt  DateTime          @default(now())
-  assets     TrackedAsset[]
-  counter    AssetCodeCounter?
+  id               String            @id @default(uuid())
+  nameAr           String
+  nameEn           String
+  normalizedNameAr String            @unique
+  normalizedNameEn String            @unique
+  codePrefix       String            @unique
+  isActive         Boolean           @default(true)
+  createdAt        DateTime          @default(now())
+  assets           TrackedAsset[]
+  counter          AssetCodeCounter?
 }
 
 model AssetCodeCounter {
@@ -370,19 +403,39 @@ model TrackedAsset {
   employee                 AssetEmployee?         @relation(fields: [employeeId], references: [id], onDelete: SetNull)
   createdById              String?
   createdBy                AdminAccount?          @relation("TrackedAssetCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  device                   Device?                @relation("DeviceLinkedAsset")
   createdByName            String
   createdAt                DateTime               @default(now())
   updatedAt                DateTime               @updatedAt
+  retiredAt                DateTime?
+  retirementReason         AssetRetirementReason?
+  retirementNotes          String?
+  retiredById              String?
+  retiredByName            String?
   locationHistory          AssetLocationHistory[]
   maintenance              AssetMaintenance[]
   photos                   AssetPhoto[]
 
   @@index([type, modelName])
+  @@index([assetCode(ops: raw("gin_trgm_ops"))], type: Gin, map: "TrackedAsset_assetCode_trgm_idx")
+  @@index([modelName(ops: raw("gin_trgm_ops"))], type: Gin, map: "TrackedAsset_modelName_trgm_idx")
   @@index([serialNumber])
   @@index([manufacturerSerialNumber])
+  @@index([serialNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "TrackedAsset_serialNumber_trgm_idx")
+  @@index([manufacturerSerialNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "TrackedAsset_manufacturerSerialNumber_trgm_idx")
   @@index([location])
   @@index([branch])
   @@index([employeeId])
+  @@index([retiredAt])
+  @@index([createdAt])
+  @@index([department])
+}
+
+enum AssetRetirementReason {
+  BROKEN
+  OBSOLETE
+  LOST_OR_STOLEN
+  OTHER
 }
 
 model AssetEmployee {
@@ -421,13 +474,50 @@ model AssetMaintenance {
   maintenanceDate DateTime                  @default(now())
   summary         String
   details         String?
+  laborCost       Decimal                   @default(0) @db.Decimal(12, 2)
+  totalCost       Decimal                   @default(0) @db.Decimal(14, 2)
+  costRecorded    Boolean                   @default(false)
   createdById     String?
   createdBy       AdminAccount?             @relation("AssetMaintenanceCreator", fields: [createdById], references: [id], onDelete: SetNull)
   createdByName   String
   createdAt       DateTime                  @default(now())
   invoices        AssetMaintenanceInvoice[]
+  items           AssetMaintenanceItem[]
 
   @@index([assetId, maintenanceDate])
+  @@index([assetId, maintenanceDate, id])
+  @@index([maintenanceDate, assetId])
+  @@index([maintenanceDate, id])
+}
+
+model MaintenanceCatalogItem {
+  id            String                 @id @default(uuid())
+  name          String
+  normalizedName String                @unique
+  unitPrice     Decimal                @default(0) @db.Decimal(12, 2)
+  isActive      Boolean                @default(true)
+  createdAt     DateTime               @default(now())
+  updatedAt     DateTime               @default(now()) @updatedAt
+  maintenanceItems AssetMaintenanceItem[]
+
+  @@index([isActive, name, id])
+}
+
+model AssetMaintenanceItem {
+  id             String                @id @default(uuid())
+  maintenanceId  String
+  maintenance    AssetMaintenance      @relation(fields: [maintenanceId], references: [id], onDelete: Cascade)
+  catalogItemId  String?
+  catalogItem    MaintenanceCatalogItem? @relation(fields: [catalogItemId], references: [id], onDelete: SetNull)
+  itemName       String
+  quantity       Decimal               @db.Decimal(12, 3)
+  unitPrice      Decimal               @db.Decimal(12, 2)
+  totalPrice     Decimal               @db.Decimal(14, 2)
+  createdAt      DateTime              @default(now())
+
+  @@index([maintenanceId, id])
+  @@index([catalogItemId])
+  @@index([itemName(ops: raw("gin_trgm_ops"))], type: Gin, map: "AssetMaintenanceItem_itemName_trgm_idx")
 }
 
 model AssetMaintenanceInvoice {
@@ -654,6 +744,9 @@ model Ticket {
   departmentId          String?
   remoteSupportType     RemoteSupportType?
   remoteSupportId       String?
+  remoteSupportMethods  RemoteSupportType[]     @default([])
+  vncId                 String?
+  anydeskId             String?
   assignedAdminId       String?
   assignedAdmin         AdminAccount?           @relation("TicketAssignedAdmin", fields: [assignedAdminId], references: [id], onDelete: SetNull)
   assignedAdminName     String?
@@ -673,7 +766,19 @@ model Ticket {
   closedAt              DateTime?
   waitingUserStartedAt  DateTime?
   waitingUserDurationMs Float                   @default(0)
+  slaPolicyId           String?
+  slaPolicy             SlaPolicy?              @relation(fields: [slaPolicyId], references: [id], onDelete: SetNull)
+  responseDueAt         DateTime?
+  resolutionDueAt       DateTime?
+  firstRespondedAt      DateTime?
+  reopenCount           Int                     @default(0)
+  lastReopenedAt        DateTime?
+  statusHistory         TicketStatusHistory[]
 
+  @@index([createdAt])
+  @@index([resolutionDueAt])
+  @@index([status, resolutionDueAt])
+  @@index([firstRespondedAt])
   @@index([requesterId])
   @@index([assignedAdminId])
   @@index([resolvedById])
@@ -713,6 +818,27 @@ model TicketTransferRequest {
 enum RemoteSupportType {
   VNC
   ANYDESK
+  ON_LOCATION
+}
+
+enum LookupKind {
+  DEPARTMENT
+  RECURRING_ISSUE
+  MAINTENANCE_ACTION
+}
+
+model LookupOption {
+  id             String     @id @default(uuid())
+  kind           LookupKind
+  name           String
+  normalizedName String
+  isActive       Boolean    @default(true)
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @default(now()) @updatedAt
+
+  @@unique([kind, name])
+  @@unique([kind, normalizedName])
+  @@index([kind, isActive, name])
 }
 
 model TicketAttachment {
@@ -896,4 +1022,42 @@ model OnboardingLog {
   createdAt           DateTime          @default(now())
 
   @@index([onboardingRequestId])
+}
+
+model SlaPolicy {
+  id        String            @id @default(uuid())
+  name      String
+  isDefault Boolean           @default(false)
+  isActive  Boolean           @default(true)
+  targets   SlaPolicyTarget[]
+  tickets   Ticket[]
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
+}
+
+model SlaPolicyTarget {
+  id                String         @id @default(uuid())
+  policyId          String
+  policy            SlaPolicy      @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  priority          TicketPriority
+  responseMinutes   Int
+  resolutionMinutes Int
+
+  @@unique([policyId, priority])
+}
+
+model TicketStatusHistory {
+  id            String        @id @default(uuid())
+  ticketId      String
+  ticket        Ticket        @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  fromStatus    TicketStatus?
+  toStatus      TicketStatus
+  changedById   String?
+  changedByName String
+  changedAt     DateTime      @default(now())
+  isReopen      Boolean       @default(false)
+  isBackfill    Boolean       @default(false)
+
+  @@index([ticketId, changedAt])
+  @@index([isReopen, changedAt])
 }

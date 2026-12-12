@@ -11,6 +11,18 @@ namespace ITAM.WindowsAgent;
 
 public sealed class DeviceInventoryCollector
 {
+    private static readonly HashSet<string> InvalidComputerSerialNumbers = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Default string",
+        "Not Applicable",
+        "Not Specified",
+        "None",
+        "System Serial Number",
+        "To be filled by OEM",
+        "To be filled by O.E.M.",
+        "Unknown",
+    };
+
     private readonly ILogger<DeviceInventoryCollector> _logger;
 
     public DeviceInventoryCollector(ILogger<DeviceInventoryCollector> logger)
@@ -52,7 +64,8 @@ public sealed class DeviceInventoryCollector
     public AgentSnapshot CollectInventory(string agentVersion)
     {
         var identity = CollectIdentity(agentVersion);
-        var system = First("SELECT PCSystemType FROM Win32_ComputerSystem");
+        var system = First("SELECT Manufacturer, Model, PCSystemType FROM Win32_ComputerSystem");
+        var bios = First("SELECT SerialNumber FROM Win32_BIOS");
         var processor = First("SELECT Name, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed, Architecture FROM Win32_Processor");
         var board = First("SELECT Manufacturer, Product, SerialNumber FROM Win32_BaseBoard");
         var cpuName = Text(processor, "Name") ?? "Unknown processor";
@@ -110,6 +123,9 @@ public sealed class DeviceInventoryCollector
             osBuild,
             domain = identity.Domain,
             ipAddresses = identity.IpAddresses,
+            computerManufacturer = OptionalText(system, "Manufacturer"),
+            computerModel = OptionalText(system, "Model"),
+            computerSerialNumber = ComputerSerialNumber(bios),
             formFactor = GetFormFactor(system),
             cpu = new
             {
@@ -306,6 +322,20 @@ public sealed class DeviceInventoryCollector
 
     private static string? Text(IReadOnlyDictionary<string, string?>? item, string property) =>
         item is not null && item.TryGetValue(property, out var value) ? value?.Trim() : null;
+
+    private static string? OptionalText(IReadOnlyDictionary<string, string?>? item, string property)
+    {
+        var value = Text(item, property);
+        return string.IsNullOrWhiteSpace(value) ? null : value;
+    }
+
+    private static string? ComputerSerialNumber(IReadOnlyDictionary<string, string?>? bios)
+    {
+        var serialNumber = OptionalText(bios, "SerialNumber");
+        return serialNumber is null || InvalidComputerSerialNumbers.Contains(serialNumber)
+            ? null
+            : serialNumber;
+    }
 
     private static int Number(IReadOnlyDictionary<string, string?>? item, string property, int fallback) =>
         int.TryParse(Text(item, property), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)

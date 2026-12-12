@@ -75,6 +75,12 @@ export class AuthController {
   }
 
   @Public()
+  @Get("registration/departments")
+  registrationDepartments() {
+    return this.authService.listRegistrationDepartments();
+  }
+
+  @Public()
   @Post("registration/code")
   requestRegistrationCode(@Body() dto: RequestRegistrationCodeDto) {
     return this.authService.requestRegistrationCode(dto);

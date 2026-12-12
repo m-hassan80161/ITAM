@@ -41,6 +41,11 @@ export class WindowsAgentManagementController {
     return this.windowsAgentService.listAgents();
   }
 
+  @Get("analytics")
+  analytics() {
+    return this.windowsAgentService.analytics();
+  }
+
   @Post("scans")
   requestInventoryScans(@Body() body: { agentIds?: unknown } | undefined) {
     const agentIds = body?.agentIds;
