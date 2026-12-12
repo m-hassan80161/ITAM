@@ -36,10 +36,12 @@ maintenance and location history concise; full history, maintenance invoices,
 and condition photos are available on the asset detail page. Each photo
 records its upload time and a snapshot of the asset's branch, administration,
 and linked employee.
-Administrators can assign a PC or laptop to one active employee account.
-Employees can view their assigned computers and tracked assets linked to the
-same login email on **My Devices & Equipment**; installed-software records stay
-available only in the administrative inventory.
+Administrators manage assignment, branch movement, and maintenance from the
+tracked-asset detail page. Managed inventory keeps the assignment state
+read-only and links each device to its asset once a manufacturer serial is
+available. Employees can view their assigned computers and tracked assets
+linked to the same login email on **My Devices & Equipment**; installed-software
+records stay available only in the administrative inventory.
 Search accepts keyboard-wedge USB scanners and includes an in-browser camera
 scanner for Code 128 labels. Camera access requires browser permission and a
 secure context (HTTPS, or localhost during local development).
@@ -508,9 +510,10 @@ remote commands.
 The admin navigation contains **cPanel Mails**, an internal email and display
 name registry used for asset/device assignments and support tickets. Admins can
 search the registry by email prefix, add an email with its display name, import
-addresses, and delete saved entries. Device assignments still require an
-active employee account in the applicable branch. Deleting a registry entry
-does not delete the real mailbox or the related internal user account. The
+addresses, and delete saved entries. Device and asset assignments can be saved
+by email even before a verified active employee account exists. Deleting a
+registry entry does not delete the real mailbox or the related internal user
+account. The
 registry does not connect to cPanel or change mailbox credentials.
 The existing `CpanelAccount` data and its historical relation to any internal
 account are retained; the `displayName` column is populated from linked
@@ -623,6 +626,30 @@ curl -X POST http://localhost:3000/api/v1/auth/registration/complete \
   A matching active employee is linked immediately if their email is verified,
   even when the employee belongs to a different branch. Otherwise the assignment
   remains pending. Changes are recorded in the application log.
+- Device movement history records changed assignees and inferred branch changes
+  for PCs and laptops. Branch movements are detected on inventory reports, using
+  the branch rules in effect at that time; a changed rule alone is not a
+  movement, and the inferred branch does not prove a physical relocation.
+  Existing movements are not reconstructed. History is retained when a device
+  is deleted. `GET /api/v1/inventory/:id/movements` is available to admins and
+  super admins, with optional `take` (1–100) and `cursor`; it returns `data` and
+  `nextCursor`. The device detail screen displays loaded movements in pages of
+  ten by default and can request older entries.
+- Managed device details offer a CODE128 label using the existing 70 × 45 mm
+  asset-label print layout. During transition, each device keeps its inventory
+  code such as `DEV-000001`; previously printed compact `DV` codes remain
+  scannable. After a hardware report includes a manufacturer computer serial,
+  the backend links the managed device to an asset record (or creates one) and
+  the printed/scanned barcode becomes the linked asset code (for example
+  `PC-000001`). Existing inventory devices without a manufacturer serial are not
+  auto-added to assets until a newer Agent report provides that serial.
+  Assignment actions are intentionally removed from managed inventory details;
+  operators continue assignment and movement workflow from the linked asset.
+  In Managed Devices, scan either the inventory code or the linked asset code
+  with the camera or a keyboard barcode reader to open the existing
+  authenticated device page.
+  Camera scanning requires HTTPS (or localhost), permission, and a compatible
+  camera. Confirm actual label readability with the intended printer and scanner.
 
 Active Directory and onboarding endpoints are not registered.
 

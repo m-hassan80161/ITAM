@@ -7,6 +7,7 @@ import { EmptyState, ErrorState, PageHeader, Skeleton } from "../components/Ui";
 import { useLanguage } from "../lib/locale";
 import { usePagination } from "../hooks/usePagination";
 import { Pagination } from "../components/ui/Pagination";
+import { CentralizedSelect, CentralizedSelectOption } from "../components/ui/CentralizedSelect";
 
 interface AdminDashboardProps {
   user: AppUser;
@@ -40,8 +41,9 @@ export function AdminDashboard({ user }: AdminDashboardProps) {
   const { isEnglish } = useLanguage();
   const text = (arabic: string, english: string) => isEnglish ? english : arabic;
   const [tickets, setTickets] = useState<Ticket[]>([]);
-  const [branches, setBranches] = useState<string[]>([]);
+  const [branches, setBranches] = useState<CentralizedSelectOption[]>([]);
   const [branchLoadError, setBranchLoadError] = useState("");
+  const [branchesLoading, setBranchesLoading] = useState(true);
   const [branch, setBranch] = useState("");
   const [dashboard, setDashboard] = useState({
     branch: null as string | null,
@@ -109,12 +111,15 @@ export function AdminDashboard({ user }: AdminDashboardProps) {
   }, [isEnglish, user.role]);
 
   const loadBranches = useCallback(async () => {
+    setBranchesLoading(true);
     try {
       const { data } = await ticketsApi.branches();
-      setBranches(data.map(({ name }) => name));
+      setBranches(data.map(({ name }) => ({ value: name, label: name })));
       setBranchLoadError("");
     } catch {
       setBranchLoadError(isEnglish ? "Unable to load branch filters." : "تعذر تحميل قائمة الفروع.");
+    } finally {
+      setBranchesLoading(false);
     }
   }, [isEnglish]);
 
@@ -316,10 +321,25 @@ export function AdminDashboard({ user }: AdminDashboardProps) {
         >{text("الأرشيف · المغلقة", "Archive · Closed")}</button>
       </div>
       <div className="grid gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-2 lg:grid-cols-5">
-        <select aria-label={text("تصفية الفرع", "Filter by branch")} value={branch} onChange={(event) => { ticketPagination.setPage(1); setBranch(event.target.value); }} className="min-h-11 rounded-lg border border-slate-300 px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">
-          <option value="">{text("كل الفروع", "All branches")}</option>
-          {branches.map((item) => <option key={item} value={item}>{item}</option>)}
-        </select>
+        <CentralizedSelect
+          id="admin-ticket-branch-filter"
+          mode="single"
+          label={text("الفرع", "Branch")}
+          value={branch}
+          onChange={(value) => { ticketPagination.setPage(1); setBranch(value); }}
+          options={branches}
+          placeholder={text("كل الفروع", "All branches")}
+          emptyMessage={text("لا توجد فروع مطابقة.", "No matching branches.")}
+          loadingMessage={text("جارٍ تحميل الفروع...", "Loading branches...")}
+          retryLabel={text("إعادة المحاولة", "Retry")}
+          createErrorFallback={text("تعذر إضافة الفرع.", "Unable to add a branch.")}
+          requiredMessage={text("اختر فرعًا من القائمة.", "Choose a branch from the list.")}
+          selectedLabel={text("الفروع المحددة", "Selected branches")}
+          removeLabel={(label) => text(`إزالة ${label}`, `Remove ${label}`)}
+          loading={branchesLoading}
+          error={branchLoadError}
+          onRetry={() => void loadBranches()}
+        />
         <select dir="ltr" aria-label={text("تصفية الحالة", "Filter by status")} disabled={closedOnly || openQueueOnly} value={status} onChange={(event) => { ticketPagination.setPage(1); setStatus(event.target.value as TicketStatus | ""); }} className="min-h-11 rounded-lg border border-slate-300 px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:bg-slate-100">
           <option value="">{closedOnly ? text("الأرشيف: مغلقة", "Archive: Closed") : openQueueOnly ? text("مفتوحة غير مستلمة", "Unclaimed open") : text("كل الحالات", "All statuses")}</option>
           {statuses.map((value) => <option key={value} value={value}>{text(...statusLabels[value])}</option>)}

@@ -28,7 +28,7 @@ import { promisify } from "node:util";
 import { REMEMBERED_SESSION_DURATION_MS, SESSION_DURATION_MS } from "./auth.constants";
 import { UpdateSettingsDto } from "./dto/update-settings.dto";
 import { CreateLocalUserDto } from "./dto/create-local-user.dto";
-import { AuthProvider, Prisma, UserRole } from "@prisma/client";
+import { AuthProvider, LookupKind, Prisma, UserRole } from "@prisma/client";
 import { AuthenticatedUser } from "./authenticated-user";
 import { UpdateAdminBranchDto } from "./dto/update-admin-branch.dto";
 import { LogsService } from "../logs/logs.service";
@@ -133,8 +133,19 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
 
   async listRegistrationBranches() {
     return this.prisma.branch.findMany({
+      where: { isActive: true },
       select: { name: true },
       orderBy: { name: "asc" },
+      take: 500,
+    });
+  }
+
+  async listRegistrationDepartments() {
+    return this.prisma.lookupOption.findMany({
+      where: { kind: LookupKind.DEPARTMENT, isActive: true },
+      select: { id: true, name: true },
+      orderBy: { name: "asc" },
+      take: 500,
     });
   }
 
@@ -440,6 +451,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
         throw new BadRequestException("A department is required.");
       }
       await this.validateConfiguredBranches(UserRole.EMPLOYEE, branch);
+      await this.validateConfiguredDepartment(transaction, department);
       const accountData = {
         username: email,
         verifiedEmail: email,
@@ -799,6 +811,13 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     if (actor.role === UserRole.MANAGER && !actor.managedBranches.includes(branch)) {
       throw new ForbiddenException("Branch is outside your managed branches");
     }
+    const configuredBranch = await this.prisma.branch.findUnique({
+      where: { name: branch },
+      select: { isActive: true },
+    });
+    if (!configuredBranch?.isActive) {
+      throw new BadRequestException("Select an active branch from the configured list");
+    }
     const target = await this.prisma.adminAccount.findUnique({
       where: { id: adminId },
       select: { id: true, role: true, branch: true },
@@ -994,11 +1013,30 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
         : [];
     if (!assignedBranches.length) return;
     const configured = await this.prisma.branch.findMany({
-      where: { name: { in: assignedBranches } },
+      where: { name: { in: assignedBranches }, isActive: true },
       select: { name: true },
     });
     if (configured.length !== new Set(assignedBranches).size) {
       throw new BadRequestException("Assigned branches must be selected from the configured branch list");
+    }
+  }
+
+  private async validateConfiguredDepartment(
+    transaction: Prisma.TransactionClient,
+    value: string,
+  ) {
+    const name = value.trim().replace(/\s+/g, " ");
+    const option = await transaction.lookupOption.findUnique({
+      where: {
+        kind_normalizedName: {
+          kind: LookupKind.DEPARTMENT,
+          normalizedName: name.toLocaleLowerCase("en-US"),
+        },
+      },
+      select: { isActive: true },
+    });
+    if (!option?.isActive) {
+      throw new BadRequestException("Select an active department from the configured list");
     }
   }
 

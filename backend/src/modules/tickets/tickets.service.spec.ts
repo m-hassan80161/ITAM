@@ -5,6 +5,9 @@ import { AuthenticatedUser } from "../auth/authenticated-user";
 import { TicketsService } from "./tickets.service";
 import { TicketQueryDto } from "./dto/ticket-query.dto";
 import { LogsService } from "../logs/logs.service";
+import { SlaService } from "./sla/sla.service";
+import { TicketResolutionMetricsService } from "./analytics/ticket-resolution-metrics.service";
+import { UpdateTicketDto } from "./dto/update-ticket.dto";
 
 describe("TicketsService branch-aware ticket flow", () => {
   let service: TicketsService;
@@ -67,6 +70,7 @@ describe("TicketsService branch-aware ticket flow", () => {
         findMany,
         count: jest.fn().mockResolvedValue(0),
         update: updateTicket,
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       branch: {
         findMany: findBranchMany,
@@ -87,6 +91,8 @@ describe("TicketsService branch-aware ticket flow", () => {
         audit: jest.fn().mockResolvedValue(undefined),
         safeRecord: jest.fn().mockResolvedValue(undefined),
       } as unknown as LogsService,
+      { dueDates: jest.fn().mockResolvedValue({}) } as unknown as SlaService,
+      { summarize: jest.fn().mockResolvedValue({ net: { averageMinutes: null } }) } as unknown as TicketResolutionMetricsService,
     );
   });
 
@@ -180,6 +186,78 @@ describe("TicketsService branch-aware ticket flow", () => {
     }));
   });
 
+  it("records the actor and each reopen transition without overwriting prior history", async () => {
+    const original = {
+      id: "ticket-1",
+      title: "Test ticket",
+      description: "Details",
+      category: "OTHER",
+      priority: "MEDIUM",
+      status: TicketStatus.RESOLVED,
+      requesterId: "employee-1",
+      branch: "Old branch",
+      assignedAdminId: "admin-1",
+      remoteSupportType: null,
+      remoteSupportId: null,
+      createdAt: new Date("2026-01-01T00:00:00.000Z"),
+      resolvedAt: new Date("2026-01-01T01:00:00.000Z"),
+      closedAt: null,
+      waitingUserStartedAt: null,
+      waitingUserDurationMs: 0,
+      resolutionDueAt: new Date("2026-01-01T02:00:00.000Z"),
+      firstRespondedAt: new Date("2026-01-01T00:10:00.000Z"),
+      lastReopenedAt: null,
+    };
+    findTicket.mockResolvedValue(original);
+    updateTicket.mockResolvedValue({ ...original, status: TicketStatus.OPEN });
+
+    await service.updateTicket(manager, "ticket-1", { status: TicketStatus.OPEN } as UpdateTicketDto);
+
+    const updateData = updateTicket.mock.calls[0][0].data;
+    expect(updateData.statusHistory.create).toMatchObject({
+      fromStatus: TicketStatus.RESOLVED,
+      toStatus: TicketStatus.OPEN,
+      changedById: manager.id,
+      changedByName: manager.fullName,
+      isReopen: true,
+    });
+    expect(updateData.reopenCount).toEqual({ increment: 1 });
+    expect(updateData.lastReopenedAt).toBeInstanceOf(Date);
+    expect(updateData.resolvedAt).toBeNull();
+  });
+
+  it("uses the final status transition timestamp as the resolution timestamp", async () => {
+    const original = {
+      id: "ticket-2",
+      title: "Test ticket",
+      description: "Details",
+      category: "OTHER",
+      priority: "MEDIUM",
+      status: TicketStatus.OPEN,
+      requesterId: "employee-1",
+      branch: "North",
+      assignedAdminId: manager.id,
+      remoteSupportType: null,
+      remoteSupportId: null,
+      createdAt: new Date("2026-01-01T00:00:00.000Z"),
+      resolvedAt: null,
+      closedAt: null,
+      waitingUserStartedAt: null,
+      waitingUserDurationMs: 0,
+      resolutionDueAt: new Date("2026-01-01T02:00:00.000Z"),
+      firstRespondedAt: null,
+      lastReopenedAt: null,
+    };
+    findTicket.mockResolvedValue(original);
+    updateTicket.mockImplementation(async ({ data }) => ({ ...original, ...data }));
+
+    await service.updateTicket(manager, "ticket-2", { status: TicketStatus.RESOLVED } as UpdateTicketDto);
+
+    const updateData = updateTicket.mock.calls[0][0].data;
+    expect(updateData.statusHistory.create.changedById).toBe(manager.id);
+    expect(updateData.resolvedAt).toEqual(updateData.statusHistory.create.changedAt);
+  });
+
   it("moves a claimed ticket to the claiming administrator's branch", async () => {
     findTicket.mockResolvedValue({
       id: "ticket-1",
@@ -206,6 +284,14 @@ describe("TicketsService branch-aware ticket flow", () => {
         branch: admin.branch,
         assignedAdminId: admin.id,
         status: TicketStatus.IN_PROGRESS,
+        statusHistory: {
+          create: expect.objectContaining({
+            fromStatus: TicketStatus.OPEN,
+            toStatus: TicketStatus.IN_PROGRESS,
+            changedById: admin.id,
+            changedByName: admin.fullName,
+          }),
+        },
       }),
     }));
   });
@@ -234,6 +320,14 @@ describe("TicketsService branch-aware ticket flow", () => {
         branch: admin.branch,
         assignedAdminId: admin.id,
         status: TicketStatus.IN_PROGRESS,
+        statusHistory: {
+          create: expect.objectContaining({
+            fromStatus: TicketStatus.OPEN,
+            toStatus: TicketStatus.IN_PROGRESS,
+            changedById: admin.id,
+            changedByName: admin.fullName,
+          }),
+        },
       }),
     }));
   });

@@ -4,6 +4,7 @@ import {
   KnowledgeArticle,
   RemoteSupportType,
   Ticket,
+  TicketResolutionMetrics,
   TicketCategory,
   TicketList,
   TicketProgressList,
@@ -28,8 +29,56 @@ export interface TicketFilters {
   take?: number;
 }
 
+export interface TicketAnalyticsFilters {
+  from?: string;
+  to?: string;
+  status?: TicketStatus;
+  priority?: TicketPriority;
+  category?: TicketCategory;
+  branch?: string;
+  assignedAdminId?: string;
+  trendGroup?: "day" | "week" | "month";
+}
+
+export interface TicketAnalyticsSummary {
+  generatedAt: string;
+  kpis: { total: number; open: number; inProgress: number; waitingUser: number; resolved: number; closed: number; overdue: number; reopened: number };
+  byStatus: Array<{ key: TicketStatus; count: number; percent: number }>;
+  byPriority: Array<{ key: TicketPriority; count: number; percent: number }>;
+  byCategory: Array<{ key: TicketCategory; count: number; percent: number }>;
+  byBranch: Array<{ name: string; count: number; percent: number }>;
+  trend: Array<{ period: string; created: number; resolved: number }>;
+  technicians: Array<{ id: string; name: string; assigned: number; resolved: number; averageResolutionMinutes: number | null }>;
+  performance: {
+    averageResolutionMinutes: number | null;
+    resolutionMetrics: TicketResolutionMetrics;
+    openBacklog: number;
+    overdue: number;
+    reopened: number;
+    sla: {
+      responseCompliant: { compliant: number; total: number; percent: number | null };
+      resolutionCompliant: { compliant: number; total: number; percent: number | null };
+    };
+  };
+}
+
+export interface TicketAnalyticsTable {
+  items: Array<{
+    id: string; ticketNumber: number; title: string; status: TicketStatus; priority: TicketPriority;
+    category: TicketCategory; branch: string; assignedAdminName: string | null; createdAt: string;
+  }>;
+  total: number; page: number; pageSize: number; pageCount: number;
+}
+
 export const ticketsApi = {
   branches: () => apiClient.get<Array<{ name: string }>>("/tickets/branches"),
+  get: (id: string) => apiClient.get<Ticket>(`/tickets/${id}`),
+  analyticsSummary: (filters: TicketAnalyticsFilters = {}) =>
+    apiClient.get<TicketAnalyticsSummary>("/tickets/analytics/summary", { params: filters }),
+  analyticsTable: (filters: TicketAnalyticsFilters & { search?: string; sortBy?: string; sortOrder?: string; page?: number; pageSize?: number } = {}) =>
+    apiClient.get<TicketAnalyticsTable>("/tickets/analytics/table", { params: filters }),
+  analyticsExport: (filters: TicketAnalyticsFilters & { search?: string } = {}) =>
+    apiClient.get<Blob>("/tickets/analytics/export", { params: filters, responseType: "blob" }),
   list: (filters: TicketFilters = {}) => apiClient.get<TicketList>("/tickets", { params: filters }),
   openQueue: (filters: Pick<TicketFilters, "branch" | "priority" | "category" | "skip" | "take"> = {}) =>
     apiClient.get<TicketList>("/tickets/open-queue", { params: filters }),
@@ -52,6 +101,9 @@ export const ticketsApi = {
     createdAt?: string;
     remoteSupportType?: RemoteSupportType;
     remoteSupportId?: string;
+    remoteSupportMethods?: RemoteSupportType[];
+    vncId?: string;
+    anydeskId?: string;
   }) => apiClient.post<Ticket>("/tickets", input),
   update: (
     id: string,

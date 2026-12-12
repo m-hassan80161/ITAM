@@ -47,6 +47,8 @@ export const authApi = {
   login: (username: string, password: string, rememberMe = false) =>
     api.post("/auth/login", { username, password, rememberMe }),
   registrationBranches: () => api.get<Array<{ name: string }>>("/auth/registration/branches"),
+  registrationDepartments: () =>
+    api.get<Array<{ id: string; name: string }>>("/auth/registration/departments"),
   requestRegistrationCode: (email: string) =>
     api.post("/auth/registration/code", { email }),
   completeRegistration: (registration: {
@@ -167,7 +169,22 @@ export interface UpdateLocalUserInput {
   isActive?: boolean;
 }
 
-export type RemoteSupportType = "VNC" | "ANYDESK";
+export type RemoteSupportType = "VNC" | "ANYDESK" | "ON_LOCATION";
+export type LookupKind = "DEPARTMENT" | "RECURRING_ISSUE" | "MAINTENANCE_ACTION";
+export interface LookupOption {
+  id: string;
+  kind: LookupKind;
+  name: string;
+  isActive: boolean;
+  updatedAt?: string;
+}
+
+export interface BranchOption {
+  name: string;
+  isActive?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
 
 export interface ManagedAdmin {
   id: string;
@@ -196,6 +213,9 @@ export interface Ticket {
   status: TicketStatus;
   remoteSupportType: RemoteSupportType | null;
   remoteSupportId: string | null;
+  remoteSupportMethods?: RemoteSupportType[];
+  vncId?: string | null;
+  anydeskId?: string | null;
   branch: string;
   department: string;
   requesterId: string | null;
@@ -268,6 +288,16 @@ export interface TicketProgressList {
   take: number;
 }
 
+export interface TicketResolutionMetrics {
+  includedCount: number;
+  excludedMissingResolvedAtCount: number;
+  excludedInvalidTimestampCount: number;
+  historyCompleteCount: number;
+  historyEstimatedCount: number;
+  gross: { averageMinutes: number | null; medianMinutes: number | null };
+  net: { averageMinutes: number | null; medianMinutes: number | null };
+}
+
 export interface ManagerDashboardData {
   total: number;
   open: number;
@@ -278,6 +308,7 @@ export interface ManagerDashboardData {
   urgentPriority: number;
   adminCount: number;
   averageResolutionMinutes: number | null;
+  resolutionMetrics: TicketResolutionMetrics;
   byBranch: Array<{ branch: string; total: number }>;
   recurrentProblems: Array<{ title: string; category: string; total: number }>;
   monthlyTickets: Array<{ month: string; total: number }>;
@@ -289,7 +320,22 @@ export interface ManagerDashboardData {
     assignedTickets: number;
     resolvedTickets: number;
     averageResolutionMinutes: number | null;
+    resolutionMetricsCount: number;
   }>;
+}
+
+export interface DeviceMovement {
+  id: string;
+  type: string;
+  source: string;
+  previousOwnerId: string | null;
+  newOwnerId: string | null;
+  previousEmail: string | null;
+  newEmail: string | null;
+  previousBranch: string | null;
+  newBranch: string | null;
+  actorId: string | null;
+  occurredAt: string;
 }
 
 export const inventoryApi = {
@@ -304,6 +350,12 @@ export const inventoryApi = {
       },
     }),
   detail: (id: string) => api.get(`/inventory/${id}`),
+  resolveBarcode: (code: string) =>
+    api.get<{ id: string }>(`/inventory/barcode/${encodeURIComponent(code)}`),
+  movements: (id: string, cursor?: string) =>
+    api.get<{ data: DeviceMovement[]; nextCursor: string | null }>(`/inventory/${id}/movements`, {
+      params: { take: 10, cursor },
+    }),
   myEquipment: (params: {
     deviceSkip: number;
     deviceTake: number;
@@ -336,8 +388,13 @@ export const inventoryApi = {
       },
     }),
   branchPatterns: () => api.get<BranchPattern[]>("/inventory/branch-patterns"),
-  branches: () => api.get<Array<{ name: string }>>("/inventory/branches"),
+  branches: (includeInactive = false) =>
+    api.get<BranchOption[]>("/inventory/branches", {
+      params: includeInactive ? { includeInactive: true } : {},
+    }),
   createBranch: (name: string) => api.post<{ name: string }>("/inventory/branches", { name }),
+  updateBranch: (name: string, input: { name?: string; isActive?: boolean }) =>
+    api.patch<BranchOption>(`/inventory/branches/${encodeURIComponent(name)}`, input),
   deleteBranch: (name: string) => api.delete(`/inventory/branches/${encodeURIComponent(name)}`),
   createBranchPattern: (rule: Omit<BranchPattern, "id" | "createdById" | "createdAt" | "updatedAt">) =>
     api.post<BranchPattern>("/inventory/branch-patterns", rule),
@@ -356,7 +413,11 @@ export interface BranchPattern {
 
 export interface InventoryListItem {
   id: string;
+  barcodeNumber?: number;
   computerName: string;
+  computerManufacturer?: string | null;
+  computerModel?: string | null;
+  computerSerialNumber?: string | null;
   ipAddresses: string[];
   loggedInUser?: string | null;
   osName?: string | null;
@@ -365,6 +426,7 @@ export interface InventoryListItem {
   lastSeenAt: string;
   branch?: string | null;
   owner?: Pick<DeviceOwnerOption, "id" | "username" | "fullName" | "displayName"> | null;
+  linkedAsset?: { id: string; assetCode: string } | null;
   software?: Array<{ id: string; name: string; version: string }>;
   installedSoftware?: Array<{ id: string; name: string; version: string }>;
 }
@@ -417,8 +479,11 @@ export interface AssetTypeOption {
   nameAr: string;
   nameEn: string;
   codePrefix: string;
+  isActive: boolean;
   createdAt?: string;
 }
+
+export type AssetRetirementReason = "BROKEN" | "OBSOLETE" | "LOST_OR_STOLEN" | "OTHER";
 
 export interface TrackedAsset {
   id: string;
@@ -435,9 +500,33 @@ export interface TrackedAsset {
   createdByName: string;
   createdAt: string;
   updatedAt: string;
+  retiredAt?: string | null;
+  retirementReason?: AssetRetirementReason | null;
+  retirementNotes?: string | null;
+  retiredByName?: string | null;
   locationHistory?: AssetLocationHistory[];
   maintenance?: AssetMaintenance[];
   photos?: AssetPhoto[];
+  device?: AssetLinkedDevice | null;
+}
+
+export interface AssetLinkedDevice {
+  id: string;
+  computerName: string;
+  loggedInUser: string | null;
+  osName: string | null;
+  osVersion: string | null;
+  osBuild: string | null;
+  domain: string | null;
+  ipAddresses: string[];
+  formFactor: "LAPTOP" | "PC" | null;
+  computerManufacturer: string | null;
+  computerModel: string | null;
+  computerSerialNumber: string | null;
+  lastSeenAt: string;
+  cpu: { model: string; cores: number; threads: number; clockSpeedMhz: number } | null;
+  motherboard: { manufacturer: string; model: string } | null;
+  ramModules: Array<{ capacityGb: number }>;
 }
 
 export interface AssetEmployee {
@@ -467,9 +556,89 @@ export interface AssetMaintenance {
   maintenanceDate: string;
   summary: string;
   details: string | null;
+  laborCost?: string;
+  totalCost?: string;
+  costRecorded?: boolean;
+  items?: AssetMaintenanceItem[];
   createdByName: string;
   createdAt: string;
   invoices: AssetFileMetadata[];
+}
+
+export interface AssetMaintenanceItem {
+  id: string;
+  maintenanceId: string;
+  catalogItemId: string | null;
+  itemName: string;
+  quantity: string;
+  unitPrice: string;
+  totalPrice: string;
+  createdAt: string;
+}
+
+export interface MaintenanceCatalogItem {
+  id: string;
+  name: string;
+  unitPrice: string;
+  updatedAt: string;
+  isActive?: boolean;
+}
+
+export interface MaintenanceCatalogResponse {
+  items: MaintenanceCatalogItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  pageCount: number;
+}
+
+export interface AssetMaintenanceCostHistory {
+  kpis: {
+    totalCost: string;
+    recordCount: number;
+    costedRecordCount: number;
+    averageCost: string;
+  };
+  trend: Array<{ period: string; cost: string }>;
+  records: AssetMaintenance[];
+  pagination: {
+    page: number;
+    pageSize: number;
+    total: number;
+    pageCount: number;
+  };
+}
+
+export interface AssetMaintenanceLogRecord {
+  id: string;
+  assetId: string;
+  maintenanceDate: string;
+  summary: string;
+  details: string | null;
+  createdByName: string;
+  laborCost: string;
+  totalCost: string;
+  costRecorded: boolean;
+  items: Array<Pick<AssetMaintenanceItem, "id" | "catalogItemId" | "itemName" | "quantity" | "unitPrice" | "totalPrice">>;
+  asset: {
+    id: string;
+    assetCode: string;
+    serialNumber: string | null;
+    manufacturerSerialNumber: string | null;
+    modelName: string;
+    branch: string | null;
+    typeOption: { nameAr: string; nameEn: string } | null;
+  };
+}
+
+export interface AssetMaintenanceLogResponse {
+  records: AssetMaintenanceLogRecord[];
+  pagination: {
+    page: number;
+    pageSize: number;
+    total: number;
+    pageCount: number;
+  };
 }
 
 export interface AssetFileMetadata {
@@ -571,6 +740,24 @@ export interface WindowsAgent {
   online: boolean;
 }
 
+export interface WindowsAgentAnalyticsSummary {
+  generatedAt: string;
+  onlineWindowMinutes: number;
+  inventoryWindowHours: number;
+  total: number;
+  enabled: number;
+  online: number;
+  offline: number;
+  disabled: number;
+  neverSynced: number;
+  syncedWithin24Hours: number;
+  scanStatuses: Array<{ status: string; count: number }>;
+  recentAgents: Array<Pick<
+    WindowsAgent,
+    "id" | "computerName" | "agentVersion" | "lastSeenAt" | "lastInventoryAt" | "scanStatus" | "isEnabled" | "online"
+  >>;
+}
+
 export interface WindowsAgentRelease {
   version: string | null;
   notes?: string;
@@ -600,13 +787,34 @@ export interface WindowsAgentReleaseList {
   take: number;
 }
 
+export const lookupsApi = {
+  list: (kind?: LookupKind, includeInactive = false) =>
+    api.get<LookupOption[]>("/lookups", {
+      params: { ...(kind ? { kind } : {}), ...(includeInactive ? { includeInactive: true } : {}) },
+    }),
+  create: (kind: LookupKind, name: string) => api.post<LookupOption>("/lookups", { kind, name }),
+  update: (id: string, input: { name?: string; isActive?: boolean }) =>
+    api.patch<LookupOption>(`/lookups/${encodeURIComponent(id)}`, input),
+  remove: (id: string) => api.delete(`/lookups/${encodeURIComponent(id)}`),
+};
+
 export const assetsApi = {
   types: () => api.get<AssetTypeOption[]>("/assets/types"),
+  updateType: (id: string, input: {
+    nameAr?: string;
+    nameEn?: string;
+    codePrefix?: string;
+    isActive?: boolean;
+  }) => api.patch<AssetTypeOption>(`/assets/types/${encodeURIComponent(id)}`, input),
+  deleteType: (id: string) => api.delete(`/assets/types/${encodeURIComponent(id)}`),
   createType: (type: { nameAr: string; nameEn: string; codePrefix: string }) =>
     api.post<AssetTypeOption>("/assets/types", type),
   options: () =>
-    api.get<{ branches: Array<{ name: string }>; employees: AssetEmployee[] }>("/assets/options"),
-  branches: () => api.get<Array<{ name: string }>>("/assets/branches"),
+    api.get<{ branches: BranchOption[]; employees: AssetEmployee[] }>("/assets/options"),
+  branches: (includeInactive = false) =>
+    api.get<BranchOption[]>("/assets/branches", {
+      params: includeInactive ? { includeInactive: true } : {},
+    }),
   list: (search = "") =>
     api.get<{ data: TrackedAsset[]; total: number }>("/assets", {
       params: search.trim() ? { search: search.trim() } : {},
@@ -622,6 +830,9 @@ export const assetsApi = {
   }) => api.post<TrackedAsset>("/assets", asset),
   detail: (id: string) => api.get<TrackedAsset>(`/assets/${id}`),
   delete: (id: string) => api.delete<{ id: string; assetCode: string; deleted: boolean }>(`/assets/${id}`),
+  retire: (id: string, input: { reason: AssetRetirementReason; notes?: string }) =>
+    api.post<TrackedAsset>(`/assets/${id}/retire`, input),
+  restore: (id: string) => api.post<TrackedAsset>(`/assets/${id}/restore`),
   updateAssignment: (id: string, assignment: {
     branch: string;
     department?: string;
@@ -631,12 +842,21 @@ export const assetsApi = {
   }) => api.patch<TrackedAsset>(`/assets/${id}/location`, assignment),
   addMaintenance: (
     id: string,
-    maintenance: { maintenanceDate?: string; summary: string; details?: string; files?: File[] },
+    maintenance: {
+      maintenanceDate?: string;
+      summary: string;
+      details?: string;
+      laborCost?: number;
+      items?: Array<{ catalogItemId?: string; itemName?: string; quantity: number; unitPrice?: number }>;
+      files?: File[];
+    },
   ) => {
     const form = new FormData();
     if (maintenance.maintenanceDate) form.append("maintenanceDate", maintenance.maintenanceDate);
     form.append("summary", maintenance.summary);
     if (maintenance.details) form.append("details", maintenance.details);
+    if (maintenance.laborCost !== undefined) form.append("laborCost", String(maintenance.laborCost));
+    if (maintenance.items?.length) form.append("items", JSON.stringify(maintenance.items));
     for (const file of maintenance.files ?? []) form.append("files", file);
     return api.post<AssetMaintenance>(`/assets/${id}/maintenance`, form, {
       headers: { "Content-Type": "multipart/form-data" },
@@ -673,11 +893,42 @@ export const assetsApi = {
         take,
       },
     }),
+  maintenanceCatalog: (params: {
+    page?: number;
+    pageSize?: number;
+    search?: string;
+    includeInactive?: boolean;
+  } = {}) =>
+    api.get<MaintenanceCatalogResponse>("/assets/maintenance-items", { params: compactParams(params) }),
+  maintenanceLog: (params: AssetAnalyticsFilters & {
+    page?: number;
+    pageSize?: number;
+    assetId?: string;
+    itemName?: string;
+    search?: string;
+  }) => api.get<AssetMaintenanceLogResponse>("/assets/maintenance-log", { params: compactParams(params) }),
+  exportMaintenanceLog: (params: AssetAnalyticsFilters & {
+    assetId?: string;
+    itemName?: string;
+    search?: string;
+  }) => api.get<Blob>("/assets/maintenance-log/export.csv", {
+    params: compactParams(params),
+    responseType: "blob",
+  }),
+  createMaintenanceCatalogItem: (input: { name: string; unitPrice: number }) =>
+    api.post<MaintenanceCatalogItem>("/assets/maintenance-items", input),
+  updateMaintenanceCatalogItem: (id: string, input: { name?: string; unitPrice?: number; isActive?: boolean }) =>
+    api.patch<MaintenanceCatalogItem>(`/assets/maintenance-items/${id}`, input),
+  maintenanceCostHistory: (
+    id: string,
+    params: { from?: string; to?: string; page?: number; pageSize?: number } = {},
+  ) => api.get<AssetMaintenanceCostHistory>(`/assets/${id}/maintenance-costs`, { params: compactParams(params) }),
   report: () => api.get<AssetReport>("/assets/report"),
 };
 
 export const windowsAgentApi = {
   list: () => api.get<WindowsAgent[]>("/agent-management"),
+  analytics: () => api.get<WindowsAgentAnalyticsSummary>("/agent-management/analytics"),
   requestInventoryScans: (agentIds?: string[]) =>
     api.post<{ queued: number; skipped: number; staggeredForMinutes: number }>("/agent-management/scans", {
       ...(agentIds ? { agentIds } : {}),
@@ -777,3 +1028,109 @@ export interface DeviceComponentInput {
   details?: string | null;
   specifications?: Record<string, string>;
 }
+
+export type AssetAnalyticsStatus = "ASSIGNED" | "AVAILABLE" | "RETIRED";
+export type AssetAnalyticsFilters = {
+  from?: string; to?: string; type?: string; status?: AssetAnalyticsStatus | "";
+  branch?: string; department?: string; employeeId?: string;
+};
+export type AssetAnalyticsTableParams = AssetAnalyticsFilters & {
+  page?: number; pageSize?: number; search?: string; sortBy?: string; sortDir?: "asc" | "desc";
+};
+type AnalyticsCount = { count: number; percent: number };
+type AnalyticsAssetItem = {
+  id: string; assetCode: string; modelName: string | null; branch: string | null; location: string | null;
+  department: string | null; serialNumber: string | null; createdAt: string; retiredAt: string | null;
+  retirementReason: string | null;
+  typeOption: { id: string; nameAr: string; nameEn: string; codePrefix: string } | null;
+};
+export type AssetAnalyticsSummary = {
+  generatedAt: string;
+  kpis: { total: number; assigned: AnalyticsCount; available: AnalyticsCount; retired: AnalyticsCount; maintainedLast30Days: AnalyticsCount };
+  byCategory: Array<{ id: string; nameAr: string; nameEn: string; codePrefix: string; count: number; percent: number }>;
+  byStatus: Array<{ key: AssetAnalyticsStatus; count: number; percent: number }>;
+  byBranch: Array<{ name: string | null; count: number; percent: number }>;
+  byDepartment: Array<{ name: string | null; count: number; percent: number }>;
+  trend: Array<{ period: string; count: number }>;
+  trendGroup: "month" | "year";
+  age: { basis: "createdAt"; buckets: Array<{ key: "UNDER_1" | "1_TO_3" | "3_TO_5" | "OVER_5"; count: number; percent: number }> };
+  insights: {
+    unassigned: { count: number; items: AnalyticsAssetItem[] };
+    withoutLocation: { count: number; items: AnalyticsAssetItem[] };
+    withoutSerial: { count: number; items: AnalyticsAssetItem[] };
+    duplicateSerials: { groups: number; capped: boolean; items: Array<{ serialNumber: string; count: number; assets: Array<{ id: string; assetCode: string; modelName: string | null; branch: string | null }> }> };
+    recentlyAdded: { items: AnalyticsAssetItem[] };
+    retired: { count: number; items: AnalyticsAssetItem[] };
+    movements: { count: number; items: Array<{ id: string; assetId: string; fromLocation: string | null; toLocation: string; fromDepartment: string | null; toDepartment: string | null; fromEmployeeName: string | null; toEmployeeName: string | null; changedByName: string; changedAt: string; asset: { assetCode: string; modelName: string | null } }> };
+    byEmployee: Array<{ employee: { id: string; name: string; email: string | null } | null; count: number }>;
+  };
+  filterOptions: { departments: string[] };
+};
+export type AssetAnalyticsRow = {
+  id: string; assetCode: string; name: string | null; category: { id: string; nameAr: string; nameEn: string; codePrefix: string } | null;
+  modelName: string | null; serialNumber: string | null; status: AssetAnalyticsStatus;
+  employee: { id: string; name: string; email: string | null } | null; department: string | null; location: string | null;
+  registeredAt: string; retiredAt: string | null;
+};
+export type AssetAnalyticsTable = { page: number; pageSize: number; total: number; pageCount: number; items: AssetAnalyticsRow[] };
+
+const compactParams = (params: object) =>
+  Object.fromEntries(Object.entries(params).filter(([, value]) => value !== undefined && value !== ""));
+
+export type AssetMaintenanceAnalytics = {
+  generatedAt: string;
+  frequentThreshold: number;
+  kpis: { records: number; maintainedAssets: number; totalAssets: number; maintainedAssetsPercent: number; averagePerAsset: number; averageCost: string; frequentAssets: number; totalCost: string; costedRecords: number };
+  trend: Array<{ period: string; count: number; cost: string }>;
+  trendGroup: "month" | "year";
+  byCategory: Array<{ id: string; nameAr: string; nameEn: string; count: number; percent: number; cost: string }>;
+  byBranch: Array<{ name: string | null; count: number; percent: number; cost: string }>;
+  recurringIssues: Array<{ summary: string; count: number; assetCount: number }>;
+  topAssets: Array<{ assetId: string; count: number; lastMaintenanceDate: string; asset: { id: string; assetCode: string; modelName: string | null; branch: string | null } | null }>;
+  topCostAssets: Array<{ assetId: string; count: number; totalCost: string; lastMaintenanceDate: string; asset: { id: string; assetCode: string; modelName: string | null; branch: string | null } | null }>;
+  byItem: Array<{ itemName: string; occurrences: number; quantity: string; totalCost: string }>;
+  periodComparison: { currentCost: string; previousCost: string; changeAmount: string; changePercent: string | null } | null;
+  recent: Array<{ id: string; assetId: string; summary: string; maintenanceDate: string; createdByName: string; asset: { assetCode: string; modelName: string | null } | null }>;
+};
+
+export type MaintenanceCostTable<T> = {
+  items: T[];
+  page: number;
+  pageSize: number;
+  total: number;
+  pageCount: number;
+};
+
+export type MaintenanceItemCostRow = {
+  itemName: string;
+  occurrences: number;
+  quantity: string;
+  totalCost: string;
+};
+
+export type MaintenanceAssetCostRow = {
+  assetId: string;
+  assetCode: string;
+  modelName: string | null;
+  branch: string | null;
+  typeNameAr: string | null;
+  typeNameEn: string | null;
+  records: number;
+  totalCost: string;
+  lastMaintenanceDate: string;
+};
+
+export const assetAnalyticsApi = {
+  maintenance: (params: AssetAnalyticsFilters & { trendGroup?: "month" | "year" }) =>
+    api.get<AssetMaintenanceAnalytics>("/assets/analytics/maintenance", { params: compactParams(params) }),
+  maintenanceItems: (params: AssetAnalyticsFilters & { page?: number; pageSize?: number; search?: string }) =>
+    api.get<MaintenanceCostTable<MaintenanceItemCostRow>>("/assets/analytics/maintenance/items", { params: compactParams(params) }),
+  maintenanceAssets: (params: AssetAnalyticsFilters & { page?: number; pageSize?: number; search?: string }) =>
+    api.get<MaintenanceCostTable<MaintenanceAssetCostRow>>("/assets/analytics/maintenance/assets", { params: compactParams(params) }),
+  summary: (params: AssetAnalyticsFilters & { trendGroup?: "month" | "year" }) =>
+    api.get<AssetAnalyticsSummary>("/assets/analytics/summary", { params: compactParams(params) }),
+  table: (params: AssetAnalyticsTableParams) =>
+    api.get<AssetAnalyticsTable>("/assets/analytics/table", { params: compactParams(params) }),
+  exportCsv: (params: AssetAnalyticsTableParams) =>
+    api.get<Blob>("/assets/analytics/export", { params: compactParams(params), responseType: "blob" }),
+};

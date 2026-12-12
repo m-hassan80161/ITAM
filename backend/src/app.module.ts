@@ -6,6 +6,7 @@ import { PrismaModule } from "./common/prisma/prisma.module";
 import { TicketsModule } from "./modules/tickets/tickets.module";
 import { LogsModule } from "./modules/logs/logs.module";
 import { AssetsModule } from "./modules/assets/assets.module";
+import { LookupsModule } from "./modules/lookups/lookups.module";
 import { WindowsAgentModule } from "./modules/windows-agent/windows-agent.module";
 
 @Module({
@@ -18,6 +19,7 @@ import { WindowsAgentModule } from "./modules/windows-agent/windows-agent.module
     AssetsModule,
     WindowsAgentModule,
     LogsModule,
+    LookupsModule,
   ],
 })
 export class AppModule {}

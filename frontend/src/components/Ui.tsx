@@ -131,7 +131,7 @@ const localizedStatusLabels: Record<string, string> = {
 export function StatusBadge({ status, label }: { status: string; label?: string }) {
   const { isEnglish } = useLanguage();
   const statusLabel = label ?? (isEnglish
-    ? status.replace(/_/g, " ")
+    ? getTicketLabel(status, true)
     : (localizedStatusLabels[status] ?? getTicketLabel(status)));
 
   return (

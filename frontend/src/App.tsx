@@ -10,7 +10,6 @@ const AdminTicketCreate = lazy(() => import("./pages/AdminTicketCreate").then(({
 const BranchPatternSettings = lazy(() => import("./pages/BranchPatternSettings").then(({ BranchPatternSettings }) => ({ default: BranchPatternSettings })));
 const EmployeeTickets = lazy(() => import("./pages/EmployeeTickets").then(({ EmployeeTickets }) => ({ default: EmployeeTickets })));
 const MyEquipment = lazy(() => import("./pages/MyEquipment").then(({ MyEquipment }) => ({ default: MyEquipment })));
-const SystemLogs = lazy(() => import("./pages/SystemLogs").then(({ SystemLogs }) => ({ default: SystemLogs })));
 const DeviceDetail = lazy(() => import("./pages/DeviceDetail").then(({ DeviceDetail }) => ({ default: DeviceDetail })));
 const DeviceList = lazy(() => import("./pages/DeviceList").then(({ DeviceList }) => ({ default: DeviceList })));
 const DeviceScans = lazy(() => import("./pages/DeviceScans").then(({ DeviceScans }) => ({ default: DeviceScans })));
@@ -18,7 +17,9 @@ const Assets = lazy(() => import("./pages/Assets").then(({ Assets }) => ({ defau
 const AssetCreate = lazy(() => import("./pages/AssetCreate").then(({ AssetCreate }) => ({ default: AssetCreate })));
 const AssetDetail = lazy(() => import("./pages/AssetDetail").then(({ AssetDetail }) => ({ default: AssetDetail })));
 const AssetMaintenance = lazy(() => import("./pages/AssetMaintenance").then(({ AssetMaintenance }) => ({ default: AssetMaintenance })));
-const AssetsReport = lazy(() => import("./pages/AssetsReport").then(({ AssetsReport }) => ({ default: AssetsReport })));
+const AssetMaintenanceLog = lazy(() => import("./pages/AssetMaintenanceLog").then(({ AssetMaintenanceLog }) => ({ default: AssetMaintenanceLog })));
+const ReportsCenter = lazy(() => import("./pages/ReportsCenter").then(({ ReportsCenter }) => ({ default: ReportsCenter })));
+const ReportsCenterRedirect = lazy(() => import("./pages/ReportsCenter").then(({ ReportsCenterRedirect }) => ({ default: ReportsCenterRedirect })));
 const WindowsAgents = lazy(() => import("./pages/WindowsAgents").then(({ WindowsAgents }) => ({ default: WindowsAgents })));
 const WindowsAgentUpdates = lazy(() => import("./pages/WindowsAgentUpdates").then(({ WindowsAgentUpdates }) => ({ default: WindowsAgentUpdates })));
 const Home = lazy(() => import("./pages/Home").then(({ Home }) => ({ default: Home })));
@@ -26,6 +27,7 @@ const Login = lazy(() => import("./pages/Login").then(({ Login }) => ({ default:
 const ForgotPassword = lazy(() => import("./pages/ForgotPassword").then(({ ForgotPassword }) => ({ default: ForgotPassword })));
 const Register = lazy(() => import("./pages/Register").then(({ Register }) => ({ default: Register })));
 const Settings = lazy(() => import("./pages/Settings").then(({ Settings }) => ({ default: Settings })));
+const ListsSettings = lazy(() => import("./pages/ListsSettings").then(({ ListsSettings }) => ({ default: ListsSettings })));
 const AssetTypeSettings = lazy(() => import("./pages/AssetTypeSettings").then(({ AssetTypeSettings }) => ({ default: AssetTypeSettings })));
 const SoftwareInventory = lazy(() => import("./pages/SoftwareInventory").then(({ SoftwareInventory }) => ({ default: SoftwareInventory })));
 const LocalUsers = lazy(() => import("./pages/LocalUsers").then(({ LocalUsers }) => ({ default: LocalUsers })));
@@ -225,26 +227,31 @@ export default function App() {
           <Route path="/knowledge-base/new" element={isAdmin || canMonitor ? <KnowledgeArticleCreate user={currentUser} /> : <Navigate to="/tickets" replace />} />
           <Route path="/knowledge-base/:id" element={isAdmin || canMonitor ? <KnowledgeArticleDetail user={currentUser} /> : <Navigate to="/tickets" replace />} />
           <Route path="/manager/dashboard" element={isAdmin || canMonitor ? <Home user={currentUser} /> : <Navigate to="/tickets" replace />} />
-          <Route path="/manager/logs" element={canMonitor ? <SystemLogs /> : <Navigate to="/tickets" replace />} />
+          <Route path="/reports" element={isAdmin || canMonitor ? <ReportsCenter user={currentUser} /> : <Navigate to="/tickets" replace />} />
+          <Route path="/tickets/analytics" element={canMonitor ? <ReportsCenterRedirect tab="tickets" /> : <Navigate to="/tickets" replace />} />
+          <Route path="/manager/logs" element={canMonitor ? <ReportsCenterRedirect tab="activity" /> : <Navigate to="/tickets" replace />} />
           <Route path="/monitoring" element={<Navigate to="/manager/dashboard" replace />} />
           <Route path="/users" element={currentUser.role === "MANAGER" ? <Navigate to="/tickets" replace /> : <LocalUsers user={currentUser} onCredentialsChanged={() => {
             setCurrentUser(null);
             setAuthState("unauthenticated");
           }} />} />
           <Route path="/users/cpanel" element={currentUser.role === "ADMIN" || currentUser.role === "SUPER_ADMIN" ? <CpanelUsers /> : <Navigate to="/tickets" replace />} />
-          <Route path="/logs" element={canMonitor ? <Navigate to="/manager/logs" replace /> : <Navigate to="/tickets" replace />} />
+          <Route path="/logs" element={canMonitor ? <ReportsCenterRedirect tab="activity" /> : <Navigate to="/tickets" replace />} />
           <Route path="/devices/branch-rules" element={currentUser.role === "SUPER_ADMIN" ? <BranchPatternSettings /> : <Navigate to="/devices" replace />} />
           <Route path="/assets" element={isAdmin ? <Assets /> : <Navigate to="/tickets" replace />} />
-          <Route path="/assets/new" element={isAdmin ? <AssetCreate /> : <Navigate to="/tickets" replace />} />
+          <Route path="/assets/new" element={isAdmin ? <AssetCreate user={currentUser} /> : <Navigate to="/tickets" replace />} />
           <Route path="/assets/maintenance" element={isAdmin ? <AssetMaintenance /> : <Navigate to="/tickets" replace />} />
-          <Route path="/assets/report" element={isAdmin ? <AssetsReport /> : <Navigate to="/tickets" replace />} />
-          <Route path="/assets/:id" element={isAdmin ? <AssetDetail /> : <Navigate to="/tickets" replace />} />
+          <Route path="/assets/maintenance/log" element={isAdmin ? <AssetMaintenanceLog /> : <Navigate to="/tickets" replace />} />
+          <Route path="/assets/analytics" element={isAdmin ? <ReportsCenterRedirect tab="assets" /> : <Navigate to="/tickets" replace />} />
+          <Route path="/assets/report" element={isAdmin ? <ReportsCenterRedirect tab="overview" /> : <Navigate to="/tickets" replace />} />
+          <Route path="/assets/:id" element={isAdmin ? <AssetDetail user={currentUser} /> : <Navigate to="/tickets" replace />} />
           <Route path="/agents" element={isAdmin ? <WindowsAgents /> : <Navigate to="/tickets" replace />} />
           <Route path="/agent-updates" element={isAdmin ? <WindowsAgentUpdates /> : <Navigate to="/tickets" replace />} />
           <Route path="/devices/scans" element={isAdmin ? <DeviceScans /> : <Navigate to="/tickets" replace />} />
           <Route path="/devices" element={isAdmin ? <DeviceList user={currentUser} /> : <Navigate to="/tickets" replace />} />
           <Route path="/devices/:id" element={isAdmin ? <DeviceDetail /> : <Navigate to="/tickets" replace />} />
           <Route path="/software" element={isAdmin ? <SoftwareInventory /> : <Navigate to="/tickets" replace />} />
+          <Route path="/settings/lists" element={isAdmin ? <ListsSettings isSuperAdmin={currentUser.role === "SUPER_ADMIN"} /> : <Navigate to="/tickets" replace />} />
           <Route path="/settings/asset-types" element={isAdmin ? <AssetTypeSettings /> : <Navigate to="/tickets" replace />} />
           <Route
             path="/settings"
