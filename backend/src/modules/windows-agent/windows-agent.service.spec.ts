@@ -17,6 +17,8 @@ describe("WindowsAgentService", () => {
   let service: WindowsAgentService;
   let createRelease: jest.Mock;
   let findAgents: jest.Mock;
+  let countAgents: jest.Mock;
+  let groupAgentScans: jest.Mock;
   let createAgent: jest.Mock;
   let updateAgent: jest.Mock;
   let updateAgents: jest.Mock;
@@ -50,6 +52,8 @@ describe("WindowsAgentService", () => {
     }));
     findRelease = jest.fn(async () => latestReleaseRecord);
     findAgents = jest.fn();
+    countAgents = jest.fn();
+    groupAgentScans = jest.fn();
     findAgent = jest.fn(async ({ where }) => (
       where.installId
         ? { isEnabled: true, isDeleted: false }
@@ -81,6 +85,8 @@ describe("WindowsAgentService", () => {
       $transaction: jest.fn((callback: (tx: typeof transaction) => Promise<unknown>) => callback(transaction)),
       windowsAgent: {
         findMany: findAgents,
+        count: countAgents,
+        groupBy: groupAgentScans,
         findFirst: findFirstAgent,
         create: createAgent,
         findUnique: findAgent,
@@ -132,6 +138,55 @@ describe("WindowsAgentService", () => {
     const result = await service.listAgents();
 
     expect(result.map((agent) => agent.online)).toEqual([true, false, false]);
+  });
+
+  it("returns bounded agent inventory and connectivity analytics without loading the full fleet", async () => {
+    const now = new Date("2026-03-10T12:00:00.000Z");
+    countAgents.mockImplementation(async ({ where }) => {
+      if (where.lastSeenAt) return 7;
+      if (where.lastInventoryAt === null) return 2;
+      if (where.lastInventoryAt) return 11;
+      if (where.isEnabled === false) return 3;
+      if (where.isEnabled === true) return 12;
+      return 15;
+    });
+    groupAgentScans.mockResolvedValue([
+      { scanStatus: "COMPLETED", _count: { _all: 10 } },
+      { scanStatus: "FAILED", _count: { _all: 2 } },
+    ]);
+    findAgents.mockResolvedValue([{
+      id: "agent-1",
+      computerName: "TEST-PC",
+      agentVersion: "1.2.3",
+      lastSeenAt: new Date("2026-03-10T11:58:00.000Z"),
+      lastInventoryAt: new Date("2026-03-10T11:45:00.000Z"),
+      scanStatus: "COMPLETED",
+      isEnabled: true,
+    }]);
+
+    const result = await service.analytics(now);
+
+    expect(result).toEqual(expect.objectContaining({
+      generatedAt: now.toISOString(),
+      onlineWindowMinutes: 5,
+      inventoryWindowHours: 24,
+      total: 15,
+      enabled: 12,
+      online: 7,
+      offline: 5,
+      disabled: 3,
+      neverSynced: 2,
+      syncedWithin24Hours: 11,
+      scanStatuses: [
+        { status: "COMPLETED", count: 10 },
+        { status: "FAILED", count: 2 },
+      ],
+      recentAgents: [expect.objectContaining({ id: "agent-1", online: true })],
+    }));
+    expect(findAgents).toHaveBeenCalledWith(expect.objectContaining({
+      take: 10,
+      select: expect.objectContaining({ lastInventoryAt: true }),
+    }));
   });
 
   it("marks an installation as failed after it has been stuck for more than 15 minutes", async () => {

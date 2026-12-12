@@ -9,6 +9,7 @@ import { usePagination } from "../hooks/usePagination";
 import { Pagination } from "../components/ui/Pagination";
 import { ResizableTable } from "../components/ui/ResizableTable";
 import { getAssetTypeName } from "../lib/assetTypeLabels";
+import { retirementReasonLabel } from "../lib/assetRetirement";
 import { printAssetLabels } from "../lib/assetPrinting";
 
 export function Assets() {
@@ -26,10 +27,15 @@ export function Assets() {
     () => [...selectedAssets.values()].sort((left, right) => left.assetCode.localeCompare(right.assetCode)),
     [selectedAssets],
   );
-  const pagination = usePagination(assets, {
+  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "retired">("all");
+  const visibleAssets = useMemo(
+    () => assets.filter((asset) => statusFilter === "all" || (statusFilter === "retired") === Boolean(asset.retiredAt)),
+    [assets, statusFilter],
+  );
+  const pagination = usePagination(visibleAssets, {
     storageKey: "asset-register",
     defaultSize: 10,
-    resetKey: search.trim(),
+    resetKey: `${search.trim()}|${statusFilter}`,
   });
 
   useEffect(() => {
@@ -115,7 +121,7 @@ export function Assets() {
         description={t("أنشئ رقمًا فريدًا لكل جهاز وتابع مكانه وصيانته.", "Assign each device a unique ID and track its location and maintenance.")}
         actions={<>
           <Link to="/assets/maintenance" className="inline-flex min-h-11 items-center justify-center rounded-xl border border-blue-700 px-4 py-2 text-center font-medium text-blue-700 transition hover:bg-blue-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">{t("سجل الصيانات والتحركات", "Maintenance and Movement History")}</Link>
-          <Link to="/assets/report" className="inline-flex min-h-11 items-center justify-center rounded-xl border border-blue-700 px-4 py-2 text-center font-medium text-blue-700 transition hover:bg-blue-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">{t("التقارير", "Reports")}</Link>
+          <Link to="/reports?tab=assets" className="inline-flex min-h-11 items-center justify-center rounded-xl border border-blue-700 px-4 py-2 text-center font-medium text-blue-700 transition hover:bg-blue-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">{t("مركز التقارير", "Reports Center")}</Link>
           <Link to="/assets/new" className="inline-flex min-h-11 items-center justify-center rounded-xl bg-blue-700 px-4 py-2 text-center font-medium text-white transition hover:bg-blue-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">{t("تسجيل جهاز جديد", "Register a Device")}</Link>
         </>}
       />
@@ -133,6 +139,14 @@ export function Assets() {
             className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
             placeholder={t("مثال: PRN-000001 أو الرقم التسلسلي", "e.g. PRN-000001 or a serial number")}
           />
+        </label>
+        <label className="mt-3 block text-sm font-medium sm:max-w-xs">
+          {t("حالة الأصل", "Asset status")}
+          <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as "all" | "active" | "retired")} className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 px-3 py-2">
+            <option value="all">{t("الكل", "All")}</option>
+            <option value="active">{t("في الخدمة", "In service")}</option>
+            <option value="retired">{t("مُهلَك", "Retired")}</option>
+          </select>
         </label>
         <div className="mt-2"><BarcodeCameraScanner onDetected={setSearch} /></div>
       </div>
@@ -177,7 +191,7 @@ export function Assets() {
         </div>
       )}
 
-      {loading ? <div className="ui-card p-5"><Skeleton label={t("جارٍ تحميل الأجهزة...", "Loading devices...")} /></div> : assets.length === 0 ? (
+      {loading ? <div className="ui-card p-5"><Skeleton label={t("جارٍ تحميل الأجهزة...", "Loading devices...")} /></div> : visibleAssets.length === 0 ? (
         <EmptyState title={t("لا توجد أجهزة مطابقة", "No matching devices found")} description={t("جرّب تغيير كلمات البحث أو امسحها لعرض جميع النتائج.", "Try changing or clearing your search to see all results.")} />
       ) : (
         <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
@@ -210,7 +224,10 @@ export function Assets() {
                     <Link to={`/assets/${asset.id}`} className="text-blue-700 hover:underline">{asset.assetCode}</Link>
                   </td>
                   <td className="p-3">{getAssetTypeName(asset.type, asset.typeOption, isEnglish)}</td>
-                  <td className="p-3">{asset.modelName}</td>
+                  <td className="p-3">
+                    {asset.modelName}
+                    {asset.retiredAt && <span className="ms-2 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-900" title={retirementReasonLabel(asset.retirementReason, isEnglish)}>{t("مُهلَك", "Retired")}</span>}
+                  </td>
                   <td className="p-3">
                     <div>{asset.branch ?? asset.location}{asset.department ? ` · ${asset.department}` : ""}</div>
                     {asset.employee && <div className="text-xs text-slate-500">{asset.employee.name}{asset.employee.email ? <> · <span dir="ltr">{asset.employee.email}</span></> : ""}</div>}

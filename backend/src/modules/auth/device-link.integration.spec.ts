@@ -49,8 +49,8 @@ describeDatabase("verified device linking with PostgreSQL", () => {
           logs as unknown as LogsService, mail as unknown as EmailVerificationService);
         const archive = new CpanelArchiveService(db);
         const inventory = new InventoryService(db);
-        await tx.branch.create({ data: { name: branch } });
-        await tx.branch.create({ data: { name: employeeBranch } });
+        await tx.branch.create({ data: { name: branch, normalizedName: branch.toLocaleLowerCase("en-US") } });
+        await tx.branch.create({ data: { name: employeeBranch, normalizedName: employeeBranch.toLocaleLowerCase("en-US") } });
         await archive.importCsv(admin, {
           originalname: "accounts.csv",
           buffer: Buffer.from(`email\n${email}\n${crossBranchEmail}\n`),
@@ -77,6 +77,10 @@ describeDatabase("verified device linking with PostgreSQL", () => {
         await tx.branchPattern.create({ data: {
           source: "DOMAIN", pattern: deviceDomain, branch, createdById: otherAdmin.id,
         } });
+        const newDeviceDomain = `new-device-${id}.local`;
+        await tx.branchPattern.create({ data: {
+          source: "DOMAIN", pattern: newDeviceDomain, branch: employeeBranch, createdById: otherAdmin.id,
+        } });
         const branchDevice = await tx.device.create({ data: {
           computerName: `BRANCH-${id}`, formFactor: "PC", domain: deviceDomain,
         } });
@@ -101,6 +105,17 @@ describeDatabase("verified device linking with PostgreSQL", () => {
         try {
           const base = await app.getUrl();
           const headers = { "Content-Type": "application/json", Cookie: `${SESSION_COOKIE}=${token}` };
+          const barcode = `DEV-${String(device.barcodeNumber).padStart(6, "0")}`;
+          expect((await fetch(`${base}/inventory/barcode/${barcode}`)).status).toBe(401);
+          expect((await fetch(`${base}/inventory/barcode/${barcode}`, {
+            headers: { Cookie: `${SESSION_COOKIE}=${employeeToken}` },
+          })).status).toBe(403);
+          const barcodeResponse = await fetch(`${base}/inventory/barcode/${barcode}`, { headers });
+          expect(barcodeResponse.status).toBe(200);
+          expect(await barcodeResponse.json()).toEqual({ id: device.id });
+          const detailResponse = await fetch(`${base}/inventory/${device.id}`, { headers });
+          expect(detailResponse.status).toBe(200);
+          expect(await detailResponse.json()).toMatchObject({ barcodeNumber: device.barcodeNumber });
           const unauthenticated = await fetch(`${base}/inventory/${device.id}/assignment-email`, {
             method: "PUT", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ assignedEmail: email }),
@@ -150,6 +165,103 @@ describeDatabase("verified device linking with PostgreSQL", () => {
           expect(await tx.applicationLog.count({
             where: { userId: otherAdmin.id, message: "Device email assignment changed" },
           })).toBe(2);
+          const inventoryPayload = {
+            computerName: branchDevice.computerName, domain: newDeviceDomain, formFactor: "PC" as const,
+            computerManufacturer: "Lenovo",
+            computerModel: "ThinkCentre M920",
+            computerSerialNumber: `SN-${id}`,
+            cpu: { model: "test", cores: 1, threads: 1, clockSpeedMhz: 1, architecture: "test" },
+            motherboard: { manufacturer: "test", model: "test" },
+            ramModules: [], disks: [], software: [],
+          };
+          const [sequenceBefore] = await tx.$queryRaw<Array<{ value: number }>>`
+            SELECT currval(pg_get_serial_sequence('"Device"', 'barcodeNumber'))::integer AS value
+          `;
+          await inventory.ingest(inventoryPayload, tx);
+          await inventory.ingest(inventoryPayload, tx);
+          const [sequenceAfter] = await tx.$queryRaw<Array<{ value: number }>>`
+            SELECT currval(pg_get_serial_sequence('"Device"', 'barcodeNumber'))::integer AS value
+          `;
+          expect(sequenceAfter.value).toBe(sequenceBefore.value);
+          const ingestedBranchDevice = await tx.device.findUniqueOrThrow({ where: { id: branchDevice.id } });
+          expect(ingestedBranchDevice.barcodeNumber).toBe(branchDevice.barcodeNumber);
+          expect(ingestedBranchDevice.computerSerialNumber).toBe(`SN-${id}`.toUpperCase());
+          expect(ingestedBranchDevice.linkedAssetId).toBeTruthy();
+          const autoLinkedAsset = await tx.trackedAsset.findUniqueOrThrow({
+            where: { id: ingestedBranchDevice.linkedAssetId! },
+          });
+          expect(autoLinkedAsset.assetCode).toMatch(/^PC-\d{6}$/);
+          expect(autoLinkedAsset.manufacturerSerialNumber).toBe(`SN-${id}`.toUpperCase());
+          expect(autoLinkedAsset.modelName).toBe("ThinkCentre M920");
+          const newInventoryPayload = { ...inventoryPayload, computerName: `NEW-${id}` };
+          await inventory.ingest(newInventoryPayload, tx);
+          const createdDevice = await tx.device.findUniqueOrThrow({ where: { computerName: newInventoryPayload.computerName } });
+          expect(createdDevice.barcodeNumber).toBeGreaterThan(0);
+          expect(createdDevice.barcodeNumber).not.toBe(device.barcodeNumber);
+          expect(createdDevice.linkedAssetId).toBe(ingestedBranchDevice.linkedAssetId);
+          await inventory.ingest(newInventoryPayload, tx);
+          expect((await tx.device.findUniqueOrThrow({ where: { id: createdDevice.id } })).barcodeNumber)
+            .toBe(createdDevice.barcodeNumber);
+          const [sequenceAfterNewDevice] = await tx.$queryRaw<Array<{ value: number }>>`
+            SELECT currval(pg_get_serial_sequence('"Device"', 'barcodeNumber'))::integer AS value
+          `;
+          expect(sequenceAfterNewDevice.value).toBe(createdDevice.barcodeNumber);
+          const noSerialPayload = {
+            ...inventoryPayload,
+            computerName: `NO-SERIAL-${id}`,
+            computerSerialNumber: undefined,
+          };
+          await inventory.ingest(noSerialPayload, tx);
+          const noSerialDevice = await tx.device.findUniqueOrThrow({ where: { computerName: noSerialPayload.computerName } });
+          expect(noSerialDevice.linkedAssetId).toBeNull();
+          const movementResponse = await fetch(`${base}/inventory/${branchDevice.id}/movements?take=1`, {
+            headers: { Cookie: `${SESSION_COOKIE}=${branchToken}` },
+          });
+          expect(movementResponse.status).toBe(200);
+          const firstPage = await movementResponse.json() as {
+            data: Array<{ type: string; previousBranch: string | null; newBranch: string | null }>;
+            nextCursor: string | null;
+          };
+          expect(firstPage.data).toHaveLength(1);
+          expect(firstPage.nextCursor).toBeTruthy();
+          const secondPage = await fetch(`${base}/inventory/${branchDevice.id}/movements?take=1&cursor=${firstPage.nextCursor}`, {
+            headers: { Cookie: `${SESSION_COOKIE}=${branchToken}` },
+          });
+          const second = await secondPage.json() as {
+            data: Array<{ type: string; previousEmail: string | null; newEmail: string | null; actorId: string | null }>;
+            nextCursor: string | null;
+          };
+          expect(secondPage.status).toBe(200);
+          expect([...firstPage.data, ...second.data]).toEqual(expect.arrayContaining([
+            expect.objectContaining({ type: "BRANCH", previousBranch: branch, newBranch: employeeBranch }),
+            expect.objectContaining({
+              type: "ASSIGNMENT", previousEmail: null, newEmail: crossBranchEmail, actorId: otherAdmin.id,
+            }),
+          ]));
+          expect(second.nextCursor).toBeNull();
+          const employeeHistory = await fetch(`${base}/inventory/${branchDevice.id}/movements`, {
+            headers: { Cookie: `${SESSION_COOKIE}=${employeeToken}` },
+          });
+          expect(employeeHistory.status).toBe(403);
+          const branchHeaders = { "Content-Type": "application/json", Cookie: `${SESSION_COOKIE}=${branchToken}` };
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const reassignment = await fetch(`${base}/inventory/${branchDevice.id}/assignment-email`, {
+              method: "PUT", headers: branchHeaders, body: JSON.stringify({ assignedEmail: email }),
+            });
+            expect(reassignment.status).toBe(200);
+          }
+          const removal = await fetch(`${base}/inventory/${branchDevice.id}/owner`, {
+            method: "PUT", headers: branchHeaders, body: JSON.stringify({ ownerId: null }),
+          });
+          expect(removal.status).toBe(200);
+          const movements = await tx.deviceMovement.findMany({
+            where: { deviceId: branchDevice.id, type: "ASSIGNMENT" },
+          });
+          expect(movements).toHaveLength(3);
+          expect(movements).toEqual(expect.arrayContaining([
+            expect.objectContaining({ previousEmail: crossBranchEmail, newEmail: email }),
+            expect.objectContaining({ previousEmail: email, newEmail: null }),
+          ]));
           const unknownEmail = await fetch(`${base}/inventory/${device.id}/assignment-email`, {
             method: "PUT", headers, body: JSON.stringify({ assignedEmail: `missing-${id}@example.test` }),
           });

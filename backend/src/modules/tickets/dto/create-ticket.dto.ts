@@ -1,5 +1,5 @@
 import { RemoteSupportType, TicketCategory, TicketPriority } from "@prisma/client";
-import { IsDateString, IsEmail, IsEnum, IsOptional, IsString, IsUUID, Matches, MaxLength, MinLength } from "class-validator";
+import { ArrayUnique, IsArray, IsDateString, IsEmail, IsEnum, IsOptional, IsString, IsUUID, Matches, MaxLength, MinLength } from "class-validator";
 
 export class CreateTicketDto {
   @IsString()
@@ -70,4 +70,22 @@ export class CreateTicketDto {
   @MinLength(1)
   @MaxLength(100)
   remoteSupportId?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @IsEnum(RemoteSupportType, { each: true })
+  remoteSupportMethods?: RemoteSupportType[];
+
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(100)
+  vncId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(100)
+  anydeskId?: string;
 }

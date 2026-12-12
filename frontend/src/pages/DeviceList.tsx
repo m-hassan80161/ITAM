@@ -1,12 +1,16 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { AppUser, BranchPattern, ExportDevice, InventoryListItem, inventoryApi } from "../lib/api";
+import { AppUser, BranchOption, ExportDevice, InventoryListItem, inventoryApi } from "../lib/api";
 import { ChevronRight, Download, MoreHorizontal, Search, Trash2, X } from "lucide-react";
 import { useLanguage } from "../lib/locale";
 import { usePagination } from "../hooks/usePagination";
 import { Pagination } from "../components/ui/Pagination";
 import { ResizableTable } from "../components/ui/ResizableTable";
 import { PageHeader } from "../components/Ui";
+import { BarcodeCameraScanner } from "../components/BarcodeCameraScanner";
+import { deviceIdFromBarcode, isShortDeviceBarcode } from "../lib/deviceBarcode";
+import axios from "axios";
+import { CentralizedSelect, CentralizedSelectOption } from "../components/ui/CentralizedSelect";
 
 interface DeviceListProps {
   user: AppUser;
@@ -15,6 +19,7 @@ interface DeviceListProps {
 const DEVICE_ERROR_TRANSLATIONS: Record<string, string> = {
   "تعذر تحميل الأجهزة.": "Unable to load devices.",
   "تعذر تحميل قواعد ربط الأجهزة بالفروع.": "Unable to load device-to-branch rules.",
+  "تعذر تحميل قائمة الفروع.": "Unable to load the branch list.",
   "تعذر تصدير الأجهزة. تحقق من صلاحيات الفرع واتصال الخادم.": "Unable to export devices. Check branch permissions and your server connection.",
   "تعذر حذف الجهاز.": "Unable to delete device.",
 };
@@ -82,18 +87,25 @@ export function DeviceList({ user }: DeviceListProps) {
   const [totalDevices, setTotalDevices] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [scannedCode, setScannedCode] = useState("");
+  const [scanError, setScanError] = useState<"invalid" | "notFound" | "request" | null>(null);
+  const [resolvingBarcode, setResolvingBarcode] = useState(false);
+  const resolvingBarcodeRef = useRef(false);
   const [reloadDevices, setReloadDevices] = useState(0);
   const [softwareName, setSoftwareName] = useState("");
   const [computerName, setComputerName] = useState("");
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [branchPatterns, setBranchPatterns] = useState<BranchPattern[]>([]);
+  const [branches, setBranches] = useState<BranchOption[]>([]);
+  const [branchesLoading, setBranchesLoading] = useState(false);
+  const [branchLoadError, setBranchLoadError] = useState("");
+  const [branchRetry, setBranchRetry] = useState(0);
   const [selectedBranch, setSelectedBranch] = useState(user.role === "ADMIN" ? user.branch ?? "" : "");
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
   const canRequestScans = user.role === "ADMIN" || user.role === "SUPER_ADMIN";
   const canChooseExportBranch = user.role === "SUPER_ADMIN";
   const canChooseDeviceBranch = user.role === "SUPER_ADMIN";
-  const branchNames = [...new Set(branchPatterns.map((rule) => rule.branch))].sort();
+  const branchOptions: CentralizedSelectOption[] = branches.map(({ name }) => ({ value: name, label: name }));
   const normalizedSoftwareName = softwareName.trim().toLocaleLowerCase();
   const filtersKey = JSON.stringify([softwareName, computerName, selectedBranch]);
   const pagination = usePagination(devices, {
@@ -104,6 +116,34 @@ export function DeviceList({ user }: DeviceListProps) {
     resetKey: filtersKey,
     queryKey: "managedDevices",
   });
+  const openScannedDevice = useCallback(async (value: string) => {
+    if (resolvingBarcodeRef.current) return;
+    setScannedCode(value);
+    const trimmed = value.trim().toUpperCase();
+    const id = deviceIdFromBarcode(trimmed);
+    if (id) {
+      setScanError(null);
+      navigate(`/devices/${id}`);
+      return;
+    }
+    const isAssetCode = /^[A-Z0-9]{2,10}-[0-9]{6,10}$/.test(trimmed);
+    if (!isShortDeviceBarcode(trimmed) && !isAssetCode) {
+      setScanError("invalid");
+      return;
+    }
+    resolvingBarcodeRef.current = true;
+    setResolvingBarcode(true);
+    setScanError(null);
+    try {
+      const response = await inventoryApi.resolveBarcode(trimmed);
+      navigate(`/devices/${response.data.id}`);
+    } catch (error) {
+      setScanError(axios.isAxiosError(error) && error.response?.status === 404 ? "notFound" : "request");
+    } finally {
+      resolvingBarcodeRef.current = false;
+      setResolvingBarcode(false);
+    }
+  }, [navigate]);
   useEffect(() => {
     let active = true;
 
@@ -134,10 +174,13 @@ export function DeviceList({ user }: DeviceListProps) {
 
   useEffect(() => {
     if (!canChooseExportBranch) return;
-    inventoryApi.branchPatterns()
-      .then(({ data }) => setBranchPatterns(data))
-      .catch(() => setExportError(t("تعذر تحميل قواعد ربط الأجهزة بالفروع.", "Unable to load device-to-branch rules.")));
-  }, [canChooseExportBranch, isEnglish]);
+    setBranchesLoading(true);
+    setBranchLoadError("");
+    inventoryApi.branches(true)
+      .then(({ data }) => setBranches(data))
+      .catch(() => setBranchLoadError(t("تعذر تحميل قائمة الفروع.", "Unable to load the branch list.")))
+      .finally(() => setBranchesLoading(false));
+  }, [branchRetry, canChooseExportBranch, isEnglish]);
 
   const exportByBranch = async () => {
     setExporting(true);
@@ -203,18 +246,56 @@ export function DeviceList({ user }: DeviceListProps) {
         </div>
       )}
       {exportError && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-red-900">{localizeStoredText(exportError, isEnglish)}</div>}
+      {branchLoadError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-900">
+          <span>{localizeStoredText(branchLoadError, isEnglish)}</span>
+          <button type="button" onClick={() => setBranchRetry((current) => current + 1)} className="min-h-10 rounded-lg border border-amber-300 px-3 font-semibold">{t("إعادة المحاولة", "Retry")}</button>
+        </div>
+      )}
+      <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+        <h2 className="font-semibold">{t("فتح جهاز بباركود الجرد", "Open an inventory device by barcode")}</h2>
+        <form className="mt-3 flex flex-wrap items-end gap-3" onSubmit={(event) => { event.preventDefault(); openScannedDevice(scannedCode); }}>
+          <label className="block min-w-0 flex-1 text-sm font-medium">
+            {t("امسح الباركود أو أدخل كود الجرد/الأصل", "Scan the inventory/asset barcode or enter the code")}
+            <input dir="ltr" value={scannedCode} onChange={(event) => { setScannedCode(event.target.value); setScanError(null); }} className="mt-1 block min-h-11 w-full rounded-lg border border-slate-300 px-3 text-start" />
+          </label>
+          <button type="submit" disabled={resolvingBarcode} className="min-h-11 rounded-lg bg-indigo-700 px-4 py-2 font-medium text-white hover:bg-indigo-800 disabled:opacity-50">{resolvingBarcode ? t("جارٍ البحث...", "Searching...") : t("عرض الجهاز", "View device")}</button>
+          <BarcodeCameraScanner onDetected={openScannedDevice} />
+        </form>
+        {scanError && <p role="alert" className="mt-2 text-sm text-red-700">{
+          scanError === "invalid" ? t("الباركود غير صالح. استخدم كود DEV أو كود أصل مثل PC-000001.", "Invalid barcode. Use a DEV code or an asset code such as PC-000001.") :
+          scanError === "notFound" ? t("لم يُعثر على جهاز بهذا الباركود.", "No device was found for this barcode.") :
+          t("تعذر البحث عن الجهاز. تحقق من الاتصال وحاول مجددًا.", "Unable to look up the device. Check your connection and try again.")
+        }</p>}
+      </section>
       <section className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-        <label className="text-sm font-medium">
+        <div className="text-sm font-medium">
           {t("تصدير مواصفات الأجهزة حسب الفرع", "Export device specifications by branch")}
           {canChooseExportBranch ? (
-            <select aria-label={t("فرع التصدير", "Export branch")} value={selectedBranch} onChange={(event) => setSelectedBranch(event.target.value)} className="mt-1 block min-h-11 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600 sm:w-auto sm:min-w-56">
-              <option value="">{t("كل الفروع", "All branches")}</option>
-              {branchNames.map((branch) => <option key={branch}>{branch}</option>)}
-            </select>
+            <CentralizedSelect
+              id="device-export-branch"
+              className="mt-1 sm:min-w-56"
+              mode="single"
+              label={t("فرع التصدير", "Export branch")}
+              value={selectedBranch}
+              onChange={setSelectedBranch}
+              options={branchOptions}
+              placeholder={t("كل الفروع", "All branches")}
+              emptyMessage={t("لا توجد فروع مطابقة.", "No matching branches.")}
+              loadingMessage={t("جارٍ تحميل الفروع...", "Loading branches...")}
+              retryLabel={t("إعادة المحاولة", "Retry")}
+              createErrorFallback={t("تعذر إضافة الفرع.", "Unable to add a branch.")}
+              requiredMessage={t("اختر فرعًا من القائمة.", "Choose a branch from the list.")}
+              selectedLabel={t("الفروع المحددة", "Selected branches")}
+              removeLabel={(label) => t(`إزالة ${label}`, `Remove ${label}`)}
+              loading={branchesLoading}
+              error={branchLoadError}
+              onRetry={() => setBranchRetry((current) => current + 1)}
+            />
           ) : (
             <span className="mt-1 block rounded border bg-slate-50 px-3 py-2">{user.branch ?? t("لم يتم تعيين فرع", "No branch assigned")}</span>
           )}
-        </label>
+        </div>
         <button onClick={() => void exportByBranch()} disabled={exporting || (user.role === "ADMIN" && !user.branch)} className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2 text-white hover:bg-emerald-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">
           <Download className="h-4 w-4" />
           {exporting ? t("جارٍ التصدير...", "Exporting...") : t("تصدير CSV لبرنامج Excel", "Export CSV for Excel")}
@@ -251,15 +332,31 @@ export function DeviceList({ user }: DeviceListProps) {
           className="min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600"
         />
       </label>
-      <label className="block min-w-0 text-sm font-medium sm:min-w-48">
+      <div className="block min-w-0 text-sm font-medium sm:min-w-48">
         {t("فرع الأجهزة", "Device branch")}
         {canChooseDeviceBranch ? (
-          <select aria-label={t("فرع الأجهزة", "Device branch")} value={selectedBranch} onChange={(event) => { setSelectedBranch(event.target.value); pagination.setPage(1); }} className="mt-1 block min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600">
-            <option value="">{t("كل الفروع", "All branches")}</option>
-            {branchNames.map((branch) => <option key={branch}>{branch}</option>)}
-          </select>
+          <CentralizedSelect
+            id="device-list-branch"
+            className="mt-1"
+            mode="single"
+            label={t("فرع الأجهزة", "Device branch")}
+            value={selectedBranch}
+            onChange={(value) => { setSelectedBranch(value); pagination.setPage(1); }}
+            options={branchOptions}
+            placeholder={t("كل الفروع", "All branches")}
+            emptyMessage={t("لا توجد فروع مطابقة.", "No matching branches.")}
+            loadingMessage={t("جارٍ تحميل الفروع...", "Loading branches...")}
+            retryLabel={t("إعادة المحاولة", "Retry")}
+            createErrorFallback={t("تعذر إضافة الفرع.", "Unable to add a branch.")}
+            requiredMessage={t("اختر فرعًا من القائمة.", "Choose a branch from the list.")}
+            selectedLabel={t("الفروع المحددة", "Selected branches")}
+            removeLabel={(label) => t(`إزالة ${label}`, `Remove ${label}`)}
+            loading={branchesLoading}
+            error={branchLoadError}
+            onRetry={() => setBranchRetry((current) => current + 1)}
+          />
         ) : <span className="mt-1 block rounded border bg-slate-50 px-3 py-2">{user.branch ?? t("لم يتم تعيين فرع", "No branch assigned")}</span>}
-      </label>
+      </div>
       </div>
 
       {(computerName || softwareName || (canChooseDeviceBranch && selectedBranch)) && (

@@ -25,6 +25,8 @@ export function AdminTicketCreate({ user }: AdminTicketCreateProps) {
         callTicketMode
         branch={user.branch ?? ""}
         showBranch={user.role === "SUPER_ADMIN"}
+        allowCatalogCreate={user.role === "ADMIN" || user.role === "SUPER_ADMIN"}
+        allowBranchCreate={user.role === "SUPER_ADMIN"}
         onCreated={async () => navigate("/admin/tickets")}
       />
     </section>

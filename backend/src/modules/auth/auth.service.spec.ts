@@ -1,4 +1,4 @@
-import { AuthProvider, UserRole } from "@prisma/client";
+import { AuthProvider, LookupKind, UserRole } from "@prisma/client";
 import { AuthService } from "./auth.service";
 import { CompleteRegistrationDto } from "./dto/complete-registration.dto";
 import { RequestRegistrationCodeDto } from "./dto/request-registration-code.dto";
@@ -21,6 +21,7 @@ describe("AuthService email registration", () => {
   let sendPasswordResetCode: jest.Mock;
   let sendPasswordResetConfirmation: jest.Mock;
   let linkDevices: jest.Mock;
+  let findDepartment: jest.Mock;
 
   beforeEach(() => {
     savedChallenge = null;
@@ -61,6 +62,7 @@ describe("AuthService email registration", () => {
     }));
     incrementAttempts = jest.fn(async () => ({ count: 1 }));
     linkDevices = jest.fn(async () => ({ count: 1 }));
+    findDepartment = jest.fn(async () => ({ isActive: true }));
 
     const transaction = {
       emailVerificationChallenge: challengeModel,
@@ -89,6 +91,7 @@ describe("AuthService email registration", () => {
       },
       adminSession: { deleteMany: jest.fn(async () => ({ count: 1 })) },
       device: { updateMany: linkDevices },
+      lookupOption: { findUnique: findDepartment },
     };
     resetIncrementAttempts = transaction.passwordResetChallenge.updateMany;
     const resetChallengeModel = transaction.passwordResetChallenge;
@@ -159,6 +162,15 @@ describe("AuthService email registration", () => {
         }),
       }),
     );
+    expect(findDepartment).toHaveBeenCalledWith({
+      where: {
+        kind_normalizedName: {
+          kind: LookupKind.DEPARTMENT,
+          normalizedName: "it",
+        },
+      },
+      select: { isActive: true },
+    });
     expect(savedChallenge).toBeNull();
     expect(linkDevices).toHaveBeenCalledWith({
       where: { assignedEmail: "new.user@example.com", ownerId: null },
@@ -228,6 +240,23 @@ describe("AuthService email registration", () => {
         }),
       }),
     );
+    expect(createAccount).not.toHaveBeenCalled();
+  });
+
+  it("rejects registration with a department that is no longer active", async () => {
+    findDepartment.mockResolvedValue({ isActive: false });
+    await service.requestRegistrationCode({ email: "inactive-department@example.com" });
+    if (!sentCode) throw new Error("Email verification code was not sent");
+
+    await expect(service.completeRegistration({
+      email: "inactive-department@example.com",
+      code: sentCode,
+      fullName: "Inactive Department User",
+      password: "a-secure-password-123",
+      branch: "Main",
+      department: "IT",
+    })).rejects.toMatchObject({ status: 400 });
+
     expect(createAccount).not.toHaveBeenCalled();
   });
 

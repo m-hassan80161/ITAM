@@ -4,6 +4,34 @@ import { AuthenticatedUser } from "../auth/authenticated-user";
 import { InventoryService } from "./inventory.service";
 
 describe("InventoryService employee equipment", () => {
+  it("resolves canonical device and linked-asset barcodes", async () => {
+    const findUnique = jest.fn().mockResolvedValue({ id: "device-1" });
+    const findFirst = jest.fn().mockResolvedValue({ id: "device-2" });
+    const trackedAssetFindUnique = jest.fn().mockResolvedValue({ id: "asset-1" });
+    const service = new InventoryService({
+      device: { findUnique, findFirst },
+      trackedAsset: { findUnique: trackedAssetFindUnique },
+    } as unknown as PrismaService);
+    await expect(service.resolveDeviceBarcode("dev-000001")).resolves.toEqual({ id: "device-1" });
+    expect(findUnique).toHaveBeenCalledWith({ where: { barcodeNumber: 1 }, select: { id: true } });
+    await expect(service.resolveDeviceBarcode("pc-000001")).resolves.toEqual({ id: "device-2" });
+    expect(trackedAssetFindUnique).toHaveBeenCalledWith({
+      where: { assetCode: "PC-000001" },
+      select: { id: true },
+    });
+    expect(findFirst).toHaveBeenCalledWith({
+      where: { linkedAssetId: "asset-1" },
+      select: { id: true },
+    });
+    for (const code of ["DEV-000000", "DEV-0000001", "DEV-1", "DEV-2147483648", "bad-code"]) {
+      await expect(service.resolveDeviceBarcode(code)).rejects.toThrow("Invalid device barcode");
+    }
+    findUnique.mockResolvedValue(null);
+    await expect(service.resolveDeviceBarcode("DEV-000002")).rejects.toThrow("Device not found");
+    trackedAssetFindUnique.mockResolvedValue(null);
+    await expect(service.resolveDeviceBarcode("PC-000999")).rejects.toThrow("Device not found");
+  });
+
   const employee: AuthenticatedUser = {
     id: "employee-1",
     username: "employee@example.com",
@@ -78,11 +106,17 @@ describe("InventoryService employee equipment", () => {
     const deviceUpdate = jest.fn().mockResolvedValue({ id: "device-1", owner });
     const ownerDisplayNameUpdate = jest.fn();
     const transaction = {
+      $queryRaw: jest.fn().mockResolvedValue([{
+        id: "device-1", computerName: "PC-01", formFactor: DeviceFormFactor.PC,
+        ownerId: null, assignedEmail: null,
+      }]),
       device: { update: deviceUpdate },
+      adminAccount: { findFirst: jest.fn().mockResolvedValue(owner) },
+      deviceMovement: { create: jest.fn() },
       cpanelAccount: { updateMany: ownerDisplayNameUpdate },
       applicationLog: { create: jest.fn() },
     };
-    const findOwner = jest.fn().mockResolvedValue(owner);
+    const findOwner = transaction.adminAccount.findFirst;
     const prisma = {
       device: {
         findUnique: jest.fn().mockResolvedValue({
@@ -191,7 +225,13 @@ describe("InventoryService employee equipment", () => {
     };
     const deviceUpdate = jest.fn().mockResolvedValue({ id: "device-1", owner });
     const transaction = {
+      $queryRaw: jest.fn().mockResolvedValue([{
+        id: "device-1", computerName: "PC-01", formFactor: DeviceFormFactor.PC,
+        ownerId: null, assignedEmail: null,
+      }]),
       device: { update: deviceUpdate },
+      adminAccount: { findFirst: jest.fn().mockResolvedValue(owner) },
+      deviceMovement: { create: jest.fn() },
       applicationLog: { create: jest.fn() },
     };
     const prisma = {

@@ -5,6 +5,7 @@ import {
   Delete,
   Get,
   Param,
+  Patch,
   Post,
   Put,
   Query,
@@ -21,6 +22,7 @@ import { RolesGuard } from "../auth/roles.guard";
 import { AuthenticatedUser } from "../auth/authenticated-user";
 import { BranchPatternDto } from "./dto/branch-pattern.dto";
 import { CreateBranchDto } from "./dto/create-branch.dto";
+import { UpdateBranchDto } from "./dto/update-branch.dto";
 import { AssignDeviceOwnerDto } from "./dto/assign-device-owner.dto";
 import { AssignDeviceEmailDto } from "./dto/assign-device-email.dto";
 
@@ -137,14 +139,20 @@ export class InventoryController {
 
   @Get("branches")
   @Roles(UserRole.SUPER_ADMIN)
-  listBranches() {
-    return this.inventoryService.listBranches();
+  listBranches(@Query("includeInactive") includeInactive?: string) {
+    return this.inventoryService.listBranches(includeInactive === "true");
   }
 
   @Post("branches")
   @Roles(UserRole.SUPER_ADMIN)
   createBranch(@Body() dto: CreateBranchDto) {
     return this.inventoryService.createBranch(dto.name);
+  }
+
+  @Patch("branches/:name")
+  @Roles(UserRole.SUPER_ADMIN)
+  updateBranch(@Param("name") name: string, @Body() dto: UpdateBranchDto) {
+    return this.inventoryService.updateBranch(name, dto);
   }
 
   @Delete("branches/:name")
@@ -172,6 +180,20 @@ export class InventoryController {
   @Delete(":id")
   remove(@Param("id") id: string) {
     return this.inventoryService.deleteDevice(id);
+  }
+
+  @Get(":id/movements")
+  movements(
+    @Param("id") id: string,
+    @Query("cursor") cursor?: string,
+    @Query("take") take?: string,
+  ) {
+    return this.inventoryService.listDeviceMovements(id, cursor, take);
+  }
+
+  @Get("barcode/:code")
+  resolveBarcode(@Param("code") code: string) {
+    return this.inventoryService.resolveDeviceBarcode(code);
   }
 
   @Get(":id")

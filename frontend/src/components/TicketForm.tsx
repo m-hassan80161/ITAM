@@ -1,8 +1,9 @@
 import { FormEvent, useEffect, useState } from "react";
 import { isAxiosError } from "axios";
-import { authApi, CpanelAccount, RemoteSupportType, TicketCategory, TicketPriority, inventoryApi } from "../lib/api";
+import { authApi, CpanelAccount, RemoteSupportType, TicketCategory, TicketPriority, inventoryApi, lookupsApi } from "../lib/api";
 import { ticketsApi } from "../lib/ticketsApi";
 import { useLanguage } from "../lib/locale";
+import { CentralizedSelect, CentralizedSelectOption } from "./ui/CentralizedSelect";
 
 interface TicketFormProps {
   branch?: string;
@@ -10,6 +11,8 @@ interface TicketFormProps {
   branches?: string[];
   requesterPhone?: string;
   callTicketMode?: boolean;
+  allowCatalogCreate?: boolean;
+  allowBranchCreate?: boolean;
   onCreated: () => Promise<void>;
 }
 
@@ -22,7 +25,7 @@ function localDateTimeValue(date = new Date()) {
   return new Date(date.getTime() - offset).toISOString().slice(0, 16);
 }
 
-export function TicketForm({ branch: initialBranch = "", requesterPhone: initialRequesterPhone = "", callTicketMode = false, showBranch, branches, onCreated }: TicketFormProps) {
+export function TicketForm({ branch: initialBranch = "", requesterPhone: initialRequesterPhone = "", callTicketMode = false, allowCatalogCreate = false, allowBranchCreate = false, showBranch, branches, onCreated }: TicketFormProps) {
   const { isEnglish } = useLanguage();
   const text = (arabic: string, english: string) => isEnglish ? english : arabic;
   const [title, setTitle] = useState("");
@@ -36,8 +39,14 @@ export function TicketForm({ branch: initialBranch = "", requesterPhone: initial
   const [printerName, setPrinterName] = useState("");
   const [printerModel, setPrinterModel] = useState("");
   const [priority, setPriority] = useState<TicketPriority>("MEDIUM");
-  const [remoteSupportType, setRemoteSupportType] = useState<RemoteSupportType | "">("");
-  const [remoteSupportId, setRemoteSupportId] = useState("");
+  const [remoteMethods, setRemoteMethods] = useState<RemoteSupportType[]>([]);
+  const [vncId, setVncId] = useState("");
+  const [anydeskId, setAnydeskId] = useState("");
+  const [departmentOptions, setDepartmentOptions] = useState<CentralizedSelectOption[]>([]);
+  const [issueOptions, setIssueOptions] = useState<CentralizedSelectOption[]>([]);
+  const [loadingLookups, setLoadingLookups] = useState(false);
+  const [lookupError, setLookupError] = useState("");
+  const [lookupRetry, setLookupRetry] = useState(0);
   const [branch, setBranch] = useState(initialBranch);
   const [createdAt, setCreatedAt] = useState(localDateTimeValue());
   const [branchOptions, setBranchOptions] = useState<string[]>([]);
@@ -51,9 +60,9 @@ export function TicketForm({ branch: initialBranch = "", requesterPhone: initial
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const availableBranches = branches ?? branchOptions;
-  const ticketTitle = callTicketMode
-    ? [branch.trim(), department.trim()].filter(Boolean).join(" - ")
-    : title.trim();
+  const ticketTitle = title.trim();
+  const toggleRemoteMethod = (method: RemoteSupportType) =>
+    setRemoteMethods((current) => current.includes(method) ? current.filter((item) => item !== method) : [...current, method]);
   const normalizedRequesterEmail = requesterEmail.trim().toLowerCase();
   const requesterEmailExists = emailSuggestions.some(
     (account) => account.username.toLowerCase() === normalizedRequesterEmail,
@@ -86,6 +95,32 @@ export function TicketForm({ branch: initialBranch = "", requesterPhone: initial
       });
     return () => { active = false; };
   }, [callTicketMode, isEnglish, showBranch]);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingLookups(true);
+    setLookupError("");
+    Promise.all([
+      callTicketMode ? lookupsApi.list("DEPARTMENT") : Promise.resolve({ data: [] }),
+      lookupsApi.list("RECURRING_ISSUE"),
+    ])
+      .then(([{ data: departmentData }, { data: issueData }]) => {
+        if (!active) return;
+        setDepartmentOptions(departmentData.map((item) => ({ value: item.name, label: item.name })));
+        setIssueOptions(issueData.map((item) => ({ value: item.name, label: item.name })));
+      })
+      .catch(() => {
+        if (active) setLookupError(text("تعذر تحميل الإدارات والمشاكل المتكررة.", "Unable to load departments and recurring issues."));
+      })
+      .finally(() => { if (active) setLoadingLookups(false); });
+    return () => { active = false; };
+  }, [callTicketMode, isEnglish, lookupRetry]);
+
+  useEffect(() => {
+    if (!callTicketMode || requesterName.trim()) return;
+    const match = emailSuggestions.find((account) => account.username.toLowerCase() === normalizedRequesterEmail);
+    if (match?.displayName) setRequesterName(match.displayName);
+  }, [callTicketMode, emailSuggestions, normalizedRequesterEmail, requesterName]);
 
   useEffect(() => {
     const prefix = requesterEmail.trim();
@@ -143,6 +178,51 @@ export function TicketForm({ branch: initialBranch = "", requesterPhone: initial
     }
   };
 
+  const addDepartment = async (name: string) => {
+    try {
+      const { data } = await lookupsApi.create("DEPARTMENT", name);
+      const option = { value: data.name, label: data.name };
+      setDepartmentOptions((current) =>
+        current.some((item) => item.value === option.value) ? current : [...current, option].sort((a, b) => a.label.localeCompare(b.label)),
+      );
+      return option;
+    } catch (requestError) {
+      const status = isAxiosError(requestError) ? requestError.response?.status : undefined;
+      throw new Error(status === 400
+        ? text("الإدارة موجودة بالفعل أو أن الاسم غير صالح.", "The department already exists or the name is invalid.")
+        : text("تعذر إضافة الإدارة.", "Unable to add the department."));
+    }
+  };
+
+  const addRecurringIssue = async (name: string) => {
+    try {
+      const { data } = await lookupsApi.create("RECURRING_ISSUE", name);
+      const option = { value: data.name, label: data.name };
+      setIssueOptions((current) =>
+        current.some((item) => item.value === option.value) ? current : [...current, option].sort((a, b) => a.label.localeCompare(b.label)),
+      );
+      return option;
+    } catch (requestError) {
+      const status = isAxiosError(requestError) ? requestError.response?.status : undefined;
+      throw new Error(status === 400
+        ? text("المشكلة موجودة بالفعل أو أن الاسم غير صالح.", "This recurring issue already exists or the name is invalid.")
+        : text("تعذر إضافة المشكلة المتكررة.", "Unable to add the recurring issue."));
+    }
+  };
+
+  const addBranch = async (name: string) => {
+    try {
+      const { data } = await inventoryApi.createBranch(name);
+      setBranchOptions((current) => current.includes(data.name) ? current : [...current, data.name].sort((a, b) => a.localeCompare(b)));
+      return { value: data.name, label: data.name };
+    } catch (requestError) {
+      const status = isAxiosError(requestError) ? requestError.response?.status : undefined;
+      throw new Error(status === 400
+        ? text("الفرع موجود بالفعل أو أن الاسم غير صالح.", "The branch already exists or the name is invalid.")
+        : text("تعذر إضافة الفرع.", "Unable to add the branch."));
+    }
+  };
+
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setSaving(true);
@@ -161,7 +241,7 @@ export function TicketForm({ branch: initialBranch = "", requesterPhone: initial
       return;
     }
     if (callTicketMode && department.trim().length < 2) {
-      setError(text("اكتب اسم الإدارة بحرفين على الأقل.", "Enter a department name with at least two characters."));
+      setError(text("اختر الإدارة من القائمة.", "Select a department from the list."));
       setSaving(false);
       return;
     }
@@ -189,8 +269,11 @@ export function TicketForm({ branch: initialBranch = "", requesterPhone: initial
         } : {}),
         ...(requesterEmail.trim() ? { requesterEmail: requesterEmail.trim() } : {}),
         ...(requesterPhone.trim() ? { requesterPhone: requesterPhone.trim() } : {}),
-        ...(remoteSupportType ? { remoteSupportType } : {}),
-        ...(remoteSupportId.trim() ? { remoteSupportId: remoteSupportId.trim() } : {}),
+        ...(remoteMethods.length > 0 ? {
+          remoteSupportMethods: remoteMethods,
+          ...(remoteMethods.includes("VNC") ? { vncId: vncId.trim() } : {}),
+          ...(remoteMethods.includes("ANYDESK") ? { anydeskId: anydeskId.trim() } : {}),
+        } : {}),
         ...(callTicketMode || showBranch ? { branch } : {}),
       });
       if (file) {
@@ -211,8 +294,9 @@ export function TicketForm({ branch: initialBranch = "", requesterPhone: initial
       setPrinterModel("");
       setRequesterEmail("");
       setRequesterPhone(initialRequesterPhone);
-      setRemoteSupportType("");
-      setRemoteSupportId("");
+      setRemoteMethods([]);
+      setVncId("");
+      setAnydeskId("");
       setCreatedAt(localDateTimeValue());
       setFile(null);
       setNotice(text("تم إنشاء الطلب بنجاح.", "Ticket created successfully."));
@@ -231,6 +315,12 @@ export function TicketForm({ branch: initialBranch = "", requesterPhone: initial
       </h2>
       {error && <p role="alert" className="rounded bg-red-100 p-3 text-red-800 md:col-span-2">{error}</p>}
       {notice && <p role="status" className="rounded bg-green-100 p-3 text-green-800 md:col-span-2">{notice}</p>}
+      {lookupError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded border border-red-200 bg-red-50 p-3 text-sm text-red-800 md:col-span-2">
+          <span>{lookupError}</span>
+          <button type="button" onClick={() => setLookupRetry((value) => value + 1)} className="font-semibold underline underline-offset-2">{text("إعادة المحاولة", "Retry")}</button>
+        </div>
+      )}
       {initialBranch && (
         <p className="rounded bg-blue-50 p-3 text-sm text-blue-900 md:col-span-2">
           {text("فرعك:", "Your branch:")} <strong>{initialBranch}</strong>
@@ -301,15 +391,21 @@ export function TicketForm({ branch: initialBranch = "", requesterPhone: initial
         <>
           <label className="text-sm font-medium">
             {text("مكان الموظف", "Employee location")}
-            <input
+            <select
               required
-              minLength={2}
-              maxLength={160}
               value={requesterLocation}
-              onChange={(event) => setRequesterLocation(event.target.value)}
+              onChange={(event) => {
+                setRequesterLocation(event.target.value);
+                if (!branch && showBranch) setBranch(event.target.value);
+              }}
               className="mt-1 w-full rounded border px-3 py-2"
-              placeholder={text("المبنى أو القسم أو المكتب", "Building, department, or office")}
-            />
+            >
+              <option value="">{text("اختر الفرع", "Select a branch")}</option>
+              {availableBranches.map((value) => <option key={value} value={value}>{value}</option>)}
+              {requesterLocation && !availableBranches.includes(requesterLocation) && (
+                <option value={requesterLocation}>{requesterLocation}</option>
+              )}
+            </select>
           </label>
           <label className="text-sm font-medium">
             {text("تاريخ ووقت فتح التذكرة", "Ticket creation date and time")}
@@ -338,53 +434,110 @@ export function TicketForm({ branch: initialBranch = "", requesterPhone: initial
       </label>
       {callTicketMode ? (
         <>
-          <label className="text-sm font-medium">
-            {text("الفرع", "Branch")}
-            <select
-              required
-              disabled={loadingBranches || availableBranches.length === 0 || (!showBranch && Boolean(initialBranch))}
+          <div>
+            <CentralizedSelect
+              id="ticket-branch"
+              mode="single"
+              label={text("الفرع", "Branch")}
               value={branch}
-              onChange={(event) => setBranch(event.target.value)}
-              className="mt-1 w-full rounded border px-3 py-2 disabled:bg-slate-100"
-            >
-              <option value="">{text("اختر الفرع", "Select a branch")}</option>
-              {availableBranches.map((value) => <option key={value} value={value}>{value}</option>)}
-              {!showBranch && initialBranch && !availableBranches.includes(initialBranch) && (
-                <option value={initialBranch}>{initialBranch}</option>
-              )}
-            </select>
-            {loadingBranches && <span className="mt-1 block text-xs text-slate-500">{text("جارٍ تحميل الفروع...", "Loading branches...")}</span>}
+              onChange={setBranch}
+              options={availableBranches.map((value) => ({ value, label: value }))}
+              placeholder={text("ابحث عن الفرع", "Search branches")}
+              emptyMessage={text("لا توجد فروع مطابقة.", "No matching branches.")}
+              loadingMessage={text("جارٍ تحميل الفروع...", "Loading branches...")}
+              retryLabel={text("إعادة المحاولة", "Retry")}
+              createErrorFallback={text("تعذر إضافة القيمة. أعد المحاولة.", "Unable to add this value. Try again.")}
+              selectedLabel={text("الفروع المحددة", "Selected branches")}
+              removeLabel={(label) => text(`إزالة ${label}`, `Remove ${label}`)}
+              required
+              loading={loadingBranches}
+              disabled={loadingBranches || (!showBranch && Boolean(initialBranch))}
+              canCreate={allowBranchCreate}
+              onCreate={allowBranchCreate ? addBranch : undefined}
+              createLabel={(name) => text(`إضافة فرع «${name}»`, `Add branch “${name}”`)}
+            />
             {!loadingBranches && availableBranches.length === 0 && !initialBranch && (
               <span className="mt-1 block text-xs font-normal text-red-700">{text("لا توجد فروع مضافة؛ أضف فرعًا من إعدادات الفروع أولًا.", "No branches have been added. Add one in Branch Settings first.")}</span>
             )}
-          </label>
-          <label className="text-sm font-medium">
-            {text("الإدارة", "Department")}
-            <input
-              required
-              minLength={2}
-              maxLength={120}
+          </div>
+          <div>
+            <CentralizedSelect
+              id="ticket-department"
+              mode="single"
+              label={text("الإدارة", "Department")}
               value={department}
-              onChange={(event) => setDepartment(event.target.value)}
-              className="mt-1 w-full rounded border px-3 py-2"
-              placeholder={text("اسم الإدارة أو القسم", "Department or team name")}
+              onChange={setDepartment}
+              options={departmentOptions}
+              placeholder={text("ابحث عن الإدارة", "Search departments")}
+              emptyMessage={text("لا توجد إدارات مطابقة.", "No matching departments.")}
+              loadingMessage={text("جارٍ تحميل الإدارات...", "Loading departments...")}
+              retryLabel={text("إعادة المحاولة", "Retry")}
+              createErrorFallback={text("تعذر إضافة القيمة. أعد المحاولة.", "Unable to add this value. Try again.")}
+              selectedLabel={text("الإدارات المحددة", "Selected departments")}
+              removeLabel={(label) => text(`إزالة ${label}`, `Remove ${label}`)}
+              required
+              loading={loadingLookups}
+              canCreate={allowCatalogCreate}
+              onCreate={allowCatalogCreate ? addDepartment : undefined}
+              createLabel={(name) => text(`إضافة إدارة «${name}»`, `Add department “${name}”`)}
             />
-          </label>
-          <label className="text-sm font-medium md:col-span-2">
-            {text("عنوان الطلب", "Ticket title")}
-            <input
-              readOnly
-              value={ticketTitle}
-              className="mt-1 w-full rounded border bg-slate-50 px-3 py-2"
-              placeholder={text("يُكوّن تلقائيًا من الفرع والإدارة", "Generated automatically from the branch and department")}
-            />
-          </label>
+            {!loadingLookups && departmentOptions.length === 0 && (
+              <span className="mt-1 block text-xs font-normal text-red-700">{text("لا توجد إدارات؛ أضفها من الإعدادات ← القوائم والقواعد.", "No departments yet; add them in Settings → Lists & rules.")}</span>
+            )}
+          </div>
+          <CentralizedSelect
+            id="ticket-title"
+            mode="single"
+            label={text("عنوان الطلب", "Ticket title")}
+            value={title}
+            onChange={setTitle}
+            options={issueOptions}
+            placeholder={text("اختر مشكلة متكررة أو اكتب عنوان المشكلة", "Choose a recurring issue or type a custom title")}
+            emptyMessage={text("لا توجد مشاكل متكررة مطابقة.", "No matching recurring issues.")}
+            loadingMessage={text("جارٍ تحميل المشاكل المتكررة...", "Loading recurring issues...")}
+            retryLabel={text("إعادة المحاولة", "Retry")}
+            createErrorFallback={text("تعذر إضافة القيمة. أعد المحاولة.", "Unable to add this value. Try again.")}
+            selectedLabel={text("المشاكل المحددة", "Selected issues")}
+            removeLabel={(label) => text(`إزالة ${label}`, `Remove ${label}`)}
+            required
+            minLength={3}
+            maxLength={160}
+            loading={loadingLookups}
+            canCreate={allowCatalogCreate}
+            onCreate={allowCatalogCreate ? addRecurringIssue : undefined}
+            allowCustom
+            useCustomLabel={(name) => text(`استخدام عنوان «${name}» فقط`, `Use “${name}” as a custom title`)}
+            createLabel={(name) => text(`إضافة «${name}» إلى المشاكل المتكررة`, `Add “${name}” to recurring issues`)}
+            className="md:col-span-2"
+          />
         </>
       ) : (
-        <label className="text-sm font-medium">
-          {text("عنوان الطلب", "Ticket title")}
-          <input required minLength={3} maxLength={160} value={title} onChange={(event) => setTitle(event.target.value)} className="mt-1 w-full rounded border px-3 py-2" />
-        </label>
+        <div className="md:col-span-2">
+          <CentralizedSelect
+            id="ticket-title"
+            mode="single"
+            label={text("عنوان الطلب", "Ticket title")}
+            value={title}
+            onChange={setTitle}
+            options={issueOptions}
+            placeholder={text("اختر مشكلة متكررة أو اكتب عنوان المشكلة", "Choose a recurring issue or type a custom title")}
+            emptyMessage={text("لا توجد مشاكل متكررة مطابقة.", "No matching recurring issues.")}
+            loadingMessage={text("جارٍ تحميل المشاكل المتكررة...", "Loading recurring issues...")}
+            retryLabel={text("إعادة المحاولة", "Retry")}
+            createErrorFallback={text("تعذر إضافة القيمة. أعد المحاولة.", "Unable to add this value. Try again.")}
+            selectedLabel={text("المشاكل المحددة", "Selected issues")}
+            removeLabel={(label) => text(`إزالة ${label}`, `Remove ${label}`)}
+            required
+            minLength={3}
+            maxLength={160}
+            loading={loadingLookups}
+            canCreate={allowCatalogCreate}
+            onCreate={allowCatalogCreate ? addRecurringIssue : undefined}
+            allowCustom
+            useCustomLabel={(name) => text(`استخدام عنوان «${name}» فقط`, `Use “${name}” as a custom title`)}
+            createLabel={(name) => text(`إضافة «${name}» إلى المشاكل المتكررة`, `Add “${name}” to recurring issues`)}
+          />
+        </div>
       )}
       <label className="text-sm font-medium">
         {text("التصنيف", "Category")}
@@ -424,38 +577,72 @@ export function TicketForm({ branch: initialBranch = "", requesterPhone: initial
           {priorities.map((value) => <option key={value}>{value}</option>)}
         </select>
       </label>
-      <label className="text-sm font-medium">
-        {text("برنامج الدعم عن بُعد (اختياري)", "Remote support software (optional)")}
-        <select dir="ltr" value={remoteSupportType} onChange={(event) => setRemoteSupportType(event.target.value as RemoteSupportType | "")} className="mt-1 w-full rounded border px-3 py-2">
-          <option value="">{text("بدون", "None")}</option>
-          <option value="VNC">VNC</option>
-          <option value="ANYDESK">AnyDesk</option>
-        </select>
-      </label>
-      <label className="text-sm font-medium">
-        {text("رقم VNC أو AnyDesk", "VNC or AnyDesk ID")}
-        <input
-          value={remoteSupportId}
-          onChange={(event) => setRemoteSupportId(event.target.value)}
-          maxLength={100}
-          dir="ltr"
-          disabled={!remoteSupportType}
-          required={Boolean(remoteSupportType)}
-          className="mt-1 w-full rounded border px-3 py-2 disabled:bg-slate-100"
-          placeholder={remoteSupportType === "ANYDESK" ? text("رقم AnyDesk", "AnyDesk ID") : text("رقم VNC", "VNC ID")}
-        />
-      </label>
-      {showBranch && !callTicketMode && (
-        <label className="text-sm font-medium">
-      {text("الفرع", "Branch")}
-      <select required disabled={loadingBranches || availableBranches.length === 0} value={branch} onChange={(event) => setBranch(event.target.value)} className="mt-1 w-full rounded border px-3 py-2 disabled:bg-slate-100">
-        <option value="">{text("اختر الفرع", "Select a branch")}</option>
-        {availableBranches.map((value) => <option key={value}>{value}</option>)}
-      </select>
-      {!loadingBranches && availableBranches.length === 0 && (
-        <span className="mt-1 block text-xs font-normal text-red-700">{text("لا توجد فروع مضافة؛ أضف فرعًا من إعدادات الفروع أولًا.", "No branches have been added. Add one in Branch Settings first.")}</span>
-      )}
+      <fieldset className="grid gap-3 rounded border p-3 md:col-span-2 md:grid-cols-3">
+        <legend className="px-1 text-sm font-medium">{text("الدعم عن بُعد (اختياري، يمكن اختيار أكثر من واحد)", "Remote support (optional, select any combination)")}</legend>
+        <div className="space-y-2">
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={remoteMethods.includes("VNC")} onChange={() => toggleRemoteMethod("VNC")} /> VNC
+          </label>
+          <input
+            dir="ltr"
+            value={vncId}
+            onChange={(event) => setVncId(event.target.value)}
+            maxLength={100}
+            disabled={!remoteMethods.includes("VNC")}
+            required={remoteMethods.includes("VNC")}
+            aria-label={text("رقم VNC", "VNC ID")}
+            placeholder={text("رقم VNC", "VNC ID")}
+            className="w-full rounded border px-3 py-2 disabled:bg-slate-100"
+          />
+        </div>
+        <div className="space-y-2">
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={remoteMethods.includes("ANYDESK")} onChange={() => toggleRemoteMethod("ANYDESK")} /> AnyDesk
+          </label>
+          <input
+            dir="ltr"
+            value={anydeskId}
+            onChange={(event) => setAnydeskId(event.target.value)}
+            maxLength={100}
+            disabled={!remoteMethods.includes("ANYDESK")}
+            required={remoteMethods.includes("ANYDESK")}
+            aria-label={text("رقم AnyDesk", "AnyDesk ID")}
+            placeholder={text("رقم AnyDesk", "AnyDesk ID")}
+            className="w-full rounded border px-3 py-2 disabled:bg-slate-100"
+          />
+        </div>
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" className="mt-1" checked={remoteMethods.includes("ON_LOCATION")} onChange={() => toggleRemoteMethod("ON_LOCATION")} />
+          <span>On-location <span className="block text-xs text-slate-500">{text("زيارة الموظف في مكانه", "Visit the employee on site")}</span></span>
         </label>
+      </fieldset>
+      {showBranch && !callTicketMode && (
+        <div>
+          <CentralizedSelect
+            id="ticket-branch"
+            mode="single"
+            label={text("الفرع", "Branch")}
+            value={branch}
+            onChange={setBranch}
+            options={availableBranches.map((value) => ({ value, label: value }))}
+            placeholder={text("ابحث عن الفرع", "Search branches")}
+            emptyMessage={text("لا توجد فروع مطابقة.", "No matching branches.")}
+            loadingMessage={text("جارٍ تحميل الفروع...", "Loading branches...")}
+            retryLabel={text("إعادة المحاولة", "Retry")}
+            createErrorFallback={text("تعذر إضافة القيمة. أعد المحاولة.", "Unable to add this value. Try again.")}
+            selectedLabel={text("الفروع المحددة", "Selected branches")}
+            removeLabel={(label) => text(`إزالة ${label}`, `Remove ${label}`)}
+            required
+            loading={loadingBranches}
+            disabled={loadingBranches}
+            canCreate={allowBranchCreate}
+            onCreate={allowBranchCreate ? addBranch : undefined}
+            createLabel={(name) => text(`إضافة فرع «${name}»`, `Add branch “${name}”`)}
+          />
+          {!loadingBranches && availableBranches.length === 0 && (
+            <span className="mt-1 block text-xs font-normal text-red-700">{text("لا توجد فروع مضافة؛ أضف فرعًا من إعدادات الفروع أولًا.", "No branches have been added. Add one in Branch Settings first.")}</span>
+          )}
+        </div>
       )}
       <label className="text-sm font-medium md:col-span-2">
         {text("وصف المشكلة", "Problem description")}

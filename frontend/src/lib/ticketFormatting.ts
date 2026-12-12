@@ -28,6 +28,25 @@ export function formatDurationMinutes(minutes: number, isEnglish: boolean) {
     : parts[0];
 }
 
+export function formatCompactDurationMinutes(minutes: number, isEnglish: boolean) {
+  const totalMinutes = Math.floor(Math.max(0, minutes));
+  const days = Math.floor(totalMinutes / 1_440);
+  const hours = Math.floor((totalMinutes % 1_440) / 60);
+  const remainingMinutes = totalMinutes % 60;
+  const parts = isEnglish
+    ? [
+        ...(days ? [`${days}d`] : []),
+        ...(hours ? [`${hours}h`] : []),
+        ...(remainingMinutes ? [`${remainingMinutes}m`] : []),
+      ]
+    : [
+        ...(days ? [`${days} ${days === 1 ? "يوم" : "أيام"}`] : []),
+        ...(hours ? [`${hours} ${hours === 1 ? "ساعة" : "ساعات"}`] : []),
+        ...(remainingMinutes ? [`${remainingMinutes} دقيقة`] : []),
+      ];
+  return parts.length ? parts.join(isEnglish ? " " : " و") : isEnglish ? "0m" : "0 دقيقة";
+}
+
 function formatArabicDurationPart(
   value: number,
   singular: string,

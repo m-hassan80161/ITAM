@@ -9,6 +9,7 @@ import { PrismaService } from "../../common/prisma/prisma.service";
 import { DeviceComponentDto } from "./dto/device-component.dto";
 import { InventoryPayloadDto } from "./dto/inventory-payload.dto";
 import { BranchPatternDto } from "./dto/branch-pattern.dto";
+import { UpdateBranchDto } from "./dto/update-branch.dto";
 import { AuthenticatedUser } from "../auth/authenticated-user";
 import { isEmail } from "class-validator";
 
@@ -23,35 +24,68 @@ export class InventoryService {
   ) {}
 
   /**
-   * Full upsert of a device inventory report from the Windows Agent.
+   * Full update or creation of a device inventory report from the Windows Agent.
    * Runs as a single transaction so a partial failure never leaves the
    * device in a half-updated state.
    */
   async ingest(payload: InventoryPayloadDto, transaction?: Prisma.TransactionClient) {
     const upsertInventory = async (tx: Prisma.TransactionClient) => {
-      const dev = await tx.device.upsert({
-        where: { computerName: payload.computerName },
-        create: {
-          computerName: payload.computerName,
-          loggedInUser: payload.loggedInUser,
-          osName: payload.osName,
-          osVersion: payload.osVersion,
-          osBuild: payload.osBuild,
-          domain: payload.domain,
-          ipAddresses: payload.ipAddresses ?? [],
-          formFactor: payload.formFactor,
-        },
-        update: {
-          loggedInUser: payload.loggedInUser,
-          osName: payload.osName,
-          osVersion: payload.osVersion,
-          osBuild: payload.osBuild,
-          domain: payload.domain,
-          ...(payload.ipAddresses !== undefined ? { ipAddresses: payload.ipAddresses } : {}),
-          formFactor: payload.formFactor,
-          lastSeenAt: new Date(),
-        },
-      });
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${payload.computerName}, 0))`;
+      const previous = await tx.$queryRaw<Array<{
+        id: string; computerName: string; domain: string | null; formFactor: string | null;
+        linkedAssetId: string | null;
+      }>>`
+        SELECT "id", "computerName", "domain", "formFactor"::text, "linkedAssetId"
+        FROM "Device" WHERE "computerName" = ${payload.computerName} FOR UPDATE
+      `;
+      const computerManufacturer = payload.computerManufacturer?.trim() || null;
+      const computerModel = payload.computerModel?.trim() || null;
+      const computerSerialNumber = this.normalizeManufacturerSerial(payload.computerSerialNumber);
+      const dev = previous.length === 0
+        ? await tx.device.create({
+          data: {
+            computerName: payload.computerName,
+            computerManufacturer,
+            computerModel,
+            computerSerialNumber,
+            loggedInUser: payload.loggedInUser,
+            osName: payload.osName,
+            osVersion: payload.osVersion,
+            osBuild: payload.osBuild,
+            domain: payload.domain,
+            ipAddresses: payload.ipAddresses ?? [],
+            formFactor: payload.formFactor,
+          },
+        })
+        : await tx.device.update({
+          where: { id: previous[0].id },
+          data: {
+            computerManufacturer,
+            computerModel,
+            computerSerialNumber,
+            loggedInUser: payload.loggedInUser,
+            osName: payload.osName,
+            osVersion: payload.osVersion,
+            osBuild: payload.osBuild,
+            domain: payload.domain,
+            ...(payload.ipAddresses !== undefined ? { ipAddresses: payload.ipAddresses } : {}),
+            formFactor: payload.formFactor,
+            lastSeenAt: new Date(),
+          },
+        });
+
+      const rules = await tx.branchPattern.findMany({ orderBy: [{ pattern: "desc" }] });
+      const old = previous[0];
+      if (old && old.domain !== dev.domain && ["PC", "LAPTOP"].includes(dev.formFactor ?? "")) {
+        const previousBranch = this.resolveBranch(old, rules);
+        const newBranch = this.resolveBranch(dev, rules);
+        if (previousBranch !== newBranch) {
+          await tx.deviceMovement.create({ data: {
+            deviceId: dev.id, computerName: dev.computerName, type: "BRANCH",
+            source: "INVENTORY", previousBranch, newBranch,
+          } });
+        }
+      }
 
       await tx.cpuInfo.upsert({
         where: { deviceId: dev.id },
@@ -139,6 +173,12 @@ export class InventoryService {
         });
       }
 
+      await this.syncTrackedAssetForDevice(tx, dev, previous[0]?.linkedAssetId ?? null, {
+        model: computerModel,
+        serial: computerSerialNumber,
+        branch: this.resolveBranch(dev, rules),
+      });
+
       return dev;
     };
     const device = transaction
@@ -147,6 +187,151 @@ export class InventoryService {
 
     this.logger.log(`Ingested inventory for ${device.computerName}`);
     return { deviceId: device.id, status: "ok" };
+  }
+
+  private normalizeManufacturerSerial(value?: string | null) {
+    const serial = value?.trim().toUpperCase() ?? "";
+    return serial || null;
+  }
+
+  private async resolveManagedDeviceAssetType(
+    tx: Prisma.TransactionClient,
+    formFactor: string | null = null,
+  ) {
+    const laptopType = formFactor === "LAPTOP"
+      ? await tx.assetTypeOption.findUnique({
+          where: { id: "LAPTOP" },
+          select: { id: true, codePrefix: true },
+        })
+      : null;
+    const type = laptopType ?? await tx.assetTypeOption.findUnique({
+      where: { id: "PC" },
+      select: { id: true, codePrefix: true },
+    }) ?? await tx.assetTypeOption.findUnique({
+      where: { id: "OTHER" },
+      select: { id: true, codePrefix: true },
+    });
+    if (!type) throw new BadRequestException("No asset type is configured for managed devices");
+    return type;
+  }
+
+  private async syncTrackedAssetForDevice(
+    tx: Prisma.TransactionClient,
+    device: { id: string; computerName: string; formFactor: string | null },
+    linkedAssetId: string | null,
+    input: { model: string | null; serial: string | null; branch: string | null },
+  ) {
+    const modelName = input.model || device.computerName;
+    const serial = input.serial;
+    const branch = input.branch;
+    const defaultLocation = branch || "غير محدد";
+
+    const linkedAsset = linkedAssetId
+      ? await tx.trackedAsset.findUnique({
+          where: { id: linkedAssetId },
+          select: { id: true, modelName: true, manufacturerSerialNumber: true },
+        })
+      : null;
+
+    const serialMatches = serial
+      ? await tx.trackedAsset.findMany({
+          where: { manufacturerSerialNumber: serial },
+          select: { id: true, device: { select: { id: true } } },
+        })
+      : [];
+    const caseInsensitiveSerialMatches = serial && serialMatches.length === 0
+      ? await tx.trackedAsset.findMany({
+          where: { manufacturerSerialNumber: { equals: serial, mode: "insensitive" } },
+          select: { id: true, device: { select: { id: true } } },
+        })
+      : serialMatches;
+    const serialMatchSet = new Set(caseInsensitiveSerialMatches.map((asset) => asset.id));
+    const serialCandidates = [...serialMatchSet].map((id) => ({ id }));
+    const matchedAssetId = serialCandidates.length === 1 ? serialCandidates[0].id : null;
+
+    if (linkedAsset) {
+      await tx.trackedAsset.update({
+        where: { id: linkedAsset.id },
+        data: {
+          modelName,
+          manufacturerSerialNumber: serial ?? linkedAsset.manufacturerSerialNumber,
+        },
+      });
+      return;
+    }
+
+    if (serial && serialCandidates.length > 1) {
+      await tx.applicationLog.create({
+        data: {
+          level: "WARNING",
+          source: "BACKEND",
+          message: "Managed device asset link requires manual review",
+          details: {
+            deviceId: device.id,
+            computerName: device.computerName,
+            manufacturerSerialNumber: serial,
+            matchingAssetIds: serialCandidates.map((asset) => asset.id),
+          },
+        },
+      });
+      return;
+    }
+
+    if (matchedAssetId) {
+      const matchedAsset = caseInsensitiveSerialMatches.find((asset) => asset.id === matchedAssetId) ?? null;
+      if (matchedAsset?.device && matchedAsset.device.id !== device.id) {
+        await tx.device.update({
+          where: { id: matchedAsset.device.id },
+          data: { linkedAssetId: null },
+        });
+      }
+
+      await tx.device.update({
+        where: { id: device.id },
+        data: { linkedAssetId: matchedAssetId },
+      });
+      await tx.trackedAsset.update({
+        where: { id: matchedAssetId },
+        data: { modelName, manufacturerSerialNumber: serial },
+      });
+      return;
+    }
+
+    if (!serial || !["PC", "LAPTOP"].includes(device.formFactor ?? "")) return;
+
+    const type = await this.resolveManagedDeviceAssetType(tx, device.formFactor);
+    const counter = await tx.assetCodeCounter.upsert({
+      where: { type: type.id },
+      create: { type: type.id, lastNumber: 1 },
+      update: { lastNumber: { increment: 1 } },
+    });
+    const assetCode = `${type.codePrefix}-${String(counter.lastNumber).padStart(6, "0")}`;
+    const created = await tx.trackedAsset.create({
+      data: {
+        assetCode,
+        type: type.id,
+        modelName,
+        serialNumber: assetCode,
+        manufacturerSerialNumber: serial,
+        location: defaultLocation,
+        branch,
+        createdByName: "Windows Agent",
+        locationHistory: {
+          create: {
+            toLocation: defaultLocation,
+            toDepartment: null,
+            toEmployeeName: null,
+            toEmployeeEmail: null,
+            changedByName: "Windows Agent",
+          },
+        },
+      },
+      select: { id: true },
+    });
+    await tx.device.update({
+      where: { id: device.id },
+      data: { linkedAssetId: created.id },
+    });
   }
 
   private parseInstallDate(value?: string): Date | undefined {
@@ -226,6 +411,7 @@ export class InventoryService {
         ? { where: { name: { contains: softwareName, mode: "insensitive" as const } } }
         : true,
       owner: { select: { id: true, username: true, fullName: true } },
+      linkedAsset: { select: { id: true, assetCode: true } },
     } satisfies Prisma.DeviceInclude;
     const safeSkip = Number.isFinite(params.skip) ? params.skip! : 0;
     const safeTake = Number.isFinite(params.take) ? params.take! : 50;
@@ -344,6 +530,13 @@ export class InventoryService {
         data: { assignedEmail: email, ownerId },
         select: { id: true, assignedEmail: true, ownerId: true },
       });
+      if (device.assignedEmail !== email || device.ownerId !== ownerId) {
+        await transaction.deviceMovement.create({ data: {
+          deviceId, computerName: device.computerName, type: "ASSIGNMENT", source: "MANUAL",
+          previousOwnerId: device.ownerId, newOwnerId: ownerId,
+          previousEmail: device.assignedEmail, newEmail: email, actorId: actor.id,
+        } });
+      }
       await transaction.applicationLog.create({
         data: {
           userId: actor.id, level: "INFO", source: "BACKEND", message: "Device email assignment changed",
@@ -364,28 +557,29 @@ export class InventoryService {
     ownerId: string | null,
     displayName?: string,
   ) {
-    const [device, owner] = await Promise.all([
-      this.prisma.device.findUnique({
-        where: { id: deviceId },
-        select: { id: true, computerName: true, formFactor: true, domain: true, ownerId: true, assignedEmail: true },
-      }),
-      ownerId
-        ? this.prisma.adminAccount.findFirst({
+    return this.prisma.$transaction(async (transaction) => {
+      const devices = await transaction.$queryRaw<Array<{
+        id: string; computerName: string; formFactor: string | null;
+        ownerId: string | null; assignedEmail: string | null;
+      }>>`
+        SELECT "id", "computerName", "formFactor"::text, "ownerId", "assignedEmail"
+        FROM "Device" WHERE "id" = ${deviceId} FOR UPDATE
+      `;
+      const device = devices[0];
+      const owner = ownerId
+        ? await transaction.adminAccount.findFirst({
             where: {
               id: ownerId,
               role: UserRole.EMPLOYEE,
             },
             select: { id: true, username: true, fullName: true, branch: true },
           })
-        : Promise.resolve(null),
-    ]);
-    if (!device) throw new NotFoundException("Device not found");
-    if (!["LAPTOP", "PC"].includes(device.formFactor ?? "")) {
-      throw new BadRequestException("Only laptops and PCs can be assigned to an employee");
-    }
-    if (ownerId && !owner) throw new NotFoundException("Employee not found");
-
-    return this.prisma.$transaction(async (transaction) => {
+        : null;
+      if (!device) throw new NotFoundException("Device not found");
+      if (!["LAPTOP", "PC"].includes(device.formFactor ?? "")) {
+        throw new BadRequestException("Only laptops and PCs can be assigned to an employee");
+      }
+      if (ownerId && !owner) throw new NotFoundException("Employee not found");
       const email = owner && isEmail(owner.username.trim())
         ? owner.username.trim().toLowerCase()
         : null;
@@ -397,6 +591,13 @@ export class InventoryService {
           owner: { select: { id: true, username: true, fullName: true } },
         },
       });
+      if ((device.assignedEmail ?? null) !== email || (device.ownerId ?? null) !== ownerId) {
+        await transaction.deviceMovement.create({ data: {
+          deviceId, computerName: device.computerName, type: "ASSIGNMENT", source: "MANUAL",
+          previousOwnerId: device.ownerId ?? null, newOwnerId: ownerId,
+          previousEmail: device.assignedEmail ?? null, newEmail: email, actorId: actor.id,
+        } });
+      }
       if (owner && displayName?.trim()) {
         await transaction.cpanelAccount.updateMany({
           where: { username: owner.username },
@@ -569,40 +770,99 @@ export class InventoryService {
     });
   }
 
-  async listBranches() {
-    return this.prisma.branch.findMany({ orderBy: { name: "asc" } });
+  async listBranches(includeInactive = false) {
+    return this.prisma.branch.findMany({
+      where: includeInactive ? undefined : { isActive: true },
+      orderBy: { name: "asc" },
+      take: 500,
+    });
   }
 
   async createBranch(name: string) {
     const normalizedName = name.trim();
     if (!normalizedName) throw new BadRequestException("Branch name is required");
-    return this.prisma.branch.create({ data: { name: normalizedName } });
+    const key = this.branchKey(normalizedName);
+    try {
+      return await this.prisma.branch.create({
+        data: { name: normalizedName, normalizedName: key },
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+        const existing = await this.prisma.branch.findUnique({
+          where: { normalizedName: key },
+        });
+        if (existing && !existing.isActive) {
+          return this.prisma.branch.update({
+            where: { name: existing.name },
+            data: { isActive: true },
+          });
+        }
+        throw new BadRequestException("This branch already exists");
+      }
+      throw error;
+    }
+  }
+
+  async updateBranch(name: string, input: UpdateBranchDto) {
+    const current = await this.prisma.branch.findUnique({ where: { name } });
+    if (!current) throw new NotFoundException("Branch not found");
+    const nextName = input.name?.trim();
+    if (nextName && nextName !== name) {
+      const key = this.branchKey(nextName);
+      const existing = await this.prisma.branch.findUnique({ where: { normalizedName: key } });
+      if (existing?.isActive) throw new BadRequestException("This branch name already exists");
+      return this.prisma.$transaction(async (transaction) => {
+        const target = existing
+          ? await transaction.branch.update({
+            where: { name: existing.name },
+            data: { isActive: true },
+          })
+          : await transaction.branch.create({
+            data: { name: nextName, normalizedName: key },
+          });
+        await transaction.adminAccount.updateMany({
+          where: { branch: name },
+          data: { branch: target.name },
+        });
+        await transaction.$executeRaw`
+          UPDATE "AdminAccount"
+          SET "managedBranches" = array_replace("managedBranches", ${name}, ${target.name})
+          WHERE ${name} = ANY("managedBranches")
+        `;
+        await transaction.branchPattern.updateMany({
+          where: { branch: name },
+          data: { branch: target.name },
+        });
+        await transaction.trackedAsset.updateMany({
+          where: { branch: name },
+          data: { branch: target.name, location: target.name },
+        });
+        await transaction.branch.update({
+          where: { name },
+          data: { isActive: false },
+        });
+        return target;
+      });
+    }
+    return this.prisma.branch.update({
+      where: { name },
+      data: input.isActive === undefined ? {} : { isActive: input.isActive },
+    });
   }
 
   async deleteBranch(name: string) {
-    const branch = await this.prisma.branch.findUnique({ where: { name } });
-    if (!branch) throw new NotFoundException("Branch not found");
-    const [accounts, rules, tickets] = await Promise.all([
-      this.prisma.adminAccount.count({
-        where: {
-          OR: [{ branch: name }, { managedBranches: { has: name } }],
-        },
-      }),
-      this.prisma.branchPattern.count({ where: { branch: name } }),
-      this.prisma.ticket.count({ where: { branch: name } }),
-    ]);
-    if (accounts || rules || tickets) {
-      throw new BadRequestException("Branch is still in use by accounts, device rules, or tickets");
-    }
-    await this.prisma.branch.delete({ where: { name } });
-    return { name, status: "deleted" };
+    return this.updateBranch(name, { isActive: false });
   }
 
   async createBranchPattern(actorId: string, dto: BranchPatternDto) {
     const pattern = dto.pattern.trim();
     const branch = dto.branch.trim();
     if (!pattern || !branch) throw new BadRequestException("Pattern and branch are required");
-    if (!(await this.prisma.branch.findUnique({ where: { name: branch } }))) {
+    const configuredBranch = await this.prisma.branch.findUnique({
+      where: { name: branch },
+      select: { isActive: true },
+    });
+    if (!configuredBranch?.isActive) {
       throw new BadRequestException("Select a branch from the configured branch list");
     }
     return this.prisma.branchPattern.create({
@@ -629,12 +889,37 @@ export class InventoryService {
     return match?.branch ?? null;
   }
 
+  private branchKey(value: string) {
+    return value.trim().replace(/\s+/g, " ").toLocaleLowerCase("en-US");
+  }
+
   async deleteDevice(id: string) {
     const result = await this.prisma.device.deleteMany({ where: { id } });
     if (result.count === 0) {
       throw new NotFoundException(`Device ${id} was not found`);
     }
     return { id, status: "deleted" };
+  }
+
+  async listDeviceMovements(deviceId: string, cursor?: string, take?: string) {
+    const size = take === undefined ? 25 : Number(take);
+    if (!Number.isInteger(size) || size < 1 || size > 100) {
+      throw new BadRequestException("take must be an integer between 1 and 100");
+    }
+    if (cursor) {
+      const position = await this.prisma.deviceMovement.findUnique({
+        where: { id: cursor }, select: { deviceId: true },
+      });
+      if (!position || position.deviceId !== deviceId) throw new BadRequestException("Invalid movement cursor");
+    }
+    const rows = await this.prisma.deviceMovement.findMany({
+      where: { deviceId },
+      orderBy: [{ occurredAt: "desc" }, { id: "desc" }],
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      take: size + 1,
+    });
+    const data = rows.slice(0, size);
+    return { data, nextCursor: rows.length > size ? data[data.length - 1].id : null };
   }
 
   async addDeviceComponent(deviceId: string, dto: DeviceComponentDto) {
@@ -797,6 +1082,38 @@ export class InventoryService {
     return `${value.category} / ${value.name}`;
   }
 
+  async resolveDeviceBarcode(code: string) {
+    const normalized = code.trim().toUpperCase();
+    const match = /^DEV-([0-9]{6,10})$/i.exec(normalized);
+    const number = match ? Number(match[1]) : 0;
+    if (Number.isSafeInteger(number) && number >= 1 && number <= 2147483647 &&
+        `DEV-${String(number).padStart(6, "0")}` === normalized) {
+      const byNumber = await this.prisma.device.findUnique({
+        where: { barcodeNumber: number },
+        select: { id: true },
+      });
+      if (!byNumber) throw new NotFoundException("Device not found");
+      return byNumber;
+    }
+    if (normalized.startsWith("DEV-")) {
+      throw new BadRequestException("Invalid device barcode");
+    }
+    if (!/^[A-Z0-9]{2,10}-[0-9]{6,10}$/.test(normalized)) {
+      throw new BadRequestException("Invalid device barcode");
+    }
+    const asset = await this.prisma.trackedAsset.findUnique({
+      where: { assetCode: normalized },
+      select: { id: true },
+    });
+    if (!asset) throw new NotFoundException("Device not found");
+    const byAsset = await this.prisma.device.findFirst({
+      where: { linkedAssetId: asset.id },
+      select: { id: true },
+    });
+    if (!byAsset) throw new NotFoundException("Device not found");
+    return byAsset;
+  }
+
   async getDeviceDetail(id: string) {
     const device = await this.prisma.device.findUnique({
       where: { id },
@@ -807,6 +1124,7 @@ export class InventoryService {
         disks: true,
         software: true,
         owner: { select: { id: true, username: true, fullName: true } },
+        linkedAsset: { select: { id: true, assetCode: true } },
         gitConfig: true,
         components: { orderBy: [{ category: "asc" }, { name: "asc" }] },
         componentHistory: { orderBy: { changedAt: "desc" } },

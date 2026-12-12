@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { AssetTypeOption, assetsApi } from "../lib/api";
-import { PageHeader, Skeleton } from "../components/Ui";
+import { ConfirmDialog, PageHeader, Skeleton } from "../components/Ui";
 import { Pagination } from "../components/ui/Pagination";
 import { usePagination } from "../hooks/usePagination";
 import { useLanguage } from "../lib/locale";
@@ -21,6 +21,13 @@ export function AssetTypeSettings() {
   const [nameAr, setNameAr] = useState("");
   const [nameEn, setNameEn] = useState("");
   const [codePrefix, setCodePrefix] = useState("");
+  const [pendingDelete, setPendingDelete] = useState<AssetTypeOption | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingNameAr, setEditingNameAr] = useState("");
+  const [editingNameEn, setEditingNameEn] = useState("");
+  const [editingCodePrefix, setEditingCodePrefix] = useState("");
+  const [updating, setUpdating] = useState(false);
   const pages = usePagination(assetTypeOptions, {
     storageKey: "settings-asset-types",
     defaultSize: 10,
@@ -76,6 +83,58 @@ export function AssetTypeSettings() {
         : localize(isEnglish, "تعذر إضافة نوع الأصل. تحقق من نشر تحديث قاعدة البيانات وحاول مرة أخرى.", "Unable to add the asset type. Confirm the database update was deployed and try again."));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const deleteAssetType = async () => {
+    if (!pendingDelete) return;
+    setDeleting(true);
+    setError("");
+    setSuccess("");
+    try {
+      const { data } = await assetsApi.updateType(pendingDelete.id, { isActive: false });
+      setAssetTypeOptions((current) => current.map((option) => option.id === data.id ? data : option));
+      setSuccess(localize(isEnglish, "تم تعطيل نوع الأصل مع الاحتفاظ به في السجلات السابقة.", "Asset type deactivated and retained in historical records."));
+    } catch (err) {
+      setError(localize(isEnglish, "تعذر تعطيل نوع الأصل.", "Unable to deactivate the asset type."));
+    } finally {
+      setDeleting(false);
+      setPendingDelete(null);
+    }
+  };
+
+  const saveEdit = async (option: AssetTypeOption) => {
+    setUpdating(true);
+    setError("");
+    setSuccess("");
+    try {
+      const { data } = await assetsApi.updateType(option.id, {
+        nameAr: editingNameAr,
+        nameEn: editingNameEn,
+        codePrefix: editingCodePrefix,
+      });
+      setAssetTypeOptions((current) => current.map((item) => item.id === data.id ? data : item));
+      setEditingId(null);
+      setSuccess(localize(isEnglish, "تم تحديث نوع الأصل.", "Asset type updated."));
+    } catch (requestError) {
+      const status = (requestError as { response?: { status?: number } }).response?.status;
+      setError(status === 400
+        ? localize(isEnglish, "الاسم أو بادئة الكود مستخدمة بالفعل أو أن البيانات غير صحيحة.", "The name or code prefix already exists, or the information is invalid.")
+        : localize(isEnglish, "تعذر تعديل نوع الأصل.", "Unable to update the asset type."));
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  const activateType = async (option: AssetTypeOption) => {
+    setError("");
+    setSuccess("");
+    try {
+      const { data } = await assetsApi.updateType(option.id, { isActive: true });
+      setAssetTypeOptions((current) => current.map((item) => item.id === data.id ? data : item));
+      setSuccess(localize(isEnglish, "تم تفعيل نوع الأصل.", "Asset type activated."));
+    } catch {
+      setError(localize(isEnglish, "تعذر تفعيل نوع الأصل.", "Unable to activate the asset type."));
     }
   };
 
@@ -179,18 +238,53 @@ export function AssetTypeSettings() {
               <tr>
                 <th scope="col" className="px-4 py-3">{localize(isEnglish, "النوع", "Type")}</th>
                 <th scope="col" className="px-4 py-3">{localize(isEnglish, "بادئة الكود", "Code prefix")}</th>
+                <th scope="col" className="px-4 py-3">{localize(isEnglish, "الحالة", "Status")}</th>
+                <th scope="col" className="px-4 py-3"><span className="sr-only">{localize(isEnglish, "إجراءات", "Actions")}</span></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {pages.pageItems.map((option) => (
                 <tr key={option.id}>
                   <td className="px-4 py-3">
-                    {isEnglish ? option.nameEn : option.nameAr}
-                    <span className="ms-2 text-slate-500">
-                      {isEnglish ? option.nameAr : option.nameEn}
+                    {editingId === option.id ? (
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <input value={editingNameAr} onChange={(event) => setEditingNameAr(event.target.value)} aria-label={localize(isEnglish, "الاسم بالعربية", "Arabic name")} maxLength={80} className="min-h-10 rounded-lg border border-slate-300 px-3 text-start" />
+                        <input value={editingNameEn} onChange={(event) => setEditingNameEn(event.target.value)} aria-label={localize(isEnglish, "الاسم بالإنجليزية", "English name")} maxLength={80} className="min-h-10 rounded-lg border border-slate-300 px-3 text-start" />
+                      </div>
+                    ) : (
+                      <>
+                        {isEnglish ? option.nameEn : option.nameAr}
+                        <span className="ms-2 text-slate-500">{isEnglish ? option.nameAr : option.nameEn}</span>
+                      </>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 font-mono" dir="ltr">
+                    {editingId === option.id ? (
+                      <input value={editingCodePrefix} onChange={(event) => setEditingCodePrefix(event.target.value.toUpperCase())} aria-label={localize(isEnglish, "بادئة الكود", "Code prefix")} minLength={2} maxLength={10} pattern="[A-Za-z0-9]{2,10}" className="min-h-10 w-24 rounded-lg border border-slate-300 px-2 font-mono" />
+                    ) : option.codePrefix}
+                  </td>
+                  <td className="px-4 py-3">
+                    <span className={option.isActive ? "rounded-full bg-green-50 px-2 py-1 text-xs font-semibold text-green-800" : "rounded-full bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-600"}>
+                      {option.isActive ? localize(isEnglish, "نشط", "Active") : localize(isEnglish, "معطل", "Inactive")}
                     </span>
                   </td>
-                  <td className="px-4 py-3 font-mono" dir="ltr">{option.codePrefix}</td>
+                  <td className="px-4 py-3 text-end">
+                    {editingId === option.id ? (
+                      <div className="flex flex-wrap justify-end gap-2">
+                        <button type="button" disabled={updating || !editingNameAr.trim() || !editingNameEn.trim() || editingCodePrefix.length < 2} onClick={() => void saveEdit(option)} className="rounded-lg bg-blue-700 px-3 py-1 text-sm font-semibold text-white disabled:opacity-60">{localize(isEnglish, "حفظ", "Save")}</button>
+                        <button type="button" disabled={updating} onClick={() => setEditingId(null)} className="rounded-lg border border-slate-300 px-3 py-1 text-sm">{localize(isEnglish, "إلغاء", "Cancel")}</button>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap justify-end gap-2">
+                        <button type="button" onClick={() => { setEditingId(option.id); setEditingNameAr(option.nameAr); setEditingNameEn(option.nameEn); setEditingCodePrefix(option.codePrefix); }} className="rounded-lg border border-slate-300 px-3 py-1 text-sm font-semibold hover:bg-slate-50">{localize(isEnglish, "تعديل", "Edit")}</button>
+                        {option.isActive ? (
+                          <button type="button" onClick={() => setPendingDelete(option)} className="rounded-lg border border-amber-200 px-3 py-1 text-sm font-semibold text-amber-800 hover:bg-amber-50">{localize(isEnglish, "تعطيل", "Deactivate")}</button>
+                        ) : (
+                          <button type="button" onClick={() => void activateType(option)} className="rounded-lg border border-green-200 px-3 py-1 text-sm font-semibold text-green-800 hover:bg-green-50">{localize(isEnglish, "تفعيل", "Activate")}</button>
+                        )}
+                      </div>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -204,6 +298,15 @@ export function AssetTypeSettings() {
           </div>
         )
       )}
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title={localize(isEnglish, "تعطيل نوع الأصل", "Deactivate asset type")}
+        description={localize(isEnglish, `سيُمنع اختيار النوع «${pendingDelete?.nameAr ?? ""}» للأصول الجديدة، مع الاحتفاظ بالأصول والسجلات السابقة.`, `“${pendingDelete?.nameEn ?? ""}” will be unavailable for new assets while existing records remain unchanged.`)}
+        confirmLabel={localize(isEnglish, "تعطيل", "Deactivate")}
+        busy={deleting}
+        onConfirm={() => void deleteAssetType()}
+        onCancel={() => setPendingDelete(null)}
+      />
     </section>
   );
 }

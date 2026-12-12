@@ -9,6 +9,8 @@ import {
   Post,
   Query,
   Req,
+  Header,
+  StreamableFile,
   UploadedFile,
   UploadedFiles,
   UseInterceptors,
@@ -27,7 +29,15 @@ import { CreateAssetMaintenanceDto } from "./dto/create-asset-maintenance.dto";
 import { AssetMaintenanceReportQueryDto } from "./dto/asset-maintenance-report-query.dto";
 import { UpdateAssetMaintenanceDto } from "./dto/update-asset-maintenance.dto";
 import { UpdateAssetAssignmentDto } from "./dto/update-asset-assignment.dto";
+import { RetireAssetDto } from "./dto/retire-asset.dto";
 import { CreateAssetTypeOptionDto } from "./dto/create-asset-type-option.dto";
+import { UpdateAssetTypeOptionDto } from "./dto/update-asset-type-option.dto";
+import { CreateMaintenanceCatalogItemDto } from "./dto/create-maintenance-catalog-item.dto";
+import { UpdateMaintenanceCatalogItemDto } from "./dto/update-maintenance-catalog-item.dto";
+import { MaintenanceCatalogQueryDto } from "./dto/maintenance-catalog-query.dto";
+import { AssetMaintenanceHistoryQueryDto } from "./dto/asset-maintenance-history-query.dto";
+import { AssetMaintenanceLogQueryDto } from "./dto/asset-maintenance-log-query.dto";
+import { AssetMaintenanceLogService } from "./asset-maintenance-log.service";
 
 interface AuthenticatedRequest extends Request {
   user?: AuthenticatedUser;
@@ -38,7 +48,10 @@ interface AuthenticatedRequest extends Request {
 @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
 @Controller("assets")
 export class AssetsController {
-  constructor(private readonly assetsService: AssetsService) {}
+  constructor(
+    private readonly assetsService: AssetsService,
+    private readonly maintenanceLog: AssetMaintenanceLogService,
+  ) {}
 
   @Get()
   list(@Query("search") search?: string) {
@@ -50,9 +63,39 @@ export class AssetsController {
     return this.assetsService.maintenanceTimeline(search);
   }
 
+  @Get("maintenance-log")
+  maintenanceLogList(@Query() query: AssetMaintenanceLogQueryDto) {
+    return this.maintenanceLog.list(query);
+  }
+
+  @Get("maintenance-log/export.csv")
+  @Header("Content-Type", "text/csv; charset=utf-8")
+  @Header("Content-Disposition", 'attachment; filename="maintenance-log.csv"')
+  exportMaintenanceLog(@Query() query: AssetMaintenanceLogQueryDto) {
+    return new StreamableFile(this.maintenanceLog.exportCsv(query));
+  }
+
   @Get("maintenance/report")
   maintenanceReport(@Query() query: AssetMaintenanceReportQueryDto) {
     return this.assetsService.maintenanceReport(query.search, query.skip, query.take);
+  }
+
+  @Get("maintenance-items")
+  maintenanceCatalog(@Query() query: MaintenanceCatalogQueryDto) {
+    return this.assetsService.maintenanceCatalog(query);
+  }
+
+  @Post("maintenance-items")
+  createMaintenanceCatalogItem(@Body() dto: CreateMaintenanceCatalogItemDto) {
+    return this.assetsService.createMaintenanceCatalogItem(dto);
+  }
+
+  @Patch("maintenance-items/:itemId")
+  updateMaintenanceCatalogItem(
+    @Param("itemId") itemId: string,
+    @Body() dto: UpdateMaintenanceCatalogItemDto,
+  ) {
+    return this.assetsService.updateMaintenanceCatalogItem(itemId, dto);
   }
 
   @Get("report")
@@ -75,9 +118,19 @@ export class AssetsController {
     return this.assetsService.createAssetType(dto);
   }
 
+  @Patch("types/:id")
+  updateAssetType(@Param("id") id: string, @Body() dto: UpdateAssetTypeOptionDto) {
+    return this.assetsService.updateAssetType(id, dto);
+  }
+
+  @Delete("types/:id")
+  deleteAssetType(@Param("id") id: string) {
+    return this.assetsService.deleteAssetType(id);
+  }
+
   @Get("branches")
-  branches() {
-    return this.assetsService.branches();
+  branches(@Query("includeInactive") includeInactive?: string) {
+    return this.assetsService.branches(includeInactive === "true");
   }
 
   @Post()
@@ -89,6 +142,14 @@ export class AssetsController {
     return this.assetsService.create(request.user, dto);
   }
 
+  @Get(":id/maintenance-costs")
+  maintenanceCostHistory(
+    @Param("id") id: string,
+    @Query() query: AssetMaintenanceHistoryQueryDto,
+  ) {
+    return this.assetsService.maintenanceCostHistory(id, query);
+  }
+
   @Get(":id")
   detail(@Param("id") id: string) {
     return this.assetsService.detail(id);
@@ -97,6 +158,17 @@ export class AssetsController {
   @Delete(":id")
   delete(@Param("id") id: string) {
     return this.assetsService.delete(id);
+  }
+
+  @Post(":id/retire")
+  retire(@Req() request: AuthenticatedRequest, @Param("id") id: string, @Body() dto: RetireAssetDto) {
+    if (!request.user) throw new BadRequestException("Authentication required");
+    return this.assetsService.retire(id, request.user, dto);
+  }
+
+  @Post(":id/restore")
+  restore(@Param("id") id: string) {
+    return this.assetsService.restore(id);
   }
 
   @Patch(":id/location")

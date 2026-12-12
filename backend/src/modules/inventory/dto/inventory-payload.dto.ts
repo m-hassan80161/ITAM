@@ -53,6 +53,9 @@ export class GitConfigDto {
 
 export class InventoryPayloadDto {
   @IsString() computerName: string;
+  @IsOptional() @IsString() computerManufacturer?: string;
+  @IsOptional() @IsString() computerModel?: string;
+  @IsOptional() @IsString() computerSerialNumber?: string;
   @IsOptional() @IsString() loggedInUser?: string;
   @IsOptional() @IsString() osName?: string;
   @IsOptional() @IsString() osVersion?: string;

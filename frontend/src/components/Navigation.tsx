@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
-import { BookOpen, ChevronDown, LayoutDashboard, LogOut, Menu, Settings as SettingsIcon, Ticket as TicketIcon, X } from "lucide-react";
+import { BarChart3, BookOpen, ChevronDown, LayoutDashboard, LogOut, Menu, Settings as SettingsIcon, Ticket as TicketIcon, X } from "lucide-react";
 import { AppUser } from "../lib/api";
 import { useLanguage } from "../lib/locale";
 
@@ -118,6 +118,12 @@ export function Navigation({
           )}
 
           {(isAdmin || canMonitor) && (
+            <NavLink to="/reports" onClick={closeMobileMenu} className={navLinkClass}>
+              <BarChart3 className="h-4 w-4 shrink-0" /> {isEnglish ? "Reports Center" : "مركز التقارير"}
+            </NavLink>
+          )}
+
+          {(isAdmin || canMonitor) && (
             <NavLink to="/knowledge-base" onClick={closeMobileMenu} className={navLinkClass}>
               <BookOpen className="h-4 w-4 shrink-0" /> {isEnglish ? "Knowledge base" : "قاعدة المعرفة"}
             </NavLink>
@@ -139,7 +145,7 @@ export function Navigation({
               <p className="px-3 pb-1 text-xs font-semibold uppercase tracking-wide text-blue-300">{isEnglish ? "Assets" : "الأصول"}</p>
               <NavLink to="/assets" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "Asset register" : "سجل الأصول"}</NavLink>
               <NavLink to="/assets/maintenance" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "Maintenance & movements" : "الصيانات والتحركات"}</NavLink>
-              <NavLink to="/assets/report" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "Asset, ticket, and device reports" : "تقارير الأصول والتذاكر والأجهزة"}</NavLink>
+              <NavLink to="/assets/maintenance/log" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "Maintenance log" : "سجل الصيانات"}</NavLink>
               <NavLink to="/agents" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "Windows Agents" : "أجهزة Agent ويندوز"}</NavLink>
               <NavLink to="/agent-updates" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "Agent updates" : "تحديثات Agent"}</NavLink>
               <NavLink to="/devices" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "Device inventory" : "جرد الأجهزة الآلي"}</NavLink>
@@ -162,6 +168,11 @@ export function Navigation({
                 <div className="space-y-1 border-r border-blue-800 pr-2">
                   <NavLink to="/settings" onClick={() => { setSettingsMenuOpen(false); closeMobileMenu(); }} className={navLinkClass}>{isEnglish ? "Account settings" : "إعدادات الحساب"}</NavLink>
                   {isAdmin && (
+                    <NavLink to="/settings/lists" onClick={() => { setSettingsMenuOpen(false); closeMobileMenu(); }} className={navLinkClass}>
+                      {isEnglish ? "Lists & rules" : "القوائم والقواعد"}
+                    </NavLink>
+                  )}
+                  {isAdmin && (
                     <NavLink to="/settings/asset-types" onClick={() => { setSettingsMenuOpen(false); closeMobileMenu(); }} className={navLinkClass}>
                       {isEnglish ? "Asset types" : "أنواع الأصول"}
                     </NavLink>
@@ -178,11 +189,7 @@ export function Navigation({
                     <>
                       <NavLink to="/devices/branch-rules" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "Branches & device rules" : "الفروع وقواعد الأجهزة"}</NavLink>
                       <NavLink to="/users" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "User accounts" : "الحسابات"}</NavLink>
-                      <NavLink to="/manager/logs" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "System logs" : "سجلات النظام"}</NavLink>
                     </>
-                  )}
-                  {canMonitor && user.role !== "SUPER_ADMIN" && (
-                    <NavLink to="/manager/logs" onClick={closeMobileMenu} className={navLinkClass}>{isEnglish ? "System logs" : "سجلات النظام"}</NavLink>
                   )}
                 </div>
               )}

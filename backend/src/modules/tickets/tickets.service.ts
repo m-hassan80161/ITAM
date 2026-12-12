@@ -6,6 +6,8 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import {
+  RemoteSupportType,
+  LookupKind,
   TicketPriority,
   TicketStatus,
   UserRole,
@@ -14,6 +16,10 @@ import {
 import { PrismaService } from "../../common/prisma/prisma.service";
 import { AuthenticatedUser } from "../auth/authenticated-user";
 import { LogsService } from "../logs/logs.service";
+import { SlaService } from "./sla/sla.service";
+import { isReopenTransition } from "./sla/sla.utils";
+import { TicketResolutionMetricsService } from "./analytics/ticket-resolution-metrics.service";
+import { calculateTicketResolution, summarizeResolutionDurations } from "./analytics/resolution-metrics.utils";
 import { AssignTicketDto } from "./dto/assign-ticket.dto";
 import { CommentDto } from "./dto/comment.dto";
 import { CreateTicketDto } from "./dto/create-ticket.dto";
@@ -47,18 +53,69 @@ export class TicketsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly logsService: LogsService,
+    private readonly sla: SlaService,
+    private readonly resolutionMetrics: TicketResolutionMetricsService,
   ) {}
+
+  private markFirstResponse(ticketId: string) {
+    return this.prisma.ticket.updateMany({
+      where: { id: ticketId, firstRespondedAt: null },
+      data: { firstRespondedAt: new Date() },
+    });
+  }
+
+  private isSupportActor(actor: AuthenticatedUser) {
+    return actor.role !== UserRole.EMPLOYEE;
+  }
+
+  private resolveRemoteSupport(dto: CreateTicketDto) {
+    const methods = dto.remoteSupportMethods ? [...dto.remoteSupportMethods] : [];
+    const vncId = dto.vncId?.trim() || undefined;
+    const anydeskId = dto.anydeskId?.trim() || undefined;
+    if (methods.length === 0) {
+      // Legacy single-method payload.
+      if (Boolean(dto.remoteSupportType) !== Boolean(dto.remoteSupportId?.trim())) {
+        if (dto.remoteSupportType !== RemoteSupportType.ON_LOCATION) {
+          throw new BadRequestException("Choose a remote support type and provide its ID together");
+        }
+      }
+      return {
+        type: dto.remoteSupportType,
+        id: dto.remoteSupportId?.trim(),
+        methods: dto.remoteSupportType ? [dto.remoteSupportType] : [],
+        vncId: dto.remoteSupportType === RemoteSupportType.VNC ? dto.remoteSupportId?.trim() : undefined,
+        anydeskId: dto.remoteSupportType === RemoteSupportType.ANYDESK ? dto.remoteSupportId?.trim() : undefined,
+      };
+    }
+    if (methods.includes(RemoteSupportType.VNC) !== Boolean(vncId)) {
+      throw new BadRequestException("Provide the VNC ID when VNC is selected");
+    }
+    if (methods.includes(RemoteSupportType.ANYDESK) !== Boolean(anydeskId)) {
+      throw new BadRequestException("Provide the AnyDesk ID when AnyDesk is selected");
+    }
+    const primary = methods.includes(RemoteSupportType.VNC)
+      ? RemoteSupportType.VNC
+      : methods.includes(RemoteSupportType.ANYDESK)
+        ? RemoteSupportType.ANYDESK
+        : RemoteSupportType.ON_LOCATION;
+    return {
+      type: primary,
+      id: primary === RemoteSupportType.VNC ? vncId : primary === RemoteSupportType.ANYDESK ? anydeskId : undefined,
+      methods,
+      vncId,
+      anydeskId,
+    };
+  }
 
   async createTicket(actor: AuthenticatedUser, dto: CreateTicketDto) {
     const branch = this.resolveCreateBranch(actor, dto.branch);
     const branchExists = await this.prisma.branch.findUnique({
       where: { name: branch },
-      select: { name: true },
+      select: { name: true, isActive: true },
     });
-    if (!branchExists) throw new BadRequestException("Choose an existing branch");
-    if (Boolean(dto.remoteSupportType) !== Boolean(dto.remoteSupportId?.trim())) {
-      throw new BadRequestException("Choose a remote support type and provide its ID together");
-    }
+    if (!branchExists?.isActive) throw new BadRequestException("Choose an active branch");
+    await this.requireActiveDepartment(dto.departmentId);
+    const remote = this.resolveRemoteSupport(dto);
     const supportCallTicket =
       (actor.role === UserRole.ADMIN || actor.role === UserRole.SUPER_ADMIN) &&
       Boolean(dto.requesterName?.trim());
@@ -113,8 +170,12 @@ export class TicketsService {
       where: { role: UserRole.MANAGER, isActive: true, managedBranches: { has: branch } },
       select: { id: true },
     });
+    const createdAtValue = dto.createdAt ? new Date(dto.createdAt) : new Date();
+    const slaDates = await this.sla.dueDates(dto.priority ?? TicketPriority.MEDIUM, createdAtValue);
     const ticket = await this.prisma.ticket.create({
       data: {
+        ...slaDates,
+        statusHistory: { create: { toStatus: TicketStatus.OPEN, changedById: actor.id, changedByName: actor.fullName, changedAt: createdAtValue } },
         title: dto.title.trim(),
         description: dto.description.trim(),
         category: dto.category,
@@ -130,8 +191,11 @@ export class TicketsService {
         branch,
         originBranch: branch,
         departmentId: dto.departmentId?.trim(),
-        remoteSupportType: dto.remoteSupportType,
-        remoteSupportId: dto.remoteSupportId?.trim(),
+        remoteSupportType: remote.type,
+        remoteSupportId: remote.id,
+        remoteSupportMethods: remote.methods,
+        vncId: remote.vncId,
+        anydeskId: remote.anydeskId,
         managerId: manager?.id,
         ...(supportCallTicket
           ? {
@@ -139,9 +203,10 @@ export class TicketsService {
               assignedAdminName: actor.fullName,
               assignedAdminUsername: actor.username,
               assignedAt: new Date(),
+              firstRespondedAt: new Date(),
             }
           : {}),
-        ...(dto.createdAt ? { createdAt: new Date(dto.createdAt) } : {}),
+        ...(dto.createdAt ? { createdAt: createdAtValue } : {}),
       },
       include: ticketInclude,
     });
@@ -241,6 +306,7 @@ export class TicketsService {
         content,
       },
     });
+    await this.markFirstResponse(ticketId);
     await this.recordOperation(actor, "Ticket progress updated", {
       ticketId,
       progressUpdateId: update.id,
@@ -318,7 +384,10 @@ export class TicketsService {
       dto.remoteSupportType === undefined ? ticket.remoteSupportType : dto.remoteSupportType;
     const remoteSupportId =
       dto.remoteSupportId === undefined ? ticket.remoteSupportId : dto.remoteSupportId?.trim();
-    if (Boolean(remoteSupportType) !== Boolean(remoteSupportId)) {
+    if (
+      remoteSupportType !== RemoteSupportType.ON_LOCATION &&
+      Boolean(remoteSupportType) !== Boolean(remoteSupportId)
+    ) {
       throw new BadRequestException("Choose a remote support type and provide its ID together");
     }
     const isRequester = actor.role === UserRole.EMPLOYEE && ticket.requesterId === actor.id;
@@ -339,14 +408,59 @@ export class TicketsService {
       dto.status !== undefined &&
       ticket.status === TicketStatus.WAITING_USER &&
       dto.status !== TicketStatus.WAITING_USER;
+    const reopened = dto.status !== undefined && isReopenTransition(ticket.status, dto.status);
+    const waitingDeltaMs =
+      leavingWaitingUser && ticket.waitingUserStartedAt
+        ? Math.max(0, Date.now() - ticket.waitingUserStartedAt.getTime())
+        : 0;
+    const nextPriority = dto.priority ?? ticket.priority;
+    let slaData: Record<string, unknown> = {};
+    if (reopened) {
+      const fresh = await this.sla.dueDates(nextPriority, new Date());
+      slaData = { slaPolicyId: fresh.slaPolicyId, resolutionDueAt: fresh.resolutionDueAt };
+    } else if (dto.priority !== undefined && dto.priority !== ticket.priority || dto.createdAt) {
+      const base = dto.createdAt ? new Date(dto.createdAt) : ticket.createdAt;
+      const total = ticket.waitingUserDurationMs + waitingDeltaMs;
+      const recomputed = await this.sla.dueDates(nextPriority, base, total);
+      const reopenWindow = ticket.lastReopenedAt
+        ? await this.sla.dueDates(nextPriority, ticket.lastReopenedAt, 0)
+        : undefined;
+      slaData = { ...recomputed, ...(reopenWindow ? { resolutionDueAt: reopenWindow.resolutionDueAt } : {}) };
+    } else if (waitingDeltaMs > 0 && ticket.resolutionDueAt) {
+      slaData = { resolutionDueAt: new Date(ticket.resolutionDueAt.getTime() + waitingDeltaMs) };
+    }
     const updated = await this.prisma.ticket.update({
       where: { id: ticketId },
       data: {
+        ...slaData,
+        ...(statusChangedAt
+          ? {
+              statusHistory: {
+                create: {
+                  fromStatus: ticket.status,
+                  toStatus: dto.status!,
+                  changedById: actor.id,
+                  changedByName: actor.fullName,
+                  changedAt: statusChangedAt,
+                  isReopen: reopened,
+                },
+              },
+              ...(this.isSupportActor(actor) && !ticket.firstRespondedAt ? { firstRespondedAt: statusChangedAt } : {}),
+            }
+          : {}),
+        ...(reopened ? { reopenCount: { increment: 1 }, lastReopenedAt: statusChangedAt } : {}),
         title: dto.title?.trim(),
         description: dto.description?.trim(),
         category: dto.category,
         remoteSupportType: dto.remoteSupportType,
-        remoteSupportId: dto.remoteSupportId?.trim(),
+        remoteSupportId: dto.remoteSupportId === null ? null : dto.remoteSupportId?.trim(),
+        ...(dto.remoteSupportType !== undefined
+          ? {
+              remoteSupportMethods: dto.remoteSupportType ? [dto.remoteSupportType] : [],
+              vncId: dto.remoteSupportType === RemoteSupportType.VNC ? remoteSupportId : null,
+              anydeskId: dto.remoteSupportType === RemoteSupportType.ANYDESK ? remoteSupportId : null,
+            }
+          : {}),
         priority: dto.priority,
         status: dto.status,
         ...(dto.createdAt ? { createdAt: new Date(dto.createdAt) } : {}),
@@ -370,9 +484,9 @@ export class TicketsService {
             : undefined,
         resolvedAt:
           dto.status === TicketStatus.RESOLVED
-            ? new Date()
+            ? statusChangedAt ?? new Date()
             : dto.status === TicketStatus.CLOSED
-              ? ticket.resolvedAt ?? new Date()
+              ? ticket.resolvedAt ?? statusChangedAt ?? new Date()
               : dto.status
               ? null
               : undefined,
@@ -422,6 +536,19 @@ export class TicketsService {
       where: { id: ticketId },
       data: {
         status: TicketStatus.CLOSED,
+        ...(ticket.status !== TicketStatus.CLOSED
+          ? {
+              statusHistory: {
+                create: {
+                  fromStatus: ticket.status,
+                  toStatus: TicketStatus.CLOSED,
+                  changedById: actor.id,
+                  changedByName: actor.fullName,
+                  changedAt: closedAt,
+                },
+              },
+            }
+          : {}),
         closedAt: ticket.closedAt ?? closedAt,
         waitingUserDurationMs:
           ticket.status === TicketStatus.WAITING_USER && ticket.waitingUserStartedAt
@@ -430,7 +557,7 @@ export class TicketsService {
             : undefined,
         waitingUserStartedAt:
           ticket.status === TicketStatus.WAITING_USER ? null : undefined,
-        resolvedAt: ticket.resolvedAt ?? new Date(),
+        resolvedAt: ticket.resolvedAt ?? closedAt,
         resolvedById:
           ticket.resolvedById ??
           (actor.role === UserRole.ADMIN ||
@@ -557,17 +684,32 @@ export class TicketsService {
     ) {
       throw new ConflictException("Only unassigned open tickets can be claimed");
     }
+    const assignedAt = new Date();
     const assigned = await this.prisma.ticket.update({
       where: { id: ticketId },
       data: {
         assignedAdminId: assignee.id,
         assignedAdminName: assignee.fullName,
         assignedAdminUsername: assignee.username,
-        assignedAt: ticket.assignedAt ?? new Date(),
+        assignedAt: ticket.assignedAt ?? assignedAt,
         ...(actor.role === UserRole.ADMIN
           ? { branch: assignee.branch }
           : {}),
         status: ticket.status === TicketStatus.OPEN ? TicketStatus.IN_PROGRESS : undefined,
+        ...(ticket.firstRespondedAt ? {} : { firstRespondedAt: new Date() }),
+        ...(ticket.status === TicketStatus.OPEN
+          ? {
+              statusHistory: {
+                create: {
+                  fromStatus: TicketStatus.OPEN,
+                  toStatus: TicketStatus.IN_PROGRESS,
+                  changedById: actor.id,
+                  changedByName: actor.fullName,
+                  changedAt: assignedAt,
+                },
+              },
+            }
+          : {}),
       },
       include: ticketInclude,
     });
@@ -685,11 +827,12 @@ export class TicketsService {
       throw new ConflictException("Transfer request has already been answered");
     }
     await this.prisma.$transaction(async (transaction) => {
+      const respondedAt = new Date();
       const changed = await transaction.ticketTransferRequest.updateMany({
         where: { id: requestId, targetAdminId: actor.id, status: "PENDING" },
         data: {
           status: approve ? "APPROVED" : "REJECTED",
-          respondedAt: new Date(),
+          respondedAt,
         },
       });
       if (!changed.count) throw new ConflictException("Transfer request has already been answered");
@@ -701,12 +844,25 @@ export class TicketsService {
             assignedAdminId: actor.id,
             assignedAdminName: actor.fullName,
             assignedAdminUsername: actor.username,
-            assignedAt: new Date(),
+            assignedAt: respondedAt,
             branch: actor.branch,
             status:
               transfer.ticket.status === TicketStatus.OPEN
                 ? TicketStatus.IN_PROGRESS
                 : undefined,
+            ...(transfer.ticket.status === TicketStatus.OPEN
+              ? {
+                  statusHistory: {
+                    create: {
+                      fromStatus: TicketStatus.OPEN,
+                      toStatus: TicketStatus.IN_PROGRESS,
+                      changedById: actor.id,
+                      changedByName: actor.fullName,
+                      changedAt: respondedAt,
+                    },
+                  },
+                }
+              : {}),
           },
         });
       }
@@ -744,6 +900,7 @@ export class TicketsService {
         author: { select: { id: true, username: true, fullName: true, role: true } },
       },
     });
+    if (this.isSupportActor(actor)) await this.markFirstResponse(ticketId);
     await this.recordOperation(actor, "Ticket comment added", { ticketId });
     return comment;
   }
@@ -805,6 +962,19 @@ export class TicketsService {
     this.assertManager(actor);
     this.assertPersonalHistoryRole(actor, query);
     const where = this.withFilters(this.managerTicketWhere(), query, actor);
+    const resolutionMetricsPromise = this.resolutionMetrics.summarize({
+      from: query.from,
+      to: query.to,
+      ...(!query.personalHistory && query.branch ? { branch: query.branch } : {}),
+      assignedAdminId: query.assignedAdminId,
+      category: query.category,
+      priority: query.priority,
+      ...(query.status && query.status !== TicketStatus.CLOSED
+        ? { status: query.status }
+        : {}),
+      closed: query.closed,
+      ...(query.personalHistory ? { resolvedById: actor.id } : {}),
+    });
     const monthlyConditions: Prisma.Sql[] = [];
     if (query.branch) monthlyConditions.push(Prisma.sql`"branch" = ${query.branch}`);
     if (query.assignedAdminId) {
@@ -908,9 +1078,15 @@ export class TicketsService {
             resolvedAt: true,
             resolvedById: true,
             assignedAdminId: true,
+            waitingUserDurationMs: true,
+            statusHistory: {
+              select: { toStatus: true, changedAt: true, isBackfill: true },
+              orderBy: [{ changedAt: "asc" }, { id: "asc" }],
+            },
           },
         }),
       ]);
+    const resolutionMetrics = await resolutionMetricsPromise;
     const repeatedProblems = new Map<
       string,
       { title: string; category: string; total: number }
@@ -996,14 +1172,16 @@ export class TicketsService {
       if (!admin.branch) continue;
       adminsByBranch.set(admin.branch, [...(adminsByBranch.get(admin.branch) ?? []), admin]);
     }
-    const resolutionMinutes = (ticket: (typeof solvedTickets)[number]) =>
-      Math.max(0, ((ticket.resolvedAt ?? ticket.updatedAt).getTime() - ticket.createdAt.getTime()) / 60000);
-    const averageResolutionMinutes = solvedTickets.length
-      ? Math.round(
-          solvedTickets.reduce((sum, ticket) => sum + resolutionMinutes(ticket), 0) /
-            solvedTickets.length,
-        )
-      : null;
+    const resolutionByTicket = new Map(
+      solvedTickets.map((ticket) => [
+        ticket.id,
+        calculateTicketResolution({
+          ...ticket,
+          statusHistory: ticket.statusHistory,
+        }),
+      ]),
+    );
+    const averageResolutionMinutes = resolutionMetrics.net.averageMinutes;
     const adminPerformance = admins.map((admin) => {
       const resolvedForAdmin = solvedTickets.filter(
         (ticket) => {
@@ -1017,19 +1195,21 @@ export class TicketsService {
           return branchAdmins.length === 1 && branchAdmins[0].id === admin.id;
         },
       );
-      const averageResolutionMinutes = resolvedForAdmin.length
-        ? Math.round(
-            resolvedForAdmin.reduce(
-              (sum, ticket) => sum + resolutionMinutes(ticket),
-              0,
-            ) / resolvedForAdmin.length,
-          )
-        : null;
+      const durationRecords = resolvedForAdmin.flatMap((ticket) => {
+        const result = resolutionByTicket.get(ticket.id);
+        return result?.kind === "included" ? [result.value] : [];
+      });
+      const averageResolutionMinutes = summarizeResolutionDurations(
+        durationRecords,
+        { missingResolvedAt: 0, invalidTimestamps: 0 },
+      ).net.averageMinutes;
+      const resolvedMetricsCount = durationRecords.length;
       return {
         ...admin,
         assignedTickets: assignedTicketsByAdmin.get(admin.id) ?? 0,
         resolvedTickets: resolvedForAdmin.length,
         averageResolutionMinutes,
+        resolutionMetricsCount: resolvedMetricsCount,
       };
     });
     return {
@@ -1042,6 +1222,7 @@ export class TicketsService {
       urgentPriority: urgentPriority,
       adminCount: admins.length,
       averageResolutionMinutes,
+      resolutionMetrics,
       byBranch: byBranch.map(({ branch, _count }) => ({
         branch,
         total: _count._all,
@@ -1199,6 +1380,23 @@ export class TicketsService {
       throw new ForbiddenException("Only the assigned admin can manage this ticket");
     }
     this.assertCanManageBranch(actor, ticket.branch);
+  }
+
+  private async requireActiveDepartment(value?: string | null) {
+    const name = value?.trim().replace(/\s+/g, " ");
+    if (!name) return;
+    const option = await this.prisma.lookupOption.findUnique({
+      where: {
+        kind_normalizedName: {
+          kind: LookupKind.DEPARTMENT,
+          normalizedName: name.toLocaleLowerCase("en-US"),
+        },
+      },
+      select: { isActive: true },
+    });
+    if (!option?.isActive) {
+      throw new BadRequestException("Select an active department from the configured list");
+    }
   }
 
   private assertCanAccessBranch(actor: AuthenticatedUser, _branch: string) {

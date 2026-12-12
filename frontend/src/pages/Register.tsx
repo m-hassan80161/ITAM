@@ -4,6 +4,7 @@ import axios from "axios";
 import { authApi } from "../lib/api";
 import { ErrorState, Skeleton } from "../components/Ui";
 import { useLanguage } from "../lib/locale";
+import { CentralizedSelect, CentralizedSelectOption } from "../components/ui/CentralizedSelect";
 
 const inputClass =
   "mt-2 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 shadow-sm transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600";
@@ -24,8 +25,11 @@ export function Register() {
   const { isEnglish, language, setLanguage } = useLanguage();
   const navigate = useNavigate();
   const [branches, setBranches] = useState<Branch[]>([]);
+  const [departments, setDepartments] = useState<CentralizedSelectOption[]>([]);
   const [loadingBranches, setLoadingBranches] = useState(true);
   const [branchLoadError, setBranchLoadError] = useState("");
+  const [loadingDepartments, setLoadingDepartments] = useState(true);
+  const [departmentLoadError, setDepartmentLoadError] = useState("");
   const [branchRetry, setBranchRetry] = useState(0);
   const [email, setEmail] = useState("");
   const [codeRequested, setCodeRequested] = useState(false);
@@ -43,11 +47,22 @@ export function Register() {
 
   useEffect(() => {
     setLoadingBranches(true);
+    setLoadingDepartments(true);
     setBranchLoadError("");
-    authApi.registrationBranches()
-      .then(({ data }) => setBranches(data))
-      .catch(() => setBranchLoadError(isEnglish ? "Unable to load the branches required for registration." : "تعذر تحميل الفروع المطلوبة للتسجيل."))
-      .finally(() => setLoadingBranches(false));
+    setDepartmentLoadError("");
+    Promise.all([authApi.registrationBranches(), authApi.registrationDepartments()])
+      .then(([{ data: branchData }, { data: departmentData }]) => {
+        setBranches(branchData);
+        setDepartments(departmentData.map((item) => ({ value: item.name, label: item.name })));
+      })
+      .catch(() => {
+        setBranchLoadError(isEnglish ? "Unable to load the lists required for registration." : "تعذر تحميل القوائم المطلوبة للتسجيل.");
+        setDepartmentLoadError(isEnglish ? "Unable to load departments." : "تعذر تحميل الإدارات.");
+      })
+      .finally(() => {
+        setLoadingBranches(false);
+        setLoadingDepartments(false);
+      });
   }, [branchRetry, isEnglish]);
 
   const requestCode = async (event?: FormEvent<HTMLFormElement>) => {
@@ -151,13 +166,16 @@ export function Register() {
             </label>
             <button
               type="submit"
-              disabled={submitting || loadingBranches || branches.length === 0}
+              disabled={submitting || loadingBranches || loadingDepartments || branches.length === 0 || departments.length === 0}
               className="min-h-11 w-full rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white shadow-sm transition hover:bg-blue-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {submitting ? (isEnglish ? "Sending code..." : "جارٍ إرسال الكود...") : (isEnglish ? "Send verification code" : "إرسال كود التحقق")}
             </button>
             {!loadingBranches && !branchLoadError && branches.length === 0 && (
               <p className="text-sm text-amber-800">{isEnglish ? "No branches are configured. Please contact your system administrator." : "لا توجد فروع مهيأة. يرجى التواصل مع مسؤول النظام."}</p>
+            )}
+            {!loadingDepartments && !departmentLoadError && departments.length === 0 && (
+              <p className="text-sm text-amber-800">{isEnglish ? "No departments are configured. Please contact your system administrator." : "لا توجد إدارات مهيأة. يرجى التواصل مع مسؤول النظام."}</p>
             )}
           </form>
         ) : (
@@ -196,29 +214,44 @@ export function Register() {
                 className={inputClass}
               />
             </label>
-            <label className="block text-sm font-semibold text-slate-800">
-              {isEnglish ? "Branch" : "الفرع"}
-              <select
-                required
-                value={branch}
-                onChange={(event) => setBranch(event.target.value)}
-                className={inputClass}
-              >
-                <option value="">{isEnglish ? "Select a branch" : "اختر الفرع"}</option>
-                {branches.map(({ name }) => <option key={name} value={name}>{name}</option>)}
-              </select>
-            </label>
-            <label className="block text-sm font-semibold text-slate-800">
-              {isEnglish ? "Department" : "الإدارة"}
-              <input
-                autoComplete="organization-title"
-                required
-                maxLength={120}
-                value={department}
-                onChange={(event) => setDepartment(event.target.value)}
-                className={inputClass}
-              />
-            </label>
+            <CentralizedSelect
+              id="registration-branch"
+              mode="single"
+              label={isEnglish ? "Branch" : "الفرع"}
+              value={branch}
+              onChange={setBranch}
+              options={branches.map(({ name }) => ({ value: name, label: name }))}
+              placeholder={isEnglish ? "Search branches" : "ابحث عن الفرع"}
+              emptyMessage={isEnglish ? "No matching branches." : "لا توجد فروع مطابقة."}
+              loadingMessage={isEnglish ? "Loading branches..." : "جارٍ تحميل الفروع..."}
+              retryLabel={isEnglish ? "Retry" : "إعادة المحاولة"}
+              createErrorFallback={isEnglish ? "Unable to add this value. Try again." : "تعذر إضافة القيمة. أعد المحاولة."}
+              selectedLabel={isEnglish ? "Selected branches" : "الفروع المحددة"}
+              removeLabel={(label) => isEnglish ? `Remove ${label}` : `إزالة ${label}`}
+              required
+              loading={loadingBranches}
+              error={branchLoadError}
+              onRetry={() => setBranchRetry((current) => current + 1)}
+            />
+            <CentralizedSelect
+              id="registration-department"
+              mode="single"
+              label={isEnglish ? "Department" : "الإدارة"}
+              value={department}
+              onChange={setDepartment}
+              options={departments}
+              placeholder={isEnglish ? "Search departments" : "ابحث عن الإدارة"}
+              emptyMessage={isEnglish ? "No matching departments." : "لا توجد إدارات مطابقة."}
+              loadingMessage={isEnglish ? "Loading departments..." : "جارٍ تحميل الإدارات..."}
+              retryLabel={isEnglish ? "Retry" : "إعادة المحاولة"}
+              createErrorFallback={isEnglish ? "Unable to add this value. Try again." : "تعذر إضافة القيمة. أعد المحاولة."}
+              selectedLabel={isEnglish ? "Selected departments" : "الإدارات المحددة"}
+              removeLabel={(label) => isEnglish ? `Remove ${label}` : `إزالة ${label}`}
+              required
+              loading={loadingDepartments}
+              error={departmentLoadError}
+              onRetry={() => setBranchRetry((current) => current + 1)}
+            />
             <label className="block text-sm font-semibold text-slate-800">
               {isEnglish ? "Phone number (optional)" : "رقم الهاتف (اختياري)"}
               <input

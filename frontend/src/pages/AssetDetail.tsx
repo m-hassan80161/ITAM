@@ -1,21 +1,25 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import JsBarcode from "jsbarcode";
 import { createPortal } from "react-dom";
-import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
-import { AssetMaintenance, TrackedAsset, assetsApi } from "../lib/api";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { AppUser, AssetMaintenance, AssetMaintenanceCostHistory, BranchOption, MaintenanceCatalogItem, TrackedAsset, assetsApi, inventoryApi, lookupsApi } from "../lib/api";
 import { ConfirmDialog, EmptyState, ErrorState, Modal, PageHeader, Skeleton } from "../components/Ui";
 import { Pagination } from "../components/ui/Pagination";
 import { usePagination } from "../hooks/usePagination";
 import { useLanguage } from "../lib/locale";
-import { ChevronDown, ChevronUp, Pencil, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronUp, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import { CpanelEmployeePicker } from "../components/CpanelEmployeePicker";
+import { RETIREMENT_REASONS, retirementReasonLabel } from "../lib/assetRetirement";
+import { AssetRetirementReason } from "../lib/api";
 import { getAssetTypeName } from "../lib/assetTypeLabels";
 import { printAssetLabels } from "../lib/assetPrinting";
+import { CentralizedSelect, CentralizedSelectOption } from "../components/ui/CentralizedSelect";
 
 const ENGLISH_MESSAGES: Record<string, string> = {
   "رقم الجهاز غير موجود.": "Device ID is missing.",
   "تعذر تحميل بيانات الجهاز.": "Could not load device details.",
-  "تعذر تحميل خيارات الفروع والموظفين.": "Could not load branch and employee options.",
+  "تعذر تحميل خيارات الفروع والإدارات.": "Could not load branch and department options.",
   "تم تحديث مكان الجهاز وبيانات الموظف وإضافة الحركة إلى السجل.": "The device location and employee details were updated, and the movement was added to the history.",
   "تعذر تحديث بيانات الموقع أو الموظف. راجع البيانات وحاول مرة أخرى.": "Could not update the location or employee details. Check the information and try again.",
   "تم تسجيل الصيانة والفواتير وربطها بالجهاز.": "Maintenance and invoices were recorded and linked to the device.",
@@ -48,18 +52,66 @@ function formatDate(value: string, isEnglish: boolean) {
   return new Date(value).toLocaleString(isEnglish ? "en-US" : "ar-EG");
 }
 
+function formatMoney(value: string | number, isEnglish: boolean) {
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) return "—";
+  return new Intl.NumberFormat(isEnglish ? "en-US" : "ar-EG", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(amount);
+}
+
+function parseDecimalUnits(value: string, decimalPlaces: number): bigint | null {
+  const match = /^(\d*)(?:\.(\d*))?$/.exec(value.trim());
+  if (!match || (!match[1] && !match[2]) || (match[2]?.length ?? 0) > decimalPlaces) return null;
+  const scale = BigInt(10) ** BigInt(decimalPlaces);
+  const whole = BigInt(match[1] || "0");
+  const fraction = BigInt((match[2] || "").padEnd(decimalPlaces, "0") || "0");
+  return whole * scale + fraction;
+}
+
+function formatCents(cents: bigint, isEnglish: boolean) {
+  const locale = isEnglish ? "en-US" : "ar-EG";
+  const whole = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(cents / BigInt(100));
+  const fraction = new Intl.NumberFormat(locale, { minimumIntegerDigits: 2, useGrouping: false })
+    .format(Number(cents % BigInt(100)));
+  const decimalSeparator = new Intl.NumberFormat(locale)
+    .formatToParts(1.1)
+    .find((part) => part.type === "decimal")?.value ?? ".";
+  return `${whole}${decimalSeparator}${fraction}`;
+}
+
+function storedPageSize(key: string, fallback: number, options: number[]) {
+  try {
+    const saved = Number(localStorage.getItem(key));
+    if (options.includes(saved)) return saved;
+  } catch {
+    // URL pagination continues to work when storage is unavailable.
+  }
+  return fallback;
+}
+
+type MaintenanceDraftItem = {
+  key: string;
+  catalogItemId?: string;
+  itemName: string;
+  quantity: string;
+  unitPrice: string;
+};
+
 type AssetAttachmentPreview = {
   url: string;
   fileName: string;
   mimeType: string;
 };
 
-export function AssetDetail() {
+export function AssetDetail({ user }: { user: AppUser }) {
   const { isEnglish } = useLanguage();
   const t = (arabic: string, english: string) => isEnglish ? english : arabic;
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
   const barcodeRef = useRef<SVGSVGElement>(null);
   const [asset, setAsset] = useState<TrackedAsset | null>(null);
   const [loading, setLoading] = useState(true);
@@ -68,13 +120,43 @@ export function AssetDetail() {
   const [notice, setNotice] = useState(
     (location.state as { notice?: string } | null)?.notice ?? "",
   );
-  const [branches, setBranches] = useState<Array<{ name: string }>>([]);
+  const [branches, setBranches] = useState<BranchOption[]>([]);
+  const [departments, setDepartments] = useState<CentralizedSelectOption[]>([]);
   const [branch, setBranch] = useState("");
   const [department, setDepartment] = useState("");
   const [employeeId, setEmployeeId] = useState("");
   const [employeeName, setEmployeeName] = useState("");
   const [employeeEmail, setEmployeeEmail] = useState("");
   const [summary, setSummary] = useState("");
+  const [catalog, setCatalog] = useState<MaintenanceCatalogItem[]>([]);
+  const [catalogTotal, setCatalogTotal] = useState(0);
+  const [catalogPageCount, setCatalogPageCount] = useState(1);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState("");
+  const [catalogRetry, setCatalogRetry] = useState(0);
+  const [catalogSearch, setCatalogSearch] = useState("");
+  const [catalogQuery, setCatalogQuery] = useState("");
+  const [selectedMaintenanceItems, setSelectedMaintenanceItems] = useState<MaintenanceDraftItem[]>([]);
+  const [newCatalogName, setNewCatalogName] = useState("");
+  const [addingCatalogItem, setAddingCatalogItem] = useState(false);
+  const [laborCost, setLaborCost] = useState("");
+  const [maintenanceHistory, setMaintenanceHistory] = useState<AssetMaintenanceCostHistory | null>(null);
+  const [maintenanceHistoryLoading, setMaintenanceHistoryLoading] = useState(true);
+  const [maintenanceHistoryError, setMaintenanceHistoryError] = useState("");
+  const [maintenanceHistoryRetry, setMaintenanceHistoryRetry] = useState(0);
+  const [maintenanceHistoryRefresh, setMaintenanceHistoryRefresh] = useState(0);
+  const maintenanceFrom = searchParams.get("maintenanceFrom") ?? "";
+  const maintenanceTo = searchParams.get("maintenanceTo") ?? "";
+  const maintenancePage = Math.max(1, Number(searchParams.get("maintenancePage") ?? 1) || 1);
+  const requestedMaintenancePageSize = Number(searchParams.get("maintenancePageSize") ?? storedPageSize(`pageSize:asset-${id}-maintenance-costs`, 15, [10, 15, 25, 50, 100]));
+  const maintenancePageSize = [10, 15, 25, 50, 100].includes(requestedMaintenancePageSize)
+    ? requestedMaintenancePageSize
+    : 15;
+  const requestedCatalogPage = Math.max(1, Number(searchParams.get("maintenanceCatalogPage") ?? 1) || 1);
+  const requestedCatalogPageSize = Number(searchParams.get("maintenanceCatalogPageSize") ?? storedPageSize(`pageSize:asset-${id}-maintenance-catalog`, 15, [10, 15, 25, 50, 100]));
+  const maintenanceCatalogPageSize = [10, 15, 25, 50, 100].includes(requestedCatalogPageSize)
+    ? requestedCatalogPageSize
+    : 15;
   const [details, setDetails] = useState("");
   const [invoiceFiles, setInvoiceFiles] = useState<File[]>([]);
   const [photoFile, setPhotoFile] = useState<File | null>(null);
@@ -89,6 +171,11 @@ export function AssetDetail() {
   const [savingMaintenanceEdit, setSavingMaintenanceEdit] = useState(false);
   const [expandedMaintenanceIds, setExpandedMaintenanceIds] = useState<string[]>([]);
   const [deleteAssetOpen, setDeleteAssetOpen] = useState(false);
+  const [retireOpen, setRetireOpen] = useState(false);
+  const [retireReason, setRetireReason] = useState<AssetRetirementReason>("BROKEN");
+  const [retireNotes, setRetireNotes] = useState("");
+  const [retiring, setRetiring] = useState(false);
+  const [restoreOpen, setRestoreOpen] = useState(false);
   const [deletingAsset, setDeletingAsset] = useState(false);
   useEffect(() => {
     if (!preview) return;
@@ -98,12 +185,6 @@ export function AssetDetail() {
     storageKey: `asset-${id}-movement`,
     defaultSize: 10,
     queryKey: "assetMovement",
-    resetKey: id,
-  });
-  const maintenancePages = usePagination(asset?.maintenance ?? [], {
-    storageKey: `asset-${id}-maintenance`,
-    defaultSize: 10,
-    queryKey: "assetMaintenance",
     resetKey: id,
   });
   const photoPages = usePagination(asset?.photos ?? [], {
@@ -140,12 +221,190 @@ export function AssetDetail() {
   }, [loadAsset]);
 
   useEffect(() => {
-    assetsApi.branches()
-      .then(({ data }) => {
-        setBranches(data);
+    const timer = window.setTimeout(() => setCatalogQuery(catalogSearch.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [catalogSearch]);
+
+  useEffect(() => {
+    let active = true;
+    setCatalogLoading(true);
+    setCatalogError("");
+    assetsApi.maintenanceCatalog({
+      page: requestedCatalogPage,
+      pageSize: maintenanceCatalogPageSize,
+      ...(catalogQuery ? { search: catalogQuery } : {}),
+    }).then(({ data }) => {
+      if (!active) return;
+      setCatalog(data.items);
+      setCatalogTotal(data.total);
+      setCatalogPageCount(data.pageCount);
+    }).catch(() => {
+      if (active) setCatalogError(isEnglish ? "Could not load maintenance items. Please retry." : "تعذر تحميل بنود الصيانة. أعد المحاولة.");
+    }).finally(() => {
+      if (active) setCatalogLoading(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [catalogQuery, catalogRetry, isEnglish, maintenanceCatalogPageSize, requestedCatalogPage]);
+
+  useEffect(() => {
+    if (!id) return undefined;
+    let active = true;
+    setMaintenanceHistoryLoading(true);
+    setMaintenanceHistoryError("");
+    assetsApi.maintenanceCostHistory(id, {
+      ...(maintenanceFrom ? { from: maintenanceFrom } : {}),
+      ...(maintenanceTo ? { to: maintenanceTo } : {}),
+      page: maintenancePage,
+      pageSize: maintenancePageSize,
+    }).then(({ data }) => {
+      if (active) setMaintenanceHistory(data);
+    }).catch(() => {
+      if (active) setMaintenanceHistoryError(isEnglish ? "Could not load this device's maintenance analysis." : "تعذر تحميل تحليل الصيانة لهذا الجهاز.");
+    }).finally(() => {
+      if (active) setMaintenanceHistoryLoading(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [id, isEnglish, maintenanceFrom, maintenanceHistoryRefresh, maintenanceHistoryRetry, maintenancePage, maintenancePageSize, maintenanceTo]);
+
+  useEffect(() => {
+    if (maintenanceHistory && maintenancePage > maintenanceHistory.pagination.pageCount) {
+      setMaintenancePage(maintenanceHistory.pagination.pageCount);
+    }
+  }, [maintenanceHistory, maintenancePage]);
+
+  useEffect(() => {
+    if (catalogPageCount > 0 && requestedCatalogPage > catalogPageCount) {
+      setCatalogPage(catalogPageCount);
+    }
+  }, [catalogPageCount, requestedCatalogPage]);
+
+  useEffect(() => {
+    Promise.all([assetsApi.branches(), lookupsApi.list("DEPARTMENT")])
+      .then(([{ data: branchData }, { data: departmentData }]) => {
+        setBranches(branchData);
+        setDepartments(departmentData.map((option) => ({ value: option.name, label: option.name })));
       })
-      .catch(() => setError("تعذر تحميل خيارات الفروع والموظفين."));
+      .catch(() => setError("تعذر تحميل خيارات الفروع والإدارات."));
   }, []);
+
+  const updateQueryParams = (updates: Record<string, string | null>) => {
+    const next = new URLSearchParams(searchParams);
+    Object.entries(updates).forEach(([key, value]) => {
+      if (value) next.set(key, value);
+      else next.delete(key);
+    });
+    setSearchParams(next, { replace: true });
+  };
+
+  const setMaintenanceFilter = (key: "maintenanceFrom" | "maintenanceTo", value: string) => {
+    updateQueryParams({ [key]: value || null, maintenancePage: "1" });
+  };
+
+  const setMaintenancePage = (page: number) => {
+    updateQueryParams({ maintenancePage: String(page) });
+  };
+
+  const setMaintenancePageSize = (pageSize: number) => {
+    try {
+      localStorage.setItem(`pageSize:asset-${id}-maintenance-costs`, String(pageSize));
+    } catch {
+      // Storage is optional; the URL still preserves this choice.
+    }
+    updateQueryParams({ maintenancePageSize: String(pageSize), maintenancePage: "1" });
+  };
+
+  const setCatalogPage = (page: number) => {
+    updateQueryParams({ maintenanceCatalogPage: String(page) });
+  };
+
+  const setCatalogPageSize = (pageSize: number) => {
+    try {
+      localStorage.setItem(`pageSize:asset-${id}-maintenance-catalog`, String(pageSize));
+    } catch {
+      // Storage is optional; the URL still preserves this choice.
+    }
+    updateQueryParams({ maintenanceCatalogPageSize: String(pageSize), maintenanceCatalogPage: "1" });
+  };
+
+  const addCatalogItemToDraft = (item: MaintenanceCatalogItem) => {
+    setSelectedMaintenanceItems((current) => current.some((selected) => selected.catalogItemId === item.id)
+      ? current
+      : [...current, {
+          key: item.id,
+          catalogItemId: item.id,
+          itemName: item.name,
+          quantity: "1",
+          unitPrice: "",
+        }]);
+  };
+
+  const updateDraftItem = (key: string, updates: Partial<Pick<MaintenanceDraftItem, "quantity" | "unitPrice">>) => {
+    setSelectedMaintenanceItems((current) => current.map((item) =>
+      item.key === key ? { ...item, ...updates } : item,
+    ));
+  };
+
+  const addCatalogItem = async () => {
+    if (!newCatalogName.trim()) return;
+    setAddingCatalogItem(true);
+    setCatalogError("");
+    try {
+      const { data } = await assetsApi.createMaintenanceCatalogItem({
+        name: newCatalogName.trim(),
+        unitPrice: 0,
+      });
+      addCatalogItemToDraft(data);
+      setNewCatalogName("");
+      setCatalogRetry((value) => value + 1);
+      setNotice(t("تمت إضافة البند إلى قائمة الصيانة واختياره للسجل الحالي.", "The item was added to the catalog and selected for this maintenance record."));
+    } catch {
+      setCatalogError(t("تعذر إضافة البند. تأكد من عدم وجود بند بالاسم نفسه.", "Could not add the item. Check that the name is not already in the catalog."));
+    } finally {
+      setAddingCatalogItem(false);
+    }
+  };
+
+  const canCreateCatalogValues = user.role === "ADMIN" || user.role === "SUPER_ADMIN";
+  const canCreateBranch = user.role === "SUPER_ADMIN";
+  const addDepartment = async (name: string) => {
+    try {
+      const { data } = await lookupsApi.create("DEPARTMENT", name);
+      const option = { value: data.name, label: data.name };
+      setDepartments((current) =>
+        current.some((item) => item.value === option.value)
+          ? current
+          : [...current, option].sort((a, b) => a.label.localeCompare(b.label)),
+      );
+      return option;
+    } catch (requestError) {
+      const status = (requestError as { response?: { status?: number } }).response?.status;
+      throw new Error(status === 400
+        ? t("الإدارة موجودة بالفعل أو أن الاسم غير صالح.", "The department already exists or the name is invalid.")
+        : t("تعذر إضافة الإدارة.", "Unable to add the department."));
+    }
+  };
+
+  const addBranch = async (name: string) => {
+    try {
+      const { data } = await inventoryApi.createBranch(name);
+      const option = { value: data.name, label: data.name };
+      setBranches((current) =>
+        current.some((item) => item.name === data.name)
+          ? current
+          : [...current, { name: data.name, isActive: true }].sort((a, b) => a.name.localeCompare(b.name)),
+      );
+      return option;
+    } catch (requestError) {
+      const status = (requestError as { response?: { status?: number } }).response?.status;
+      throw new Error(status === 400
+        ? t("الفرع موجود بالفعل أو أن الاسم غير صالح.", "The branch already exists or the name is invalid.")
+        : t("تعذر إضافة الفرع.", "Unable to add the branch."));
+    }
+  };
 
   useEffect(() => {
     if (!asset || !barcodeRef.current) return;
@@ -188,20 +447,39 @@ export function AssetDetail() {
   const addMaintenance = async (event: FormEvent) => {
     event.preventDefault();
     if (!id) return;
+    const maintenanceItems = selectedMaintenanceItems.map((item) => ({
+      ...(item.catalogItemId?.trim() ? { catalogItemId: item.catalogItemId.trim() } : {}),
+      itemName: (item.itemName ?? "").trim(),
+      quantity: Number(item.quantity),
+      unitPrice: Number(item.unitPrice),
+    }));
+    if (maintenanceItems.some((item) => item.itemName.length < 2)) {
+      setError(t("يوجد بند صيانة بدون اسم. احذفه وأضفه مرة أخرى.", "A maintenance item has no name. Remove it and add it again."));
+      return;
+    }
     setSavingMaintenance(true);
     setError("");
     setNotice("");
+    const maintenanceDetails = [
+      selectedItemsDetails,
+      details.trim(),
+    ].filter(Boolean).join("\n\n");
     try {
       await assetsApi.addMaintenance(id, {
         maintenanceDate: new Date(`${maintenanceDate}T12:00:00`).toISOString(),
         summary: summary.trim(),
-        ...(details.trim() ? { details: details.trim() } : {}),
+        ...(maintenanceDetails ? { details: maintenanceDetails } : {}),
+        ...(laborCost.trim() ? { laborCost: Number(laborCost) } : {}),
+        ...(maintenanceItems.length ? { items: maintenanceItems } : {}),
         ...(invoiceFiles.length ? { files: invoiceFiles } : {}),
       });
       setSummary("");
       setDetails("");
       setInvoiceFiles([]);
+      setSelectedMaintenanceItems([]);
+      setLaborCost("");
       await loadAsset();
+      setMaintenanceHistoryRefresh((value) => value + 1);
       setNotice("تم تسجيل الصيانة والفواتير وربطها بالجهاز.");
     } catch {
       setError("تعذر تسجيل الصيانة.");
@@ -232,11 +510,46 @@ export function AssetDetail() {
       });
       setEditingMaintenance(null);
       await loadAsset();
+      setMaintenanceHistoryRefresh((value) => value + 1);
       setNotice("تم تحديث سجل الصيانة.");
     } catch {
       setError("تعذر تحديث سجل الصيانة. راجع البيانات وحاول مرة أخرى.");
     } finally {
       setSavingMaintenanceEdit(false);
+    }
+  };
+
+  const retireAsset = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!id) return;
+    setRetiring(true);
+    setError("");
+    try {
+      const { data } = await assetsApi.retire(id, { reason: retireReason, notes: retireNotes.trim() || undefined });
+      setAsset((current) => current ? { ...current, ...data } : data);
+      setRetireOpen(false);
+      setRetireNotes("");
+      setNotice(t("تم إهلاك الأصل.", "Asset retired."));
+    } catch {
+      setError("تعذر إهلاك الأصل. أعد تحميل الصفحة وحاول مرة أخرى.");
+    } finally {
+      setRetiring(false);
+    }
+  };
+
+  const restoreAsset = async () => {
+    if (!id) return;
+    setRetiring(true);
+    setError("");
+    try {
+      const { data } = await assetsApi.restore(id);
+      setAsset((current) => current ? { ...current, ...data } : data);
+      setNotice(t("تمت إعادة الأصل للخدمة.", "Asset returned to service."));
+    } catch {
+      setError("تعذرت إعادة الأصل للخدمة.");
+    } finally {
+      setRetiring(false);
+      setRestoreOpen(false);
     }
   };
 
@@ -314,6 +627,38 @@ export function AssetDetail() {
   if (error && !asset) return <ErrorState description={translateMessage(error, isEnglish)} onRetry={() => void loadAsset()} />;
   if (!asset) return <EmptyState title={t("الجهاز غير موجود", "Device not found")} />;
 
+  const maintenanceLineBreakdown = selectedMaintenanceItems.map((item) => {
+    const quantityMillis = parseDecimalUnits(item.quantity, 3);
+    const unitPriceCents = parseDecimalUnits(item.unitPrice, 2);
+    return {
+      item,
+      unitPriceCents,
+      totalCents: quantityMillis !== null && unitPriceCents !== null
+        ? (quantityMillis * unitPriceCents + BigInt(500)) / BigInt(1000)
+        : null,
+    };
+  });
+  const laborCostCents = laborCost.trim() ? parseDecimalUnits(laborCost, 2) : BigInt(0);
+  const maintenanceItemsSubtotalCents = maintenanceLineBreakdown.every((line) => line.totalCents !== null)
+    ? maintenanceLineBreakdown.reduce((sum, line) => sum + (line.totalCents ?? BigInt(0)), BigInt(0))
+    : null;
+  const maintenanceTotalCents = maintenanceItemsSubtotalCents !== null && laborCostCents !== null
+    ? maintenanceItemsSubtotalCents + laborCostCents
+    : null;
+  const selectedItemsDetails = selectedMaintenanceItems.length || laborCost.trim()
+    ? [
+        ...(maintenanceLineBreakdown.length ? [
+          `${t("بنود الصيانة", "Maintenance items")}:`,
+          ...maintenanceLineBreakdown.map(({ item, unitPriceCents, totalCents }) =>
+            `- ${item.itemName} | ${t(`الكمية: ${item.quantity}`, `Quantity: ${item.quantity}`)} | ${t("سعر الوحدة", "Unit price")}: ${unitPriceCents === null ? "—" : formatCents(unitPriceCents, isEnglish)} | ${t("إجمالي البند", "Line total")}: ${totalCents === null ? "—" : formatCents(totalCents, isEnglish)}`,
+          ),
+        ] : []),
+        `${t("إجمالي البنود", "Items subtotal")}: ${maintenanceItemsSubtotalCents === null ? "—" : formatCents(maintenanceItemsSubtotalCents, isEnglish)}`,
+        `${t("العمالة", "Labor")}: ${laborCostCents === null ? "—" : formatCents(laborCostCents, isEnglish)}`,
+        `${t("الإجمالي الكلي", "Grand total")}: ${maintenanceTotalCents === null ? "—" : formatCents(maintenanceTotalCents, isEnglish)}`,
+      ].join("\n")
+    : "";
+
   return (
     <section className="space-y-6">
       <div className="print:hidden">
@@ -323,6 +668,15 @@ export function AssetDetail() {
           title={asset.modelName}
           description={`${getAssetTypeName(asset.type, asset.typeOption, isEnglish)} · ${asset.location}`}
           actions={<div className="flex flex-wrap gap-2">
+            {asset.retiredAt ? (
+              <button type="button" onClick={() => setRestoreOpen(true)} className="inline-flex min-h-11 items-center justify-center rounded-xl border border-emerald-300 px-4 py-2 text-center font-medium text-emerald-800 transition hover:bg-emerald-50">
+                {t("إعادة للخدمة", "Return to service")}
+              </button>
+            ) : (
+              <button type="button" onClick={() => setRetireOpen(true)} className="inline-flex min-h-11 items-center justify-center rounded-xl border border-amber-400 px-4 py-2 text-center font-medium text-amber-900 transition hover:bg-amber-50">
+                {t("إهلاك الأصل", "Retire asset")}
+              </button>
+            )}
             <button type="button" onClick={() => setDeleteAssetOpen(true)} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-red-300 px-4 py-2 text-center font-medium text-red-800 transition hover:bg-red-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700">
               <Trash2 className="h-4 w-4" aria-hidden="true" />
               {t("حذف الأصل", "Delete asset")}
@@ -331,6 +685,16 @@ export function AssetDetail() {
           </div>}
         />
         {asset.manufacturerSerialNumber && <p className="mt-2 text-sm text-slate-600">{t("السيريال الأصلي للجهاز: ", "Manufacturer serial number: ")}<span className="font-mono" dir="ltr">{asset.manufacturerSerialNumber}</span></p>}
+        {asset.retiredAt && (
+          <div role="status" className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-900">
+            <p className="font-semibold">{t("هذا الأصل مُهلَك وخارج الخدمة", "This asset is retired and out of service")}</p>
+            <p className="mt-1 text-sm">
+              {retirementReasonLabel(asset.retirementReason, isEnglish)} · {formatDate(asset.retiredAt, isEnglish)}
+              {asset.retiredByName ? ` · ${asset.retiredByName}` : ""}
+            </p>
+            {asset.retirementNotes && <p className="mt-1 whitespace-pre-wrap text-sm">{asset.retirementNotes}</p>}
+          </div>
+        )}
         {notice && <p role="status" className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-900">{translateMessage(notice, isEnglish)}</p>}
         {error && <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 p-4 text-red-800">{translateMessage(error, isEnglish)}</p>}
       </div>
@@ -346,18 +710,75 @@ export function AssetDetail() {
         document.body,
       )}
 
+      {asset.device && (
+        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 print:hidden">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xl font-semibold">{t("بيانات الجهاز الآلي", "Automated device data")}</h2>
+            <Link to={`/devices/${asset.device.id}`} className="text-sm text-blue-700 hover:underline">{t("عرض صفحة الجهاز", "View device page")}</Link>
+          </div>
+          <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
+            {[
+              [t("اسم الجهاز", "Computer name"), asset.device.computerName, true],
+              [t("المستخدم", "User"), asset.device.loggedInUser, true],
+              [t("نظام التشغيل", "OS"), [asset.device.osName, asset.device.osVersion, asset.device.osBuild].filter(Boolean).join(" "), true],
+              [t("النطاق", "Domain"), asset.device.domain, true],
+              [t("عنوان IP", "IP address"), asset.device.ipAddresses.join("، "), true],
+              [t("نوع الجهاز", "Device type"), asset.device.formFactor === "LAPTOP" ? t("كمبيوتر محمول", "Laptop") : asset.device.formFactor === "PC" ? t("كمبيوتر", "Computer") : t("جهاز", "Device"), false],
+              [t("الشركة المصنعة", "Manufacturer"), [asset.device.computerManufacturer, asset.device.computerModel].filter(Boolean).join(" "), true],
+              [t("السيريال المُصنّع", "Manufacturer serial"), asset.device.computerSerialNumber, true],
+              [t("المعالج", "CPU"), asset.device.cpu ? `${asset.device.cpu.model} — ${asset.device.cpu.cores}/${asset.device.cpu.threads} @ ${asset.device.cpu.clockSpeedMhz} MHz` : null, true],
+              [t("اللوحة الأم", "Motherboard"), asset.device.motherboard ? `${asset.device.motherboard.manufacturer} ${asset.device.motherboard.model}` : null, true],
+              [t("الذاكرة", "RAM"), asset.device.ramModules.length ? `${asset.device.ramModules.reduce((sum, module) => sum + module.capacityGb, 0)} GB` : null, true],
+              [t("آخر ظهور", "Last seen"), formatDate(asset.device.lastSeenAt, isEnglish), false],
+            ].map(([label, value, ltr]) => (
+              <div key={String(label)}>
+                <dt className="text-slate-500">{label}</dt>
+                <dd className="font-medium text-slate-900" dir={ltr ? "ltr" : undefined}><span className="block text-start">{value || "—"}</span></dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      )}
+
       <div className="grid gap-6 lg:grid-cols-2 print:hidden">
         <form onSubmit={(event) => void updateAssignment(event)} className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
           <h2 className="text-xl font-semibold">{t("الموقع والموظف المسؤول", "Location and Assigned Employee")}</h2>
-          <label className="block text-sm font-medium">{t("الفرع", "Branch")}
-            <select required value={branch} onChange={(event) => setBranch(event.target.value)} className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">
-              <option value="">{t("اختر الفرع", "Select a branch")}</option>
-              {branches.map(({ name }) => <option key={name} value={name}>{name}</option>)}
-            </select>
-          </label>
-          <label className="block text-sm font-medium">{t("الإدارة (اختياري)", "Department (optional)")}
-            <input value={department} onChange={(event) => setDepartment(event.target.value)} maxLength={160} className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" />
-          </label>
+          <CentralizedSelect
+            id="asset-detail-branch"
+            mode="single"
+            label={t("الفرع", "Branch")}
+            value={branch}
+            onChange={setBranch}
+            options={branches.map(({ name }) => ({ value: name, label: name }))}
+            placeholder={t("ابحث عن الفرع", "Search branches")}
+            emptyMessage={t("لا توجد فروع مطابقة.", "No matching branches.")}
+            loadingMessage={t("جارٍ تحميل الفروع...", "Loading branches...")}
+            retryLabel={t("إعادة المحاولة", "Retry")}
+            createErrorFallback={t("تعذر إضافة القيمة. أعد المحاولة.", "Unable to add this value. Try again.")}
+            selectedLabel={t("الفروع المحددة", "Selected branches")}
+            removeLabel={(label) => t(`إزالة ${label}`, `Remove ${label}`)}
+            canCreate={canCreateBranch}
+            onCreate={canCreateBranch ? addBranch : undefined}
+            createLabel={(name) => t(`إضافة فرع «${name}»`, `Add branch “${name}”`)}
+          />
+          <CentralizedSelect
+            id="asset-detail-department"
+            mode="single"
+            label={t("الإدارة (اختياري)", "Department (optional)")}
+            value={department}
+            onChange={setDepartment}
+            options={departments}
+            placeholder={t("ابحث عن الإدارة", "Search departments")}
+            emptyMessage={t("لا توجد إدارات مطابقة.", "No matching departments.")}
+            loadingMessage={t("جارٍ تحميل الإدارات...", "Loading departments...")}
+            retryLabel={t("إعادة المحاولة", "Retry")}
+            createErrorFallback={t("تعذر إضافة القيمة. أعد المحاولة.", "Unable to add this value. Try again.")}
+            selectedLabel={t("الإدارات المحددة", "Selected departments")}
+            removeLabel={(label) => t(`إزالة ${label}`, `Remove ${label}`)}
+            canCreate={canCreateCatalogValues}
+            onCreate={canCreateCatalogValues ? addDepartment : undefined}
+            createLabel={(name) => t(`إضافة إدارة «${name}»`, `Add department “${name}”`)}
+          />
           <CpanelEmployeePicker
             email={employeeEmail}
             displayName={employeeName}
@@ -380,10 +801,167 @@ export function AssetDetail() {
           </label>
           <label className="block text-sm font-medium">
             {t("ملخص الصيانة", "Maintenance summary")}
-            <input required value={summary} onChange={(event) => setSummary(event.target.value)} maxLength={200} className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" placeholder={t("مثال: تغيير خرطوشة الحبر", "e.g. Replace toner cartridge")} />
+            <input required value={summary} onChange={(event) => setSummary(event.target.value)} maxLength={200} className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" placeholder={t("مثال: صيانة الطابعة وتغيير الحبر", "e.g. Printer service and toner replacement")} />
           </label>
+          <section className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3" aria-label={t("بنود الصيانة", "Maintenance items")}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-semibold">{t("بنود الصيانة", "Maintenance items")}</h3>
+              <span className="text-xs text-slate-600">{t("يمكن اختيار عدة بنود", "Select multiple items")}</span>
+            </div>
+            <p className="text-sm text-slate-600">{t("سعر الوحدة يُحدد لكل عملية صيانة، ولا يُحفظ كسعر ثابت للبند.", "Set the unit price for each maintenance record; it is not stored as a fixed item price.")}</p>
+            <label className="block text-sm font-medium">
+              {t("البحث في البنود", "Search maintenance items")}
+              <span className="relative mt-1 block">
+                <Search className="pointer-events-none absolute start-3 top-3 h-4 w-4 text-slate-400" aria-hidden="true" />
+                <input
+                  type="search"
+                  value={catalogSearch}
+                  onChange={(event) => {
+                    setCatalogSearch(event.target.value);
+                    setCatalogPage(1);
+                  }}
+                  maxLength={200}
+                  className="min-h-11 w-full rounded-lg border border-slate-300 bg-white ps-9 pe-3 text-start"
+                  placeholder={t("اكتب اسم بند الصيانة", "Search by maintenance item")}
+                />
+              </span>
+            </label>
+            {catalogError && (
+              <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+                <span>{catalogError}</span>
+                <button type="button" onClick={() => setCatalogRetry((value) => value + 1)} className="min-h-10 rounded-lg border border-red-300 px-3 font-medium">
+                  {t("إعادة المحاولة", "Retry")}
+                </button>
+              </div>
+            )}
+            {catalogLoading && !catalog.length ? <Skeleton label={t("جارٍ تحميل بنود الصيانة...", "Loading maintenance items...")} /> : catalog.length ? (
+              <ul className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
+                {catalog.map((item) => {
+                  const checked = selectedMaintenanceItems.some((selected) => selected.catalogItemId === item.id);
+                  return (
+                    <li key={item.id}>
+                      <label className="flex min-h-12 cursor-pointer items-center justify-between gap-3 p-3 hover:bg-slate-50">
+                        <span className="flex min-w-0 items-center gap-3">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(event) => {
+                              if (event.target.checked) addCatalogItemToDraft(item);
+                              else setSelectedMaintenanceItems((current) => current.filter((selected) => selected.catalogItemId !== item.id));
+                            }}
+                            className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-600"
+                          />
+                          <span className="truncate font-medium">{item.name}</span>
+                        </span>
+                      </label>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : !catalogError ? (
+              <p className="rounded-lg border border-dashed border-slate-300 bg-white p-3 text-sm text-slate-600">
+                {catalogQuery ? t("لا توجد بنود مطابقة؛ أضف بندًا جديدًا أدناه.", "No matching items. Add a new item below.") : t("لا توجد بنود مسجلة بعد؛ أضف أول بند أدناه.", "No catalog items yet. Add the first item below.")}
+              </p>
+            ) : null}
+            {catalogTotal > 0 && (
+              <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                <Pagination
+                  page={requestedCatalogPage}
+                  pageCount={catalogPageCount}
+                  pageSize={maintenanceCatalogPageSize}
+                  total={catalogTotal}
+                  from={(requestedCatalogPage - 1) * maintenanceCatalogPageSize + 1}
+                  to={Math.min(requestedCatalogPage * maintenanceCatalogPageSize, catalogTotal)}
+                  onPage={setCatalogPage}
+                  onPageSize={setCatalogPageSize}
+                />
+              </div>
+            )}
+            <div className="grid gap-2 rounded-lg border border-slate-200 bg-white p-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+              <label className="text-sm font-medium">
+                {t("إضافة بند للقائمة", "Add item to catalog")}
+                <input value={newCatalogName} onChange={(event) => setNewCatalogName(event.target.value)} maxLength={160} className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 px-3" placeholder={t("اسم البند", "Item name")} />
+              </label>
+              <button type="button" disabled={addingCatalogItem || newCatalogName.trim().length < 2} onClick={() => void addCatalogItem()} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-indigo-700 px-3 text-sm font-medium text-white hover:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-50">
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                {addingCatalogItem ? t("جارٍ الإضافة...", "Adding...") : t("إضافة للقائمة", "Add to catalog")}
+              </button>
+            </div>
+            {selectedMaintenanceItems.length > 0 && (
+              <div className="space-y-2">
+                <h4 className="text-sm font-semibold">{t("البنود المختارة", "Selected items")}</h4>
+                <ul className="space-y-2">
+                  {selectedMaintenanceItems.map((item, index) => {
+                    const lineTotalCents = maintenanceLineBreakdown[index].totalCents;
+                    return (
+                      <li key={item.key} className="grid gap-2 rounded-lg border border-slate-200 bg-white p-3 sm:grid-cols-[minmax(0,1fr)_7rem_8rem_8rem_auto] sm:items-end">
+                        <p className="min-w-0 break-words font-medium">{item.itemName}</p>
+                        <label className="text-xs font-medium text-slate-600">
+                          {t("الكمية", "Quantity")}
+                          <input required type="number" min="0.001" step="0.001" value={item.quantity} onChange={(event) => updateDraftItem(item.key, { quantity: event.target.value })} className="mt-1 min-h-10 w-full rounded-lg border border-slate-300 px-2 text-start text-sm text-slate-900" dir="ltr" />
+                        </label>
+                        <label className="text-xs font-medium text-slate-600">
+                          {t("سعر الوحدة", "Unit price")}
+                          <input required type="number" min="0" step="0.01" value={item.unitPrice} onChange={(event) => updateDraftItem(item.key, { unitPrice: event.target.value })} className="mt-1 min-h-10 w-full rounded-lg border border-slate-300 px-2 text-start text-sm text-slate-900" dir="ltr" />
+                        </label>
+                        <p className="text-xs font-semibold text-slate-700 sm:pb-3" dir="auto">
+                          {t("إجمالي البند", "Line total")}:{" "}
+                          {lineTotalCents === null ? "—" : formatCents(lineTotalCents, isEnglish)}
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <button type="button" aria-label={t(`حذف ${item.itemName} من البنود المختارة`, `Remove ${item.itemName}`)} onClick={() => setSelectedMaintenanceItems((current) => current.filter((selected) => selected.key !== item.key))} className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg border border-red-200 text-red-700 hover:bg-red-50">
+                            <Trash2 className="h-4 w-4" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+            <label className="block text-sm font-medium">
+              {t("تكلفة العمالة أو المصنعية (اختياري)", "Labor / workmanship cost (optional)")}
+              <input type="number" min="0" step="0.01" value={laborCost} onChange={(event) => setLaborCost(event.target.value)} className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-start" dir="ltr" />
+            </label>
+            {(selectedMaintenanceItems.length > 0 || laborCost.trim()) && (
+              <dl className="grid gap-2 rounded-lg border border-indigo-200 bg-indigo-50 p-3 text-sm sm:grid-cols-3">
+                <div>
+                  <dt className="text-slate-600">{t("إجمالي البنود", "Items subtotal")}</dt>
+                  <dd className="mt-1 font-semibold text-slate-900" dir="ltr">
+                    {maintenanceItemsSubtotalCents === null ? "—" : formatCents(maintenanceItemsSubtotalCents, isEnglish)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-600">{t("العمالة", "Labor")}</dt>
+                  <dd className="mt-1 font-semibold text-slate-900" dir="ltr">
+                    {laborCostCents === null ? "—" : formatCents(laborCostCents, isEnglish)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="font-semibold text-indigo-900">{t("الإجمالي الكلي", "Grand total")}</dt>
+                  <dd className="mt-1 text-lg font-bold text-indigo-900" dir="ltr">
+                    {maintenanceTotalCents === null
+                      ? t("أدخل الأسعار والكميات", "Enter prices and quantities")
+                      : formatCents(maintenanceTotalCents, isEnglish)}
+                  </dd>
+                </div>
+              </dl>
+            )}
+          </section>
+          {(selectedMaintenanceItems.length > 0 || laborCost.trim()) && (
+            <label className="block text-sm font-medium">
+              {t("تفاصيل التكلفة (تُضاف تلقائيًا)", "Cost details (added automatically)")}
+              <textarea
+                readOnly
+                value={selectedItemsDetails}
+                rows={Math.min(8, selectedMaintenanceItems.length + 4)}
+                className="mt-2 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-start text-slate-700"
+              />
+              <span className="mt-1 block text-xs text-slate-600">{t("تتحدث تفاصيل البنود والمجموع تلقائيًا عند تغيير الأسعار أو الكميات.", "Item costs and totals update automatically when prices or quantities change.")}</span>
+            </label>
+          )}
           <label className="block text-sm font-medium">
-            {t("تفاصيل إضافية", "Additional details")}
+            {t("ملاحظات إضافية (اختياري)", "Additional notes (optional)")}
             <textarea value={details} onChange={(event) => setDetails(event.target.value)} maxLength={4000} rows={3} className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" />
           </label>
           <label className="block text-sm font-medium">
@@ -430,14 +1008,69 @@ export function AssetDetail() {
         </section>
         <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
           <h2 className="mb-4 text-xl font-semibold">{t("سجل الصيانات", "Maintenance History")}</h2>
-          {!asset.maintenance?.length ? <p className="text-slate-500">{t("لا توجد صيانات مسجلة.", "No maintenance records.")}</p> : (
-            <ol className="space-y-3">
-              {maintenancePages.pageItems.map((record) => (
+          <div className="mb-4 grid gap-3 sm:grid-cols-2">
+            <label className="text-sm font-medium">{t("من تاريخ", "From")}
+              <input type="date" value={maintenanceFrom} onChange={(event) => setMaintenanceFilter("maintenanceFrom", event.target.value)} className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 px-3" />
+            </label>
+            <label className="text-sm font-medium">{t("إلى تاريخ", "To")}
+              <input type="date" value={maintenanceTo} onChange={(event) => setMaintenanceFilter("maintenanceTo", event.target.value)} className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 px-3" />
+            </label>
+          </div>
+          {(maintenanceFrom || maintenanceTo) && (
+            <button type="button" onClick={() => updateQueryParams({ maintenanceFrom: null, maintenanceTo: null, maintenancePage: "1" })} className="mb-4 min-h-10 rounded-lg border border-slate-300 px-3 text-sm hover:bg-slate-50">
+              {t("مسح الفترة", "Clear date range")}
+            </button>
+          )}
+          {maintenanceHistoryError && <ErrorState description={maintenanceHistoryError} onRetry={() => setMaintenanceHistoryRetry((value) => value + 1)} />}
+          {maintenanceHistoryLoading && !maintenanceHistory ? <Skeleton label={t("جارٍ تحميل تحليل الصيانة...", "Loading maintenance analysis...")} /> : maintenanceHistory && (
+            <>
+              <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <article className="rounded-xl border border-emerald-100 bg-emerald-50 p-4">
+                  <p className="text-sm text-slate-600">{t("إجمالي التكلفة المسجلة", "Recorded maintenance cost")}</p>
+                  <p className="mt-2 text-2xl font-bold text-emerald-800" dir="ltr">{formatMoney(maintenanceHistory.kpis.totalCost, isEnglish)}</p>
+                </article>
+                <article className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                  <p className="text-sm text-slate-600">{t("عمليات الصيانة", "Maintenance operations")}</p>
+                  <p className="mt-2 text-2xl font-bold text-slate-900" dir="ltr">{maintenanceHistory.kpis.recordCount.toLocaleString(isEnglish ? "en-US" : "ar-EG")}</p>
+                </article>
+                <article className="rounded-xl border border-indigo-100 bg-indigo-50 p-4">
+                  <p className="text-sm text-slate-600">{t("متوسط تكلفة العملية المسجلة", "Average cost per costed operation")}</p>
+                  <p className="mt-2 text-2xl font-bold text-indigo-800" dir="ltr">{formatMoney(maintenanceHistory.kpis.averageCost, isEnglish)}</p>
+                  <p className="mt-1 text-xs text-slate-600">{t("من", "From")} {maintenanceHistory.kpis.costedRecordCount.toLocaleString(isEnglish ? "en-US" : "ar-EG")} {t("عملية لها تكلفة", "costed operations")}</p>
+                </article>
+              </div>
+              <section className="mb-5 rounded-xl border border-slate-200 p-3 sm:p-4">
+                <h3 className="mb-3 font-semibold">{t("تكلفة الصيانة عبر الزمن", "Maintenance cost over time")}</h3>
+                {maintenanceHistory.trend.length ? (
+                  <div className="h-56" dir="ltr">
+                    <ResponsiveContainer>
+                      <LineChart data={maintenanceHistory.trend.map((row) => ({
+                        period: new Date(row.period).toLocaleDateString(isEnglish ? "en-US" : "ar-EG", { month: "short", year: "numeric" }),
+                        cost: Number(row.cost),
+                      }))}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                        <XAxis dataKey="period" tick={{ fontSize: 12 }} />
+                        <YAxis tick={{ fontSize: 12 }} />
+                        <Tooltip formatter={(value) => formatMoney(String(value), isEnglish)} />
+                        <Line type="monotone" dataKey="cost" name={t("التكلفة", "Cost")} stroke="#059669" strokeWidth={2} dot isAnimationActive={false} />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </div>
+                ) : <EmptyState title={t("لا توجد تكاليف مسجلة في هذه الفترة", "No recorded costs in this period")} />}
+              </section>
+              {maintenanceHistoryLoading && <p role="status" className="mb-3 text-sm text-slate-500">{t("جارٍ تحديث النتائج...", "Updating results...")}</p>}
+              {!maintenanceHistory.records.length ? <EmptyState title={t("لا توجد صيانات مسجلة في هذه الفترة.", "No maintenance records in this period.")} /> : (
+                <ol className="space-y-3">
+              {maintenanceHistory.records.map((record) => (
                 <li key={record.id} className="border-s-2 border-emerald-200 ps-3">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
                       <p className="font-medium">{record.summary}</p>
                       <p className="mt-1 text-sm text-slate-500">{formatDate(record.maintenanceDate, isEnglish)} · {t("سجلها", "Recorded by")} {record.createdByName}</p>
+                      <p className="mt-1 text-sm font-semibold text-emerald-800">
+                        {t("إجمالي العملية: ", "Operation total: ")}
+                        {record.costRecorded ? formatMoney(record.totalCost ?? "0.00", isEnglish) : t("التكلفة غير مسجلة", "Cost not recorded")}
+                      </p>
                     </div>
                     <div className="flex flex-wrap gap-2">
                       <button
@@ -462,18 +1095,59 @@ export function AssetDetail() {
                     </div>
                   </div>
                   {expandedMaintenanceIds.includes(record.id) && (
-                    <p className="mt-2 whitespace-pre-wrap text-slate-700">
-                      {record.details || t("لا توجد تفاصيل إضافية لهذا السجل.", "No additional details for this record.")}
-                    </p>
+                    <div className="mt-3 space-y-3">
+                      <p className="whitespace-pre-wrap text-slate-700">
+                        {record.details || t("لا توجد تفاصيل إضافية لهذا السجل.", "No additional details for this record.")}
+                      </p>
+                      {!!record.items?.length && (
+                        <div className="overflow-x-auto rounded-lg border border-slate-200">
+                          <table className="w-full min-w-[560px] text-start text-sm">
+                            <thead className="bg-slate-50 text-slate-700">
+                              <tr>
+                                <th className="px-3 py-2">{t("البند", "Item")}</th>
+                                <th className="px-3 py-2">{t("الكمية", "Quantity")}</th>
+                                <th className="px-3 py-2">{t("سعر الوحدة", "Unit price")}</th>
+                                <th className="px-3 py-2">{t("الإجمالي", "Line total")}</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {record.items.map((item) => (
+                                <tr key={item.id}>
+                                  <td className="px-3 py-2">{item.itemName}</td>
+                                  <td className="px-3 py-2" dir="ltr">{item.quantity}</td>
+                                  <td className="px-3 py-2" dir="ltr">{formatMoney(item.unitPrice, isEnglish)}</td>
+                                  <td className="px-3 py-2 font-medium" dir="ltr">{formatMoney(item.totalPrice, isEnglish)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                      {record.costRecorded && record.laborCost && record.laborCost !== "0.00" && (
+                        <p className="text-sm text-slate-700">{t("العمالة والمصنعية: ", "Labor / workmanship: ")}<b dir="ltr">{formatMoney(record.laborCost, isEnglish)}</b></p>
+                      )}
+                    </div>
                   )}
                   {!!record.invoices?.length && <ul className="mt-2 flex flex-wrap gap-2">{record.invoices.map((invoice) => <li key={invoice.id}><button type="button" onClick={() => void downloadInvoice(record.id, invoice.id)} className="rounded border px-2 py-1 text-sm text-blue-700 hover:bg-blue-50">{invoice.fileName}</button></li>)}</ul>}
                 </li>
               ))}
-            </ol>
+                </ol>
           )}
-          {maintenancePages.total > 0 && <div className="mt-4 overflow-hidden rounded-xl border border-slate-200">
-            <Pagination {...maintenancePages} onPage={maintenancePages.setPage} onPageSize={maintenancePages.setPageSize} sizes={[10, 20, 30, 50]} />
-          </div>}
+              {maintenanceHistory.pagination.total > 0 && <div className="mt-4 overflow-hidden rounded-xl border border-slate-200">
+                <Pagination
+                  page={maintenancePage}
+                  pageCount={maintenanceHistory.pagination.pageCount}
+                  pageSize={maintenancePageSize}
+                  total={maintenanceHistory.pagination.total}
+                  from={(maintenancePage - 1) * maintenancePageSize + 1}
+                  to={Math.min(maintenancePage * maintenancePageSize, maintenanceHistory.pagination.total)}
+                  onPage={setMaintenancePage}
+                  onPageSize={setMaintenancePageSize}
+                  sizes={[10, 15, 25, 50, 100]}
+                />
+              </div>}
+            </>
+          )}
           <Modal
             open={editingMaintenance !== null}
             title={t("تعديل سجل الصيانة", "Edit maintenance record")}
@@ -501,6 +1175,34 @@ export function AssetDetail() {
               </div>
             </form>
           </Modal>
+          <Modal open={retireOpen} title={t("إهلاك الأصل", "Retire asset")} onClose={() => setRetireOpen(false)} closeDisabled={retiring} className="max-w-lg">
+            <form onSubmit={(event) => void retireAsset(event)} className="space-y-4">
+              <p className="text-sm text-slate-600">{t("سيتم إخراج الأصل من الخدمة وفك ارتباطه بالموظف، مع الاحتفاظ بكامل سجله. يمكن إعادته للخدمة لاحقًا.", "The asset will be taken out of service and unassigned from its employee; its full history is kept. It can be returned to service later.")}</p>
+              <label className="block text-sm font-medium">
+                {t("سبب الإهلاك", "Reason")}
+                <select value={retireReason} onChange={(event) => setRetireReason(event.target.value as AssetRetirementReason)} className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 px-3 py-2">
+                  {RETIREMENT_REASONS.map((item) => <option key={item.value} value={item.value}>{isEnglish ? item.en : item.ar}</option>)}
+                </select>
+              </label>
+              <label className="block text-sm font-medium">
+                {t("ملاحظات (اختياري)", "Notes (optional)")}
+                <textarea value={retireNotes} onChange={(event) => setRetireNotes(event.target.value)} maxLength={1000} rows={3} className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2" />
+              </label>
+              <div className="flex justify-end gap-2">
+                <button type="button" disabled={retiring} onClick={() => setRetireOpen(false)} className="min-h-11 rounded-xl border border-slate-300 px-4 py-2">{t("إلغاء", "Cancel")}</button>
+                <button type="submit" disabled={retiring} className="min-h-11 rounded-xl bg-amber-600 px-4 py-2 font-medium text-white hover:bg-amber-700 disabled:opacity-60">{retiring ? t("جارٍ الحفظ...", "Saving...") : t("تأكيد الإهلاك", "Confirm retirement")}</button>
+              </div>
+            </form>
+          </Modal>
+          <ConfirmDialog
+            open={restoreOpen}
+            title={t("إعادة الأصل للخدمة", "Return asset to service")}
+            description={t("سيعود الأصل نشطًا ويمكن تسليمه وتسجيل صيانة له من جديد.", "The asset becomes active again and can be assigned and maintained.")}
+            confirmLabel={t("إعادة للخدمة", "Return to service")}
+            busy={retiring}
+            onConfirm={() => void restoreAsset()}
+            onCancel={() => setRestoreOpen(false)}
+          />
           <ConfirmDialog
             open={deleteAssetOpen}
             title={t("تأكيد حذف الأصل", "Confirm asset deletion")}

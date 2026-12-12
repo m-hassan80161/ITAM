@@ -6,6 +6,7 @@ import { Modal, StatusBadge } from "./Ui";
 import { useLanguage } from "../lib/locale";
 import { usePagination } from "../hooks/usePagination";
 import { Pagination } from "./ui/Pagination";
+import { remoteSupportLines } from "../lib/remoteSupport";
 import { TicketProgressPanel } from "./tickets/TicketProgressPanel";
 
 interface TicketCardProps {
@@ -230,11 +231,11 @@ export function TicketCard({
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="text-sm">{text("برنامج الدعم عن بُعد", "Remote support software")}
               <select dir="ltr" value={remoteSupportType} onChange={(event) => setRemoteSupportType(event.target.value as RemoteSupportType | "")} className="mt-1 w-full rounded border px-3 py-2">
-                <option value="">{text("بدون", "None")}</option><option value="VNC">VNC</option><option value="ANYDESK">AnyDesk</option>
+                <option value="">{text("بدون", "None")}</option><option value="VNC">VNC</option><option value="ANYDESK">AnyDesk</option><option value="ON_LOCATION">On-location</option>
               </select>
             </label>
             <label className="text-sm">{text("رقم VNC أو AnyDesk", "VNC or AnyDesk ID")}
-              <input dir="ltr" value={remoteSupportId} onChange={(event) => setRemoteSupportId(event.target.value)} maxLength={100} disabled={!remoteSupportType} className="mt-1 w-full rounded border px-3 py-2 disabled:bg-slate-100" />
+              <input dir="ltr" value={remoteSupportId} onChange={(event) => setRemoteSupportId(event.target.value)} maxLength={100} disabled={!remoteSupportType || remoteSupportType === "ON_LOCATION"} className="mt-1 w-full rounded border px-3 py-2 disabled:bg-slate-100" />
             </label>
           </div>
           <div className="flex gap-2">
@@ -244,7 +245,7 @@ export function TicketCard({
                 description,
                 category,
                 remoteSupportType: remoteSupportType || null,
-                remoteSupportId: remoteSupportId.trim() || null,
+                remoteSupportId: remoteSupportType === "ON_LOCATION" ? null : remoteSupportId.trim() || null,
               }),
               text("تعذر تحديث الطلب.", "Unable to update the ticket."),
             ).then(() => setEditing(false))} className="rounded bg-blue-700 px-3 py-1 text-white">{text("حفظ التغييرات", "Save Changes")}</button>
@@ -254,10 +255,12 @@ export function TicketCard({
       ) : (
         <div>
           <p className="whitespace-pre-wrap text-slate-700">{ticket.description}</p>
-          {ticket.remoteSupportType && ticket.remoteSupportId && (
-            <p className="mt-3 rounded bg-amber-50 p-3 text-sm text-amber-900">
-              {ticket.remoteSupportType === "ANYDESK" ? "AnyDesk" : "VNC"}: <b dir="ltr">{ticket.remoteSupportId}</b>
-            </p>
+          {remoteSupportLines(ticket).length > 0 && (
+            <div className="mt-3 space-y-1 rounded bg-amber-50 p-3 text-sm text-amber-900">
+              {remoteSupportLines(ticket).map((line) => (
+                <p key={line.label}>{line.label}{line.value && <>: <b dir="ltr">{line.value}</b></>}</p>
+              ))}
+            </div>
           )}
         </div>
       )}

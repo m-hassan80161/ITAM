@@ -8,7 +8,10 @@ describe("AssetsService asset types", () => {
     id: "type-1",
     nameAr: "ماسح ضوئي",
     nameEn: "Scanner",
+    normalizedNameAr: "ماسح ضوئي",
+    normalizedNameEn: "scanner",
     codePrefix: "SCAN",
+    isActive: true,
     createdAt: new Date("2026-01-01T00:00:00.000Z"),
   };
   let createType: jest.Mock;
@@ -20,8 +23,8 @@ describe("AssetsService asset types", () => {
 
   beforeEach(() => {
     createType = jest.fn().mockResolvedValue(assetType);
-    findType = jest.fn().mockResolvedValue({ id: assetType.id, codePrefix: assetType.codePrefix });
-    findBranch = jest.fn().mockResolvedValue({ name: "Main branch" });
+    findType = jest.fn().mockResolvedValue({ id: assetType.id, codePrefix: assetType.codePrefix, isActive: true });
+    findBranch = jest.fn().mockResolvedValue({ name: "Main branch", isActive: true });
     upsertCounter = jest.fn().mockResolvedValue({ lastNumber: 8 });
     createAsset = jest.fn().mockResolvedValue({ id: "asset-1", assetCode: "SCAN-000008" });
     const transaction = {
@@ -45,8 +48,14 @@ describe("AssetsService asset types", () => {
     });
 
     expect(createType).toHaveBeenCalledWith({
-      data: { nameAr: "ماسح ضوئي", nameEn: "Scanner", codePrefix: "SCAN" },
-      select: { id: true, nameAr: true, nameEn: true, codePrefix: true, createdAt: true },
+      data: {
+        nameAr: "ماسح ضوئي",
+        nameEn: "Scanner",
+        normalizedNameAr: "ماسح ضوئي",
+        normalizedNameEn: "scanner",
+        codePrefix: "SCAN",
+      },
+      select: { id: true, nameAr: true, nameEn: true, codePrefix: true, isActive: true, createdAt: true },
     });
   });
 
