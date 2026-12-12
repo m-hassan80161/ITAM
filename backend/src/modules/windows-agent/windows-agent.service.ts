@@ -511,6 +511,9 @@ export class WindowsAgentService {
 
     return {
       computerName: text(root.computerName, "computerName") || this.cleanText(identity.computerName),
+      computerManufacturer: text(root.computerManufacturer, "computerManufacturer"),
+      computerModel: text(root.computerModel, "computerModel"),
+      computerSerialNumber: text(root.computerSerialNumber, "computerSerialNumber"),
       loggedInUser: text(root.loggedInUser, "loggedInUser") ?? this.cleanNullableText(identity.loggedInUser) ?? undefined,
       osName: text(root.osName, "osName") ?? this.cleanNullableText(identity.osName) ?? undefined,
       osVersion: text(root.osVersion, "osVersion") ?? this.cleanNullableText(identity.osVersion) ?? undefined,
@@ -627,6 +630,73 @@ export class WindowsAgentService {
       ...agent,
       online: agent.isEnabled && agent.lastSeenAt.getTime() >= onlineCutoff,
     }));
+  }
+
+  async analytics(now = new Date()) {
+    const onlineCutoff = new Date(now.getTime() - ONLINE_WINDOW_MS);
+    const inventoryCutoff = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    const where = { isDeleted: false };
+    const [
+      total,
+      enabled,
+      online,
+      disabled,
+      neverSynced,
+      syncedWithin24Hours,
+      scanStatuses,
+      recentAgents,
+    ] = await Promise.all([
+      this.prisma.windowsAgent.count({ where }),
+      this.prisma.windowsAgent.count({ where: { ...where, isEnabled: true } }),
+      this.prisma.windowsAgent.count({
+        where: { ...where, isEnabled: true, lastSeenAt: { gte: onlineCutoff } },
+      }),
+      this.prisma.windowsAgent.count({ where: { ...where, isEnabled: false } }),
+      this.prisma.windowsAgent.count({ where: { ...where, lastInventoryAt: null } }),
+      this.prisma.windowsAgent.count({
+        where: { ...where, lastInventoryAt: { gte: inventoryCutoff } },
+      }),
+      this.prisma.windowsAgent.groupBy({
+        by: ["scanStatus"],
+        where,
+        _count: { _all: true },
+      }),
+      this.prisma.windowsAgent.findMany({
+        where,
+        orderBy: [{ lastSeenAt: "desc" }, { computerName: "asc" }],
+        take: 10,
+        select: {
+          id: true,
+          computerName: true,
+          agentVersion: true,
+          lastSeenAt: true,
+          lastInventoryAt: true,
+          scanStatus: true,
+          isEnabled: true,
+        },
+      }),
+    ]);
+
+    return {
+      generatedAt: now.toISOString(),
+      onlineWindowMinutes: ONLINE_WINDOW_MS / 60_000,
+      inventoryWindowHours: 24,
+      total,
+      enabled,
+      online,
+      offline: enabled - online,
+      disabled,
+      neverSynced,
+      syncedWithin24Hours,
+      scanStatuses: scanStatuses.map(({ scanStatus, _count }) => ({
+        status: scanStatus,
+        count: _count._all,
+      })),
+      recentAgents: recentAgents.map((agent) => ({
+        ...agent,
+        online: agent.isEnabled && agent.lastSeenAt >= onlineCutoff,
+      })),
+    };
   }
 
   async setAgentEnabled(id: string, isEnabled: boolean, password: string) {

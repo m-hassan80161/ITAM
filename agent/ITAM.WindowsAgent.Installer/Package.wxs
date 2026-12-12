@@ -21,7 +21,7 @@
       </Directory>
     </StandardDirectory>
 
-    <Feature Id="Main">
+    <Feature Id="Main" AllowAdvertise="no">
       <ComponentGroupRef Id="AgentFiles" />
       <ComponentRef Id="AgentService" />
       <ComponentRef Id="AgentConfiguration" />

@@ -1,13 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { AssetMaintenanceReportAsset, TrackedAsset, assetsApi } from "../lib/api";
+import { TrackedAsset, assetsApi } from "../lib/api";
 import { BarcodeCameraScanner } from "../components/BarcodeCameraScanner";
-import { AssetMaintenanceReportDialog } from "../components/AssetMaintenanceReportDialog";
 import { EmptyState, ErrorState, PageHeader, Skeleton } from "../components/Ui";
 import { Pagination } from "../components/ui/Pagination";
 import { usePagination } from "../hooks/usePagination";
 import { useLanguage } from "../lib/locale";
-import { FileText } from "lucide-react";
 
 function formatDate(value: string, isEnglish: boolean) {
   return new Date(value).toLocaleString(isEnglish ? "en-US" : "ar-EG");
@@ -21,11 +19,6 @@ export function AssetMaintenance() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
-  const [reportOpen, setReportOpen] = useState(false);
-  const [reportAssets, setReportAssets] = useState<AssetMaintenanceReportAsset[]>([]);
-  const [reportLoading, setReportLoading] = useState(false);
-  const [reportError, setReportError] = useState("");
-  const [reportRetry, setReportRetry] = useState(0);
   const pagination = usePagination(assets, {
     storageKey: "asset-maintenance",
     defaultSize: 10,
@@ -38,13 +31,6 @@ export function AssetMaintenance() {
     setLoading(true);
     setError("");
   };
-  const openReport = () => {
-    setReportAssets([]);
-    setReportError("");
-    setReportLoading(true);
-    setReportOpen(true);
-  };
-
   useEffect(() => {
     let active = true;
     const timer = window.setTimeout(() => {
@@ -67,44 +53,6 @@ export function AssetMaintenance() {
     };
   }, [retry, search]);
 
-  useEffect(() => {
-    if (!reportOpen) return;
-    let active = true;
-    setReportAssets([]);
-    setReportError("");
-    setReportLoading(true);
-
-    const loadReport = async () => {
-      const pageSize = 100;
-      const firstPage = await assetsApi.maintenanceReport(search, 0, pageSize);
-      const reportResults = [...firstPage.data.data];
-      for (let offset = pageSize; offset < firstPage.data.total; offset += pageSize * 4) {
-        const pageCount = Math.min(4, Math.ceil((firstPage.data.total - offset) / pageSize));
-        const pages = await Promise.all(
-          Array.from({ length: pageCount }, (_, index) =>
-            assetsApi.maintenanceReport(search, offset + index * pageSize, pageSize),
-          ),
-        );
-        pages.forEach(({ data }) => reportResults.push(...data.data));
-      }
-      if (active) setReportAssets(reportResults);
-    };
-
-    void loadReport()
-      .catch(() => {
-        if (active) {
-          setReportError(isEnglish ? "Could not load all report data." : "تعذر تحميل بيانات التقرير بالكامل.");
-        }
-      })
-      .finally(() => {
-        if (active) setReportLoading(false);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [isEnglish, reportOpen, reportRetry, search]);
-
   return (
     <section className="space-y-6">
       <PageHeader
@@ -112,14 +60,12 @@ export function AssetMaintenance() {
         description={t("ابحث برقم الباركود أو الرقم التسلسلي أو الموديل لعرض تاريخ الجهاز.", "Search by barcode, serial number, or model to view a device's history.")}
         actions={
           <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={openReport}
-              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-indigo-700 px-4 py-2 text-center font-medium text-white transition hover:bg-indigo-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700"
+            <Link
+              to={`/reports?tab=assets${search.trim() ? `&maintenanceSearch=${encodeURIComponent(search.trim())}` : ""}`}
+              className="inline-flex min-h-11 items-center justify-center rounded-xl bg-indigo-700 px-4 py-2 text-center font-medium text-white transition hover:bg-indigo-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700"
             >
-              <FileText className="h-4 w-4" aria-hidden="true" />
-              {t("تقرير", "Report")}
-            </button>
+              {t("تقارير الصيانة والحركة", "Maintenance & movement reports")}
+            </Link>
             <Link to="/assets" className="inline-flex min-h-11 items-center justify-center rounded-xl border border-slate-300 px-4 py-2 text-center font-medium text-slate-700 transition hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">{t("العودة إلى سجل الأصول", "Back to the asset register")}</Link>
           </div>
         }
@@ -195,16 +141,6 @@ export function AssetMaintenance() {
           </div>
         </div>
       )}
-      <AssetMaintenanceReportDialog
-        open={reportOpen}
-        onClose={() => setReportOpen(false)}
-        assets={reportAssets}
-        search={search}
-        isEnglish={isEnglish}
-        loading={reportLoading}
-        error={reportError}
-        onRetry={() => setReportRetry((current) => current + 1)}
-      />
     </section>
   );
 }

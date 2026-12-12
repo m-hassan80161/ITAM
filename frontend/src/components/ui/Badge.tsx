@@ -1,4 +1,5 @@
 import { getTicketLabel } from "../../lib/labels";
+import { useLanguage } from "../../lib/locale";
 
 type BadgeKind = "status" | "priority" | "category" | "neutral";
 
@@ -34,6 +35,7 @@ export function Badge({
   label?: string;
   kind?: BadgeKind;
 }) {
+  const { isEnglish } = useLanguage();
   const colors =
     kind === "status"
       ? statusColors[value]
@@ -49,7 +51,7 @@ export function Badge({
         colors ?? "bg-slate-100 text-slate-800"
       }`}
     >
-      {label ?? getTicketLabel(value)}
+      {label ?? getTicketLabel(value, isEnglish)}
     </span>
   );
 }

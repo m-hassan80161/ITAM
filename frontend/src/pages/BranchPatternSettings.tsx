@@ -1,10 +1,11 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { BranchPattern, inventoryApi } from "../lib/api";
+import { BranchOption, BranchPattern, inventoryApi } from "../lib/api";
 import { EmptyState, ErrorState, PageHeader, Skeleton } from "../components/Ui";
 import { useLanguage } from "../lib/locale";
 import { usePagination } from "../hooks/usePagination";
 import { Pagination } from "../components/ui/Pagination";
 import { ResizableTable } from "../components/ui/ResizableTable";
+import { CentralizedSelect, CentralizedSelectOption } from "../components/ui/CentralizedSelect";
 
 const localize = (isEnglish: boolean, arabic: string, english: string) =>
   isEnglish ? english : arabic;
@@ -14,8 +15,11 @@ export function BranchPatternSettings() {
   const isEnglishRef = useRef(isEnglish);
   isEnglishRef.current = isEnglish;
   const [rules, setRules] = useState<BranchPattern[]>([]);
-  const [branches, setBranches] = useState<Array<{ name: string }>>([]);
+  const [branches, setBranches] = useState<BranchOption[]>([]);
   const [newBranch, setNewBranch] = useState("");
+  const [editingBranchName, setEditingBranchName] = useState<string | null>(null);
+  const [editedBranchName, setEditedBranchName] = useState("");
+  const [updatingBranch, setUpdatingBranch] = useState(false);
   const [source, setSource] = useState<BranchPattern["source"]>("DOMAIN");
   const [pattern, setPattern] = useState("");
   const [branch, setBranch] = useState("");
@@ -34,6 +38,9 @@ export function BranchPatternSettings() {
     defaultSize: 10,
     queryKey: "rules",
   });
+  const activeBranchOptions: CentralizedSelectOption[] = branches
+    .filter((option) => option.isActive !== false)
+    .map(({ name }) => ({ value: name, label: name }));
 
   const loadRules = useCallback(async () => {
     setError("");
@@ -41,7 +48,7 @@ export function BranchPatternSettings() {
     try {
       const [ruleResponse, branchResponse] = await Promise.all([
         inventoryApi.branchPatterns(),
-        inventoryApi.branches(),
+        inventoryApi.branches(true),
       ]);
       setRules(ruleResponse.data);
       setBranches(branchResponse.data);
@@ -69,15 +76,60 @@ export function BranchPatternSettings() {
     }
   };
 
-  const deleteBranch = async (name: string) => {
-    if (!window.confirm(localize(isEnglish, `حذف الفرع "${name}"؟`, `Delete the branch "${name}"?`))) return;
+  const createBranchFromSelector = async (name: string): Promise<CentralizedSelectOption> => {
+    try {
+      const { data } = await inventoryApi.createBranch(name);
+      setBranches((current) =>
+        current.some((item) => item.name === data.name)
+          ? current.map((item) => item.name === data.name ? { ...item, isActive: true } : item)
+          : [...current, data].sort((a, b) => a.name.localeCompare(b.name)),
+      );
+      return { value: data.name, label: data.name };
+    } catch (requestError) {
+      const status = (requestError as { response?: { status?: number } }).response?.status;
+      throw new Error(status === 400
+        ? localize(isEnglish, "الفرع موجود بالفعل أو أن الاسم غير صالح.", "The branch already exists or the name is invalid.")
+        : localize(isEnglish, "تعذر إضافة الفرع.", "Unable to add the branch."));
+    }
+  };
+
+  const deactivateBranch = async (name: string) => {
+    if (!window.confirm(localize(isEnglish, `تعطيل الفرع "${name}"؟ سيظل ظاهرًا في السجلات السابقة.`, `Deactivate "${name}"? It will remain visible in historical records.`))) return;
     setError("");
     try {
-      await inventoryApi.deleteBranch(name);
-      setNotice(localize(isEnglish, "تم حذف الفرع.", "Branch deleted."));
+      await inventoryApi.updateBranch(name, { isActive: false });
+      setNotice(localize(isEnglish, "تم تعطيل الفرع مع الاحتفاظ بالسجلات السابقة.", "Branch deactivated; historical records were preserved."));
       await loadRules();
     } catch {
-      setError(localize(isEnglish, "لا يمكن حذف الفرع طالما كان مستخدمًا في حساب أو قاعدة أو تذكرة.", "This branch cannot be deleted while it is used by an account, rule, or ticket."));
+      setError(localize(isEnglish, "تعذر تعطيل الفرع.", "Unable to deactivate the branch."));
+    }
+  };
+
+  const activateBranch = async (name: string) => {
+    setError("");
+    try {
+      await inventoryApi.updateBranch(name, { isActive: true });
+      setNotice(localize(isEnglish, "تم تفعيل الفرع.", "Branch activated."));
+      await loadRules();
+    } catch {
+      setError(localize(isEnglish, "تعذر تفعيل الفرع.", "Unable to activate the branch."));
+    }
+  };
+
+  const saveBranchEdit = async () => {
+    if (!editingBranchName || !editedBranchName.trim()) return;
+    setUpdatingBranch(true);
+    setError("");
+    try {
+      await inventoryApi.updateBranch(editingBranchName, { name: editedBranchName.trim() });
+      setEditingBranchName(null);
+      setEditedBranchName("");
+      setNotice(localize(isEnglish, "تم تحديث الفرع. أسماء الفروع في التذاكر التاريخية لم تتغير.", "Branch updated. Historical ticket branch names were not changed."));
+      await loadRules();
+    } catch {
+      setError(localize(isEnglish, "تعذر تعديل الفرع. تأكد أن الاسم غير مستخدم.", "Unable to update the branch. Make sure the name is not already in use."));
+    } finally {
+      setUpdatingBranch(false);
     }
   };
 
@@ -143,11 +195,29 @@ export function BranchPatternSettings() {
         <div className="flex flex-wrap gap-2">
           {loading ? (
             <div className="w-full rounded-lg bg-slate-50 p-4"><Skeleton label={localize(isEnglish, "جارٍ تحميل الفروع...", "Loading branches...")} /></div>
-          ) : branches.length ? branchPagination.pageItems.map(({ name }) => (
-            <span key={name} className="inline-flex max-w-full items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm">
-              {name}
-              <button type="button" onClick={() => void deleteBranch(name)} aria-label={localize(isEnglish, `حذف فرع ${name}`, `Delete branch ${name}`)} className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-lg leading-none text-red-700 hover:bg-red-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-red-600">×</button>
-            </span>
+          ) : branches.length ? branchPagination.pageItems.map(({ name, isActive }) => (
+            <div key={name} className="flex max-w-full flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2 text-sm">
+              {editingBranchName === name ? (
+                <>
+                  <input value={editedBranchName} onChange={(event) => setEditedBranchName(event.target.value)} aria-label={localize(isEnglish, "اسم الفرع الجديد", "New branch name")} maxLength={120} className="min-h-10 min-w-40 rounded-lg border border-slate-300 px-3 text-start" />
+                  <button type="button" disabled={updatingBranch || !editedBranchName.trim()} onClick={() => void saveBranchEdit()} className="min-h-9 rounded-lg bg-indigo-700 px-3 text-white disabled:opacity-60">{localize(isEnglish, "حفظ", "Save")}</button>
+                  <button type="button" disabled={updatingBranch} onClick={() => setEditingBranchName(null)} className="min-h-9 rounded-lg border border-slate-300 px-3">{localize(isEnglish, "إلغاء", "Cancel")}</button>
+                </>
+              ) : (
+                <>
+                  <span>{name}</span>
+                  <span className={isActive ? "rounded-full bg-green-100 px-2 py-1 text-xs font-semibold text-green-800" : "rounded-full bg-slate-200 px-2 py-1 text-xs font-semibold text-slate-700"}>
+                    {isActive ? localize(isEnglish, "نشط", "Active") : localize(isEnglish, "معطل", "Inactive")}
+                  </span>
+                  <button type="button" onClick={() => { setEditingBranchName(name); setEditedBranchName(name); }} aria-label={localize(isEnglish, `تعديل فرع ${name}`, `Edit branch ${name}`)} className="min-h-9 rounded-lg border border-slate-300 px-3 hover:bg-white">{localize(isEnglish, "تعديل", "Edit")}</button>
+                  {isActive ? (
+                    <button type="button" onClick={() => void deactivateBranch(name)} aria-label={localize(isEnglish, `تعطيل فرع ${name}`, `Deactivate branch ${name}`)} className="min-h-9 rounded-lg border border-amber-200 px-3 text-amber-800 hover:bg-amber-50">{localize(isEnglish, "تعطيل", "Deactivate")}</button>
+                  ) : (
+                    <button type="button" onClick={() => void activateBranch(name)} aria-label={localize(isEnglish, `تفعيل فرع ${name}`, `Activate branch ${name}`)} className="min-h-9 rounded-lg border border-green-200 px-3 text-green-800 hover:bg-green-50">{localize(isEnglish, "تفعيل", "Activate")}</button>
+                  )}
+                </>
+              )}
+            </div>
           )) : (
             <EmptyState
               title={localize(isEnglish, "لا توجد فروع بعد", "No branches yet")}
@@ -167,12 +237,27 @@ export function BranchPatternSettings() {
         <label className="text-sm font-medium">{localize(isEnglish, "النمط (نص يحتويه الاسم)", "Pattern (text contained in the name)")}
           <input required minLength={1} maxLength={120} value={pattern} onChange={(event) => setPattern(event.target.value)} className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600" placeholder={source === "DOMAIN" ? "cairo.company.local" : "CAI-"} dir="ltr" />
         </label>
-        <label className="text-sm font-medium">{localize(isEnglish, "الفرع", "Branch")}
-          <select required value={branch} onChange={(event) => setBranch(event.target.value)} className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600">
-            <option value="">{localize(isEnglish, "اختر الفرع", "Select a branch")}</option>
-            {branches.map(({ name }) => <option key={name} value={name}>{name}</option>)}
-          </select>
-        </label>
+        <CentralizedSelect
+          id="branch-pattern-branch"
+          mode="single"
+          label={localize(isEnglish, "الفرع", "Branch")}
+          value={branch}
+          onChange={setBranch}
+          options={activeBranchOptions}
+          placeholder={localize(isEnglish, "ابحث عن الفرع", "Search branches")}
+          emptyMessage={localize(isEnglish, "لا توجد فروع مطابقة.", "No matching branches.")}
+          loadingMessage={localize(isEnglish, "جارٍ تحميل الفروع...", "Loading branches...")}
+          retryLabel={localize(isEnglish, "إعادة المحاولة", "Retry")}
+          createErrorFallback={localize(isEnglish, "تعذر إضافة الفرع.", "Unable to add a branch.")}
+          requiredMessage={localize(isEnglish, "اختر فرعًا من القائمة.", "Choose a branch from the list.")}
+          selectedLabel={localize(isEnglish, "الفروع المحددة", "Selected branches")}
+          removeLabel={(label) => localize(isEnglish, `إزالة ${label}`, `Remove ${label}`)}
+          required
+          loading={loading}
+          canCreate
+          onCreate={createBranchFromSelector}
+          createLabel={(name) => localize(isEnglish, `إضافة فرع «${name}»`, `Add branch “${name}”`)}
+        />
         <button disabled={saving} className="min-h-11 rounded-lg bg-indigo-700 px-4 py-2 text-white hover:bg-indigo-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-50 md:col-span-3">
           {saving ? localize(isEnglish, "جارٍ الحفظ...", "Saving...") : localize(isEnglish, "إضافة قاعدة", "Add Rule")}
         </button>
