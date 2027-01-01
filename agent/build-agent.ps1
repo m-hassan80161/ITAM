@@ -2,7 +2,7 @@ param(
     [string]$AgentUpdatePublicKeyFile,
     [string]$ServerCertificateFile,
     [string]$ServerUrl,
-    [string]$Version = "3.0.5",
+    [string]$Version = "5.0.1",
     [switch]$NoPause
 )
 

@@ -8,6 +8,9 @@ import { Request } from "express";
 import { Reflector } from "@nestjs/core";
 import { createHash } from "node:crypto";
 import { PrismaService } from "../../common/prisma/prisma.service";
+import { UserRole } from "@prisma/client";
+import { PERMISSION_KEYS, SUPER_ADMIN_PERMISSION_KEYS } from "../permissions/permission-catalog";
+import { effectivePermissionKeys } from "../permissions/permission-checks";
 import {
   IS_PUBLIC_KEY,
   SESSION_COOKIE,
@@ -67,8 +70,33 @@ export class AuthGuard implements CanActivate {
       throw new UnauthorizedException("Account is disabled");
     }
     request.adminSessionId = session.id;
-    const { isActive: _isActive, ...user } = session.admin;
-    request.user = user;
+    const { isActive: _isActive, ...baseUser } = session.admin;
+    if (baseUser.role === UserRole.SUPER_ADMIN) {
+      request.user = { ...baseUser, permissions: [...SUPER_ADMIN_PERMISSION_KEYS] };
+      return true;
+    }
+    const [roleRows, overrideRows] = await Promise.all([
+      this.prisma.rolePermission.findMany({
+        where: { role: baseUser.role },
+        select: { permission: { select: { key: true } } },
+      }),
+      this.prisma.userPermissionOverride.findMany({
+        where: { userId: baseUser.id },
+        select: { effect: true, permission: { select: { key: true } } },
+      }),
+    ]);
+    const rolePermissions = roleRows.map((row) => row.permission.key);
+    const overrides = overrideRows.map((row) => ({
+      permissionKey: row.permission.key,
+      effect: row.effect,
+    }));
+    const permissions = effectivePermissionKeys(
+      baseUser.role,
+      rolePermissions,
+      overrides,
+      PERMISSION_KEYS,
+    );
+    request.user = { ...baseUser, permissions };
     return true;
   }
 

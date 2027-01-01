@@ -35,6 +35,17 @@ export class AgentHeartbeatDto {
   macAddresses: string[];
 
   @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  biosSerial?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  @MaxLength(32, { each: true })
+  physicalMacAddresses?: string[];
+
+  @IsOptional()
   @IsArray()
   @IsIP(undefined, { each: true })
   ipAddresses?: string[];
@@ -42,4 +53,19 @@ export class AgentHeartbeatDto {
   @IsOptional()
   @IsObject()
   snapshot?: Prisma.InputJsonObject;
+
+  /**
+   * The server origin this Agent is currently configured with. Used only to
+   * detect whether an administrator-requested server-address migration has
+   * already been applied (and to record a URL the Agent had to revert from).
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  serverUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  rejectedServerUrl?: string;
 }

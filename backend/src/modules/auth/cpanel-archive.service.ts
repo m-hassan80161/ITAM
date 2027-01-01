@@ -1,21 +1,21 @@
 import {
   BadRequestException,
   ConflictException,
-  ForbiddenException,
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { Prisma, UserRole } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { PrismaService } from "../../common/prisma/prisma.service";
 import { AuthenticatedUser } from "./authenticated-user";
 import { CPANEL_CSV_MAX_BYTES, parseCpanelCsv } from "./cpanel-csv";
+import { assertPermission } from "../permissions/permission-checks";
 
 @Injectable()
 export class CpanelArchiveService {
   constructor(private readonly prisma: PrismaService) {}
 
   async listAccounts(actor: AuthenticatedUser, prefix?: string, search?: string) {
-    this.assertSupportStaff(actor);
+    assertPermission(actor, "cpanel.view", "Only support staff can access cPanel Mails");
     const normalizedPrefix = prefix?.trim();
     const normalizedSearch = search?.trim();
     const where = normalizedSearch
@@ -73,7 +73,7 @@ export class CpanelArchiveService {
   }
 
   async searchAssignmentEmails(actor: AuthenticatedUser, search?: string) {
-    this.assertSupportStaff(actor);
+    assertPermission(actor, "cpanel.view", "Only support staff can access cPanel Mails");
     const prefix = search?.trim();
     if (!prefix) return [];
     return this.prisma.cpanelAccount.findMany({
@@ -85,7 +85,7 @@ export class CpanelArchiveService {
   }
 
   async addAccount(actor: AuthenticatedUser, email: string, displayName?: string) {
-    this.assertSupportStaff(actor);
+    assertPermission(actor, "cpanel.manage", "Only support staff can access cPanel Mails");
     const username = email.trim().toLowerCase();
     const existing = await this.prisma.cpanelAccount.findUnique({ where: { username } });
     if (existing) throw new ConflictException("This email is already in cPanel Mails");
@@ -111,7 +111,7 @@ export class CpanelArchiveService {
   }
 
   async importAccounts(actor: AuthenticatedUser, emails: string[]) {
-    this.assertSupportStaff(actor);
+    assertPermission(actor, "cpanel.manage", "Only support staff can access cPanel Mails");
     const normalizedEmails = emails.map((email) => email.trim().toLowerCase());
     const uniqueEmails = [...new Set(normalizedEmails)];
     const result = await this.prisma.cpanelAccount.createMany({
@@ -130,7 +130,7 @@ export class CpanelArchiveService {
   }
 
   async importCsv(actor: AuthenticatedUser, file: { originalname: string; buffer: Buffer }) {
-    this.assertSupportStaff(actor);
+    assertPermission(actor, "cpanel.manage", "Only support staff can access cPanel Mails");
     if (!file.originalname.toLowerCase().endsWith(".csv")) {
       throw new BadRequestException("يجب اختيار ملف CSV.");
     }
@@ -162,7 +162,7 @@ export class CpanelArchiveService {
   }
 
   async deleteAccount(actor: AuthenticatedUser, username: string) {
-    this.assertSupportStaff(actor);
+    assertPermission(actor, "cpanel.manage", "Only support staff can access cPanel Mails");
     const account = await this.prisma.cpanelAccount.findUnique({
       where: { username },
       select: { username: true },
@@ -172,9 +172,5 @@ export class CpanelArchiveService {
     return { username: account.username };
   }
 
-  private assertSupportStaff(actor: AuthenticatedUser) {
-    if (actor.role !== UserRole.ADMIN && actor.role !== UserRole.SUPER_ADMIN) {
-      throw new ForbiddenException("Only support staff can access cPanel Mails");
-    }
-  }
+
 }

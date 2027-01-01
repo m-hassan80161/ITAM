@@ -4,6 +4,7 @@ import { PrismaService } from "../../common/prisma/prisma.service";
 import { AuthenticatedUser } from "../auth/authenticated-user";
 import { LogQueryDto } from "./dto/log-query.dto";
 import { ClientLogDto } from "./dto/client-log.dto";
+import { hasPermission } from "../permissions/permission-checks";
 
 @Injectable()
 export class LogsService {
@@ -359,7 +360,7 @@ export class LogsService {
   }
 
   private assertCanViewLogs(actor: AuthenticatedUser) {
-    if (actor.role !== UserRole.SUPER_ADMIN && actor.role !== UserRole.MANAGER) {
+    if (actor.role !== UserRole.SUPER_ADMIN && !hasPermission(actor, "logs.view")) {
       throw new ForbiddenException("Manager access required");
     }
   }

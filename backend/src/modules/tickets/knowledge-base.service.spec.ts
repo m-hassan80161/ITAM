@@ -13,9 +13,9 @@ describe("KnowledgeBaseService article management", () => {
     department: null,
     role: UserRole.ADMIN,
     branch: null,
-    managedBranches: [],
+    managedBranches: [], permissions: ["knowledge.view", "knowledge.create", "knowledge.edit", "knowledge.delete"],
   };
-  const manager: AuthenticatedUser = { ...admin, role: UserRole.MANAGER };
+  const manager: AuthenticatedUser = { ...admin, role: UserRole.MANAGER, permissions: ["knowledge.view", "knowledge.create"] };
   const article = {
     id: "article-id",
     title: "Existing title",
@@ -67,7 +67,7 @@ describe("KnowledgeBaseService article management", () => {
     }));
   });
 
-  it("rejects non-admin users before editing or deleting", async () => {
+  it("rejects users without edit/delete permission before editing or deleting", async () => {
     await expect(service.update(manager, article.id, { title: "Updated title" }))
       .rejects.toBeInstanceOf(ForbiddenException);
     await expect(service.delete(manager, article.id))

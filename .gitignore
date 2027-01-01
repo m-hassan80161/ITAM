@@ -32,31 +32,106 @@ Thumbs.db
 .env.bak
 
 # Environment and secrets
+.env
 .env*
+*.env
 !.env.example
+!.env.*.example
+.env.local
+.env.*.local
+.env.*.tmp
+.env.swp
+.env.bak
 
 # Private keys, certificates with private key material, and credential stores
+# Public keys/certificates are intentionally NOT ignored (see negations below).
 *.key
+*.key.pem
 *.pem
 *private*.pem
 *secret*.pem
+*private*.key
+*secret*.key
+*.p8
+*.ppk
 *.p12
 *.pfx
 *.keystore
 *.jks
+*.kdbx
+# Allow intentionally shared public keys (e.g. Agent update verification key)
+!*-public.pem
+!*-public-*.pem
+!agent/*-public.pem
 
-# Agent signing key
+# SSH private keys
+id_rsa
+id_rsa.*
+!id_rsa.pub
+id_ed25519
+id_ed25519.*
+!id_ed25519.pub
+id_ecdsa
+id_ecdsa.*
+!id_ecdsa.pub
+id_dsa
+id_dsa.*
+!id_dsa.pub
+
+# Agent signing keys and local signing-key directories
 agent/agent-release-private.pem
+agent/*-private*.pem
+agent/private-keys/
+agent/signing/
+signing/
+signing-keys/
+private-keys/
+secrets/
+.secrets/
+docs/ai-context/REPOSITORY_SECRET_AUDIT.md
+
+# Credential and secret configuration files
+*credentials*.json
+service-account*.json
+*-service-account*.json
+*.secret
+*.secrets
+*.secret.*
+*-secret.*
+*.token
+*.pwd
+.netrc
+.git-credentials
+.npmrc
+.pypirc
+.aws/
 
 # Database
 postgres_data/
 *.sql
+*.sql.gz
+*.dump
+*.pgdump
+*.dump.sql
 *.sqlite
+*.sqlite3
 *.db
+backups/
+backup/
+db-backups/
 
 !backend/prisma/migrations/
 !backend/prisma/migrations/*.sql
 !backend/prisma/migrations/**/*.sql
+
+# Archives and sensitive backups (may contain credentials or database dumps)
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.7z
+*.rar
+*.backup
 
 # Testing
 coverage/
@@ -93,6 +168,10 @@ lerna-debug.log*
 *.swp
 *.swo
 *.tmp
+*.temp
+*.part
+*.partial
+*.bak.*
 *#
 
 #

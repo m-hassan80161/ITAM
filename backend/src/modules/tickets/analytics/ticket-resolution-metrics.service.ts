@@ -13,6 +13,7 @@ export interface ResolutionMetricsFilter {
   resolvedById?: string;
   status?: TicketStatus;
   closed?: boolean;
+  scopeSql?: Prisma.Sql;
 }
 
 type AggregateRow = {
@@ -55,6 +56,7 @@ export class TicketResolutionMetricsService {
       ${range.lte ? Prisma.sql`AND ${column} <= ${range.lte}` : Prisma.empty}
     `;
     const extraFilters = Prisma.sql`
+      ${filter.scopeSql ? Prisma.sql`AND ${filter.scopeSql}` : Prisma.empty}
       ${filter.branch ? Prisma.sql`AND t."branch" = ${filter.branch}` : Prisma.empty}
       ${filter.assignedAdminId ? Prisma.sql`AND t."assignedAdminId" = ${filter.assignedAdminId}` : Prisma.empty}
       ${filter.category ? Prisma.sql`AND t."category"::text = ${filter.category}` : Prisma.empty}
@@ -69,7 +71,7 @@ export class TicketResolutionMetricsService {
                t."assignedAdminId",
                t."waitingUserDurationMs"
         FROM "Ticket" t
-        WHERE t."status" IN (${TicketStatus.RESOLVED}::"TicketStatus", ${TicketStatus.CLOSED}::"TicketStatus")
+        WHERE t."status" = ${TicketStatus.CLOSED}::"TicketStatus"
           ${extraFilters}
       ),
       valid AS (
@@ -113,10 +115,7 @@ export class TicketResolutionMetricsService {
             SELECT 1 FROM "TicketStatusHistory" terminal_event
             WHERE terminal_event."ticketId" = v."id"
               AND terminal_event."isBackfill" = false
-              AND terminal_event."toStatus" IN (
-                ${TicketStatus.RESOLVED}::"TicketStatus",
-                ${TicketStatus.CLOSED}::"TicketStatus"
-              )
+              AND terminal_event."toStatus" = ${TicketStatus.CLOSED}::"TicketStatus"
               AND terminal_event."changedAt" = v."resolvedAt"
           ) AS has_final_resolution_event
         FROM valid v
@@ -167,9 +166,7 @@ export class TicketResolutionMetricsService {
 
 function excludesAllResolvedTickets(filter: ResolutionMetricsFilter) {
   return filter.closed === false ||
-    (filter.status !== undefined &&
-      filter.status !== TicketStatus.RESOLVED &&
-      filter.status !== TicketStatus.CLOSED);
+    (filter.status !== undefined && filter.status !== TicketStatus.CLOSED);
 }
 
 function mapSummary(result: AggregateRow) {

@@ -1,11 +1,11 @@
 ---
 name: itam-ui-standards
-description: Mandatory UI/UX standards for every change in the ITAM (IT Asset Platform) frontend. Use for ANY work on pages, tables, lists, tickets, device/asset screens, forms, dialogs, reports or printing. Enforces pagination on all long lists, tabs/sections for long pages, unified ticket UI, Arabic RTL, role-safe actions, and protects A4 report printing, 70x45mm asset labels and Arabic CSV export.
+description: Mandatory UI/UX standards for every change in the ITAM (IT Asset Platform) frontend. Use for ANY work on pages, tables, lists, tickets, device/asset screens, forms, dialogs, reports or printing. Enforces pagination on all long lists, tabs/sections for long pages, unified ticket UI, Floating UI portal dropdowns (no layout shift, no clipping), Arabic RTL, role-safe actions, and protects A4 report printing, 70x45mm asset labels and Arabic CSV export.
 ---
 
 # ITAM UI Standards (apply to EVERY UI change)
 
-Stack: React + TypeScript + Tailwind + lucide-react. Arabic RTL. Do NOT add UI libraries.
+Stack: React + TypeScript + Tailwind + lucide-react. Arabic RTL. Do NOT add UI libraries — the sole positioning exception is `@floating-ui/react-dom` (direct dependency, 2.1.9) used only through the shared `FloatingPanel`.
 
 ## 0. Non-negotiable constraints
 - Presentation changes only. Do NOT change business logic, API contracts, route paths, field names, form behavior, DB schema, or role permissions.
@@ -190,6 +190,22 @@ Admin branch tickets, closed archive, manager dashboard, employee requests: all 
 - One palette: primary indigo, success green, warning amber, danger red, neutral slate. Light background, white surfaces, `rounded-xl`, `border-slate-200`, subtle shadow.
 - Text sizes: 12/14/16/20/24/32. Muted text must keep contrast >= 4.5:1.
 - Spacing scale 4/8/12/16/24/32. Reuse the shared components (`PageHeader`, `Card`, `DataTable`, `Badge`, `EmptyState`, `ErrorState`, `Skeleton`, `ConfirmDialog`, `Toast`, `Pagination`).
+- Semantic control tokens live in `src/index.css` (`--control-bg`, `--control-border`, `--control-focus-*`, `--surface*`, `--text*`, `--dropdown-*`, `--z-floating`). Migrate components to them gradually; do not hard-code new colors. Dark Mode stays OFF — a future `[data-theme="dark"]` block only remaps these aliases.
+
+## 7.5 Dropdowns, menus and floating overlays (mandatory)
+- Every dropdown/listbox/menu/suggestion panel MUST render through `src/components/ui/FloatingPanel.tsx` (Floating UI + body Portal). Never position panels with hand-written `absolute`/`top-full`/`w-full` inside a table, card, or scroll container — they get clipped by `overflow` ancestors and can push page content (layout shift).
+- `FloatingPanel` owns positioning: `offset` → `flip` → `shift` → `size` middleware, `strategy: "fixed"`, `autoUpdate` on scroll/resize, and `z-index: var(--z-floating)` (above dialogs at 60). Dismiss = outside `mousedown` + `Escape` via `onDismiss`; keep ONE dismiss owner per component (remove legacy `rootRef.contains` listeners once the panel is portaled, or option clicks die on `mousedown`).
+- Uniform dropdown height policy: every floating panel is capped at `FLOATING_PANEL_MAX_HEIGHT` (320px) AND at the viewport space reported by `size()` (`availableHeight`), whichever is smaller — never taller than the viewport, and it flips upward near the bottom edge. Only the panel body scrolls (`.it-floating-scroll`, thin token scrollbar, mouse wheel + touch, `overscroll-contain`); never add a second nested `overflow-y-auto` wrapper inside a panel. Pin any search/header via the `header` slot and any footer/pagination via the `footer` slot so they stay visible while the list scrolls. Opening a panel must never move content below it. This cap applies to dropdowns/menus/suggestion panels only — accordions/disclosure sections expand in page flow and are exempt (the wide scrollable sidebar nav region and the embedded `RolePermissions` user list keep their own page-flow scrolling).
+- Native `<select>` elements stay native: do not replace them with custom selects without a concrete need. They share the central control treatment in `index.css` (44px min-height, token border/bg, focus ring, disabled state, placeholder color).
+- Keep component APIs and business behavior unchanged when adopting `FloatingPanel` (same props, keyboard handling, selection flow, focus return). Existing adopters: `CentralizedSelect`, `CpanelEmployeePicker`, `TicketForm` email suggestions, `DeviceList` row-actions menu.
+- A toggle button that opens a `FloatingPanel` must not let its own `mousedown` reach the panel's outside-dismiss listener before its `click` toggles state (stop propagation on the toggle's `mousedown`).
+- Panels are hidden in print via `.it-floating-panel` in the print block. Never let an open dropdown affect A4 reports, asset labels, or CSV export.
+
+## 7.6 No manual resizing (mandatory)
+- Manual resize is forbidden platform-wide: no resize handles on cards/panels/frames, no draggable table columns, no resizable sidebar, and no browser-native textarea grip (`resize: none` is set centrally in `index.css`).
+- Sizing is owned by CSS only: Grid/Flex distribution, fixed design-system sizes, and responsive breakpoints. Wide tables keep `min-w-*` inside an `overflow-x-auto` container so they scroll horizontally on small screens instead of needing dragged columns.
+- Do NOT reintroduce resize hooks/observers/state (e.g. frame/column pointer drag + `localStorage` widths). The legacy `ResizableTable` name remains only as a compatibility wrapper: it renders a plain fixed-width table and ignores saved widths.
+- Responsive layout behavior (breakpoint-driven wrapping/scrolling) is not manual resizing and must be preserved. Scroll and unrelated drag-and-drop features are also unaffected.
 
 ## 8. States, forms, dialogs, accessibility
 - Every data view has loading (skeleton), empty (icon + text + CTA), error (message + retry), and success (toast) states.

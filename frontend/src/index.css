@@ -2,13 +2,130 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Self-hosted fonts (Phase 1): Inter for Latin, IBM Plex Sans Arabic for Arabic.
+   Only the 400/500/600 weights actually used are shipped, each with
+   font-display: swap. The previous system stack remains as a fallback. */
+/* Inter — variable font, self-hosted single file (400–600). */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url('/fonts/inter-var-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* IBM Plex Sans Arabic 400 — arabic subset (self-hosted) */
+@font-face {
+  font-family: 'IBM Plex Sans Arabic';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/plex-arabic-400-arabic.woff2') format('woff2');
+  unicode-range: U+0600-06FF, U+0750-077F, U+0870-0891, U+0897-08E1, U+08E3-08FF, U+200C-200E, U+2010-2011, U+204F, U+2E41, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC, U+102E0-102FB, U+10E60-10E7E, U+10EC2-10EC7, U+10EC9-10EEE, U+10EF0-10EFF, U+1EE00-1EE03, U+1EE05-1EE1F, U+1EE21-1EE22, U+1EE24, U+1EE27, U+1EE29-1EE32, U+1EE34-1EE37, U+1EE39, U+1EE3B, U+1EE42, U+1EE47, U+1EE49, U+1EE4B, U+1EE4D-1EE4F, U+1EE51-1EE52, U+1EE54, U+1EE57, U+1EE59, U+1EE5B, U+1EE5D, U+1EE5F, U+1EE61-1EE62, U+1EE64, U+1EE67-1EE6A, U+1EE6C-1EE72, U+1EE74-1EE77, U+1EE79-1EE7C, U+1EE7E, U+1EE80-1EE89, U+1EE8B-1EE9B, U+1EEA1-1EEA3, U+1EEA5-1EEA9, U+1EEAB-1EEBB, U+1EEF0-1EEF1;
+}
+
+/* IBM Plex Sans Arabic 400 — latin-ext subset (self-hosted) */
+@font-face {
+  font-family: 'IBM Plex Sans Arabic';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/plex-arabic-400-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+/* IBM Plex Sans Arabic 400 — latin subset (self-hosted) */
+@font-face {
+  font-family: 'IBM Plex Sans Arabic';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/plex-arabic-400-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* IBM Plex Sans Arabic 500 — arabic subset (self-hosted) */
+@font-face {
+  font-family: 'IBM Plex Sans Arabic';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('/fonts/plex-arabic-500-arabic.woff2') format('woff2');
+  unicode-range: U+0600-06FF, U+0750-077F, U+0870-0891, U+0897-08E1, U+08E3-08FF, U+200C-200E, U+2010-2011, U+204F, U+2E41, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC, U+102E0-102FB, U+10E60-10E7E, U+10EC2-10EC7, U+10EC9-10EEE, U+10EF0-10EFF, U+1EE00-1EE03, U+1EE05-1EE1F, U+1EE21-1EE22, U+1EE24, U+1EE27, U+1EE29-1EE32, U+1EE34-1EE37, U+1EE39, U+1EE3B, U+1EE42, U+1EE47, U+1EE49, U+1EE4B, U+1EE4D-1EE4F, U+1EE51-1EE52, U+1EE54, U+1EE57, U+1EE59, U+1EE5B, U+1EE5D, U+1EE5F, U+1EE61-1EE62, U+1EE64, U+1EE67-1EE6A, U+1EE6C-1EE72, U+1EE74-1EE77, U+1EE79-1EE7C, U+1EE7E, U+1EE80-1EE89, U+1EE8B-1EE9B, U+1EEA1-1EEA3, U+1EEA5-1EEA9, U+1EEAB-1EEBB, U+1EEF0-1EEF1;
+}
+
+/* IBM Plex Sans Arabic 500 — latin-ext subset (self-hosted) */
+@font-face {
+  font-family: 'IBM Plex Sans Arabic';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('/fonts/plex-arabic-500-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+/* IBM Plex Sans Arabic 500 — latin subset (self-hosted) */
+@font-face {
+  font-family: 'IBM Plex Sans Arabic';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('/fonts/plex-arabic-500-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* IBM Plex Sans Arabic 600 — arabic subset (self-hosted) */
+@font-face {
+  font-family: 'IBM Plex Sans Arabic';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('/fonts/plex-arabic-600-arabic.woff2') format('woff2');
+  unicode-range: U+0600-06FF, U+0750-077F, U+0870-0891, U+0897-08E1, U+08E3-08FF, U+200C-200E, U+2010-2011, U+204F, U+2E41, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC, U+102E0-102FB, U+10E60-10E7E, U+10EC2-10EC7, U+10EC9-10EEE, U+10EF0-10EFF, U+1EE00-1EE03, U+1EE05-1EE1F, U+1EE21-1EE22, U+1EE24, U+1EE27, U+1EE29-1EE32, U+1EE34-1EE37, U+1EE39, U+1EE3B, U+1EE42, U+1EE47, U+1EE49, U+1EE4B, U+1EE4D-1EE4F, U+1EE51-1EE52, U+1EE54, U+1EE57, U+1EE59, U+1EE5B, U+1EE5D, U+1EE5F, U+1EE61-1EE62, U+1EE64, U+1EE67-1EE6A, U+1EE6C-1EE72, U+1EE74-1EE77, U+1EE79-1EE7C, U+1EE7E, U+1EE80-1EE89, U+1EE8B-1EE9B, U+1EEA1-1EEA3, U+1EEA5-1EEA9, U+1EEAB-1EEBB, U+1EEF0-1EEF1;
+}
+
+/* IBM Plex Sans Arabic 600 — latin-ext subset (self-hosted) */
+@font-face {
+  font-family: 'IBM Plex Sans Arabic';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('/fonts/plex-arabic-600-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+/* IBM Plex Sans Arabic 600 — latin subset (self-hosted) */
+@font-face {
+  font-family: 'IBM Plex Sans Arabic';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('/fonts/plex-arabic-600-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
 :root {
   color-scheme: light;
   font-family: var(--font-family-sans);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
 
-  --font-family-sans: "Noto Sans Arabic", "Segoe UI", Tahoma, Arial, sans-serif;
+  /* Language stacks: English prefers Inter, Arabic prefers IBM Plex Sans
+     Arabic; the previous fonts remain fallbacks (no behavior change if a
+     WOFF2 file fails to load). */
+  --font-family-sans: "Inter", "IBM Plex Sans Arabic", "Noto Sans Arabic", "Segoe UI", Tahoma, Arial, sans-serif;
+  --font-family-en: "Inter", "Segoe UI", Tahoma, Arial, sans-serif;
+  --font-family-ar: "IBM Plex Sans Arabic", "Noto Sans Arabic", "Segoe UI", Tahoma, Arial, sans-serif;
+  --font-size-page: 1.5rem;
+  --font-size-section: 1.125rem;
+  --font-size-body: 1rem;
+  --font-size-sm: 0.875rem;
+  --font-size-caption: 0.8125rem;
+  --line-height-page: 1.25;
+  --line-height-section: 1.35;
+  --line-height-body: 1.6;
+  --line-height-body-ar: 1.75;
 
   --primary-50: #eff6ff;
   --primary-100: #dbeafe;
@@ -82,17 +199,103 @@
   --waiting-900: #581c87;
   --waiting-950: #3b0764;
 
-  --background: var(--neutral-50);
-  --surface: #ffffff;
-  --border: var(--neutral-200);
-  --text: var(--neutral-900);
-  --text-muted: var(--neutral-600);
-  --color-primary: #2563eb;
+  /* Semantic color pairs (Phase 1). Every state must define background AND
+     foreground together from these pairs — never one without the other.
+     Existing shade tokens above stay as the source values; components keep
+     working during the gradual migration. */
+  --color-background: var(--neutral-50);
+  --color-on-background: var(--neutral-900);
+  --color-surface: #ffffff;
+  --color-on-surface: var(--neutral-900);
+  --color-surface-muted: var(--neutral-100);
+  --color-on-surface-muted: var(--neutral-700);
+  --color-surface-sunken: var(--neutral-100);
+  --color-surface-raised: #ffffff;
+  --color-border: var(--neutral-200);
+  --color-border-strong: var(--neutral-300);
+  --color-primary: var(--primary-600);
   --color-on-primary: #ffffff;
-  --color-accent: #ea580c;
+  --color-primary-hover: var(--primary-800);
+  --color-on-primary-hover: #ffffff;
+  --color-primary-pressed: var(--primary-900);
+  --color-on-primary-pressed: #ffffff;
+  --color-primary-selected: var(--primary-700);
+  --color-on-primary-selected: #ffffff;
+  --color-primary-soft: var(--primary-50);
+  --color-on-primary-soft: var(--primary-800);
   --color-success: var(--success-700);
+  --color-on-success: #ffffff;
+  --color-success-hover: var(--success-800);
   --color-warning: var(--warning-800);
+  --color-on-warning: #ffffff;
+  --color-warning-soft: var(--warning-50);
+  --color-on-warning-soft: var(--warning-800);
   --color-danger: var(--danger-700);
+  --color-on-danger: #ffffff;
+  --color-danger-hover: var(--danger-800);
+  --color-on-danger-hover: #ffffff;
+  --color-danger-soft: var(--danger-50);
+  --color-on-danger-soft: var(--danger-800);
+  --color-info: var(--primary-700);
+  --color-on-info: #ffffff;
+  --color-sidebar: var(--primary-950);
+  --color-on-sidebar: var(--primary-100);
+  --color-on-sidebar-muted: var(--primary-300);
+  --color-sidebar-hover: var(--primary-900);
+  --color-on-sidebar-hover: #ffffff;
+  --color-sidebar-active: var(--primary-800);
+  --color-on-sidebar-active: #ffffff;
+  --color-sidebar-border: var(--primary-800);
+  --color-focus: var(--primary-600);
+  --color-on-focus: #ffffff;
+  --color-selection: #bfdbfe;
+  --color-on-selection: var(--neutral-900);
+  --color-selection-sidebar: var(--primary-600);
+  --color-on-selection-sidebar: #ffffff;
+  --color-disabled-bg: var(--neutral-100);
+  --color-on-disabled: var(--neutral-700);
+  --color-disabled-border: var(--neutral-500);
+
+  --background: var(--color-background);
+  --surface: var(--color-surface);
+  --surface-sunken: var(--color-surface-sunken);
+  --surface-disabled: var(--color-disabled-bg);
+  --border: var(--color-border);
+  --border-strong: var(--color-border-strong);
+  --text: var(--color-on-surface);
+  --text-muted: var(--neutral-600);
+  --text-disabled: var(--color-on-disabled);
+
+  /* Semantic control tokens (shared by inputs, native selects, buttons).
+     Dark Mode stays OFF for now; a future `[data-theme="dark"]` block only
+     needs to remap these aliases — components must not hard-code colors. */
+  --control-bg: var(--color-surface);
+  --control-bg-disabled: var(--color-disabled-bg);
+  --control-border: var(--neutral-500);
+  --control-border-hover: var(--neutral-600);
+  --control-text: var(--color-on-surface);
+  --control-text-muted: var(--text-muted);
+  --control-text-disabled: var(--color-on-disabled);
+  --control-focus-ring: rgb(37 99 235 / 0.22);
+  --control-focus-border: var(--primary-600);
+  --control-radius: var(--radius-control);
+  --control-height: 2.5rem;
+  --control-height-compact: 2rem;
+  --control-height-touch: 2.75rem;
+  --control-padding-inline: 0.75rem;
+  --control-padding-block: 0.5rem;
+  --control-shadow: var(--shadow-sm);
+  --dropdown-bg: var(--surface);
+  --dropdown-border: var(--border);
+  --dropdown-shadow: var(--shadow-lg);
+  --dropdown-hover-bg: var(--primary-50);
+  --dropdown-selected-bg: var(--primary-50);
+  /* Uniform thin scrollbar for floating dropdown bodies */
+  --scrollbar-size: 0.5rem;
+  --scrollbar-thumb: var(--neutral-300);
+  --scrollbar-thumb-hover: var(--neutral-400);
+  --scrollbar-track: transparent;
+  --color-accent: #ea580c;
   --space-1: 0.25rem;
   --space-2: 0.5rem;
   --space-3: 0.75rem;
@@ -111,6 +314,8 @@
   --z-sidebar: 40;
   --z-overlay: 50;
   --z-dialog: 60;
+  /* Portal dropdowns/menus (FloatingPanel) must render above dialogs. */
+  --z-floating: 70;
 }
 
 * {
@@ -128,8 +333,27 @@ body {
   background: var(--background);
   color: var(--text);
   font-family: var(--font-family-sans);
-  font-size: 1rem;
-  line-height: 1.5;
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
+}
+
+html[lang="ar"] body {
+  font-family: var(--font-family-ar);
+  line-height: var(--line-height-body-ar);
+}
+
+html[lang="en"] body {
+  font-family: var(--font-family-en);
+}
+
+::selection {
+  background: var(--color-selection);
+  color: var(--color-on-selection);
+}
+
+.app-sidebar ::selection {
+  background: var(--color-selection-sidebar);
+  color: var(--color-on-selection-sidebar);
 }
 
 button,
@@ -162,8 +386,12 @@ textarea,
 }
 
 :focus-visible {
-  outline: 3px solid var(--primary-500);
+  outline: 3px solid var(--color-focus);
   outline-offset: 2px;
+}
+
+.app-sidebar :focus-visible {
+  outline-color: var(--primary-200);
 }
 
 .ui-skip-link {
@@ -196,12 +424,18 @@ main :where(*) {
 
 main :where(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
   max-width: 100%;
-  min-height: 2.75rem;
+  min-height: var(--control-height);
 }
 
 main :where(button) {
   max-width: 100%;
-  min-height: 2.75rem;
+  min-height: var(--control-height);
+}
+
+@media (pointer: coarse) {
+  main :where(input:not([type="checkbox"]):not([type="radio"]), select, textarea, button) {
+    min-height: var(--control-height-touch);
+  }
 }
 
 main :where(input[type="checkbox"], input[type="radio"]) {
@@ -209,14 +443,40 @@ main :where(input[type="checkbox"], input[type="radio"]) {
 }
 
 main :where(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
-  border-color: var(--border);
-  background-color: var(--surface);
+  border-color: var(--control-border);
+  background-color: var(--control-bg);
+  color: var(--control-text);
+  border-radius: var(--control-radius);
+  padding-inline: var(--control-padding-inline);
 }
 
 main :where(input:not([type="checkbox"]):not([type="radio"]), select, textarea):focus {
-  border-color: var(--primary-500);
-  box-shadow: 0 0 0 3px rgb(59 130 246 / 0.16);
+  border-color: var(--control-focus-border);
+  box-shadow: 0 0 0 3px var(--control-focus-ring);
   outline: none;
+}
+
+main :where(input:not([type="checkbox"]):not([type="radio"]), select, textarea):disabled {
+  background-color: var(--control-bg-disabled);
+  color: var(--control-text-disabled);
+  cursor: not-allowed;
+}
+
+main :where(input, select, textarea)::placeholder {
+  color: var(--control-text-muted);
+  opacity: 1;
+}
+
+/* Native selects stay native (decision 2026-12-15): same height, border,
+   focus and disabled treatment as other controls via the tokens above.
+   Utilities that set explicit height/padding on a select still win. */
+main :where(select) {
+  appearance: auto;
+  box-shadow: var(--control-shadow);
+}
+
+main :where(select):disabled {
+  box-shadow: none;
 }
 
 main .rounded-lg.bg-white,
@@ -264,8 +524,9 @@ a:hover {
 .app-shell-content > main > section > header h1,
 .app-shell-content > main > section > h1 {
   color: var(--text);
-  font-size: clamp(1.5rem, 3vw, 2rem);
-  line-height: 1.3;
+  font-size: var(--font-size-page);
+  font-weight: 600;
+  line-height: var(--line-height-page);
 }
 
 .app-shell-content > main > section > header p,
@@ -300,26 +561,64 @@ main :where(thead th) {
   padding-block: 0.875rem;
 }
 
+html[dir="rtl"] {
+  --sidebar-closed-x: 100%;
+}
+
+html[dir="ltr"] {
+  --sidebar-closed-x: -100%;
+}
+
 .app-sidebar {
-  inset-inline-start: 0;
-  transform: translateX(100%);
   z-index: var(--z-sidebar);
+  visibility: hidden;
+  transform: translateX(var(--sidebar-closed-x, 100%));
+  transition: transform 200ms ease, visibility 0s linear 200ms;
+}
+
+html[dir="rtl"] .app-sidebar {
+  inset-inline: unset !important;
+  left: unset !important;
+  right: 0 !important;
+}
+
+html[dir="ltr"] .app-sidebar {
+  inset-inline: unset !important;
+  right: unset !important;
+  left: 0 !important;
 }
 
 .app-sidebar[data-open="true"] {
+  visibility: visible;
   transform: translateX(0);
+  transition: transform 200ms ease, visibility 0s;
 }
 
-.app-sidebar a:focus-visible,
-.app-sidebar button:focus-visible {
-  outline-color: #bfdbfe;
+.app-sidebar :focus-visible {
+  outline-color: var(--primary-200);
 }
 
-html[dir="ltr"] .app-sidebar .border-r {
-  border-right-width: 0;
-  border-left-width: 1px;
-  padding-right: 0;
-  padding-left: 0.5rem;
+.app-sidebar-scroll {
+  scroll-padding-block: 1rem;
+  scrollbar-width: thin;
+  scrollbar-color: var(--primary-400) transparent;
+  -webkit-overflow-scrolling: touch;
+}
+
+.app-sidebar-scroll::-webkit-scrollbar { width: 6px; }
+.app-sidebar-scroll::-webkit-scrollbar-track { background: transparent; }
+.app-sidebar-scroll::-webkit-scrollbar-thumb { background: var(--primary-500); border-radius: 999px; }
+.app-sidebar-scroll::-webkit-scrollbar-thumb:hover { background: var(--primary-300); }
+
+.app-mobile-topbar {
+  padding-top: env(safe-area-inset-top);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-sidebar,
+  .app-sidebar[data-open="true"] {
+    transition: none;
+  }
 }
 
 .app-shell-content {
@@ -332,11 +631,6 @@ html[dir="ltr"] .app-sidebar .border-r {
   min-height: 100dvh;
   margin: 0;
   padding: 20px;
-}
-
-.app-mobile-menu-button {
-  inset-inline-start: 1rem;
-  z-index: var(--z-overlay);
 }
 
 .app-overlay {
@@ -355,9 +649,43 @@ html[dir="ltr"] .app-sidebar .border-r {
 .ui-page-header h1 {
   margin: 0;
   color: var(--text);
-  font-size: clamp(1.5rem, 3vw, 2rem);
-  line-height: 1.3;
+  font-size: var(--font-size-page);
+  font-weight: 600;
+  line-height: var(--line-height-page);
   text-wrap: balance;
+}
+
+.ui-section-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  margin-block-end: 1rem;
+}
+
+.ui-section-header h2 {
+  margin: 0;
+  color: var(--color-on-surface);
+  font-size: var(--font-size-section);
+  font-weight: 600;
+  line-height: var(--line-height-section);
+}
+
+/* Edge hint for the tab strip: only when it actually overflows (set from
+   Tabs via data-overflow after measuring scrollWidth vs clientWidth). At
+   wide widths all tabs fit, so no fade is applied and edges stay crisp. */
+.ui-tabs-scroll[data-overflow="true"] {
+  -webkit-mask-image: linear-gradient(to right, transparent, black 1.5rem, black calc(100% - 1.5rem), transparent);
+  mask-image: linear-gradient(to right, transparent, black 1.5rem, black calc(100% - 1.5rem), transparent);
+}
+
+.ui-section-header p {
+  margin-block-start: 0.25rem;
+  max-width: 48rem;
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
 }
 
 .ui-page-header p {
@@ -402,41 +730,71 @@ main :where(.rounded-lg.bg-white, .rounded-xl.bg-white) {
   color: var(--text);
 }
 
-.ui-resizable-frame {
-  position: relative;
+@keyframes ticket-analytics-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
-.ui-resize-handle {
-  position: absolute;
-  inset-block-end: 0.125rem;
-  inset-inline-end: 0.125rem;
-  z-index: 4;
-  width: 1.75rem;
-  height: 1.75rem;
-  min-height: 1.75rem;
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
-  background-color: var(--surface);
-  background-image: radial-gradient(var(--neutral-500) 1px, transparent 1px);
-  background-position: center;
-  background-size: 5px 5px;
-  box-shadow: var(--shadow-sm);
-  cursor: nwse-resize;
-  touch-action: none;
+@keyframes ticket-analytics-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.75rem) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
-.ui-resize-handle:hover {
-  border-color: var(--primary-500);
-  background-color: var(--primary-50);
+.ticket-analytics-backdrop {
+  animation: ticket-analytics-backdrop-in 180ms ease-out both;
 }
 
-.ui-resize-handle:focus-visible {
-  outline: 3px solid var(--primary-500);
-  outline-offset: 2px;
+.ticket-analytics-dialog {
+  animation: ticket-analytics-dialog-in 220ms cubic-bezier(0.2, 0.75, 0.25, 1) both;
 }
 
-html[dir="rtl"] .ui-resize-handle {
-  cursor: nesw-resize;
+/*
+ * Manual resizing is disabled project-wide: no resize handles, no draggable
+ * frames/columns, and no browser-native corner grip on textareas. Sizing is
+ * owned by CSS (Grid/Flex, min-width + overflow-x-auto table containers,
+ * and responsive breakpoints) — never by user drag.
+ */
+main :where(textarea) {
+  resize: none;
+}
+
+/*
+ * Floating dropdown bodies (FloatingPanel): single internal vertical scroll
+ * region under a uniform 320px/viewport cap. Thin token-based scrollbar;
+ * mouse-wheel and touch scrolling stay native, and `overscroll-contain`
+ * (set on the element) stops scroll chaining to the page behind.
+ */
+.it-floating-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  -webkit-overflow-scrolling: touch;
+}
+
+.it-floating-scroll::-webkit-scrollbar {
+  width: var(--scrollbar-size);
+}
+
+.it-floating-scroll::-webkit-scrollbar-track {
+  background: var(--scrollbar-track);
+}
+
+.it-floating-scroll::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 999px;
+}
+
+.it-floating-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
 }
 
 .ui-empty-state,
@@ -475,9 +833,11 @@ html[dir="rtl"] .ui-resize-handle {
   }
 }
 
-@media (min-width: 768px) {
+@media (min-width: 1024px) {
   .app-sidebar {
+    visibility: visible;
     transform: translateX(0);
+    transition: none;
   }
 
   .app-shell-content {
@@ -571,8 +931,9 @@ html[dir="rtl"] .ui-resize-handle {
   }
 
   .app-sidebar,
-  .app-mobile-menu-button,
+  .app-mobile-topbar,
   .app-overlay,
+  .it-floating-panel,
   [data-print-hidden="true"] {
     display: none !important;
   }

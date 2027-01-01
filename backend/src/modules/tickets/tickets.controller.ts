@@ -17,14 +17,17 @@ import { FileInterceptor } from "@nestjs/platform-express";
 import { ApiTags } from "@nestjs/swagger";
 import { AuthenticatedUser } from "../auth/authenticated-user";
 import { AssignTicketDto } from "./dto/assign-ticket.dto";
+import { CancelTransferDto } from "./dto/cancel-transfer.dto";
 import { CommentDto } from "./dto/comment.dto";
 import { CreateTicketDto } from "./dto/create-ticket.dto";
+import { EmployeeLookupQueryDto } from "./dto/employee-lookup.dto";
 import { TicketQueryDto } from "./dto/ticket-query.dto";
 import { UpdateTicketDto } from "./dto/update-ticket.dto";
 import { RequestTransferDto } from "./dto/request-transfer.dto";
 import { TicketProgressQueryDto } from "./dto/ticket-progress-query.dto";
 import { TicketProgressUpdateDto } from "./dto/ticket-progress-update.dto";
 import { TicketsService } from "./tickets.service";
+import { Permissions } from "../permissions/permissions.decorator";
 
 interface AuthenticatedRequest extends Request {
   user?: AuthenticatedUser;
@@ -35,11 +38,13 @@ interface AuthenticatedRequest extends Request {
 export class TicketsController {
   constructor(private readonly ticketsService: TicketsService) {}
 
+  @Permissions("tickets.create")
   @Post()
   createTicket(@Req() request: AuthenticatedRequest, @Body() dto: CreateTicketDto) {
     return this.ticketsService.createTicket(this.requireUser(request), dto);
   }
 
+  @Permissions("tickets.view")
   @Get("admin/branch/:branch")
   getAdminBranchTickets(
     @Req() request: AuthenticatedRequest,
@@ -49,11 +54,22 @@ export class TicketsController {
     return this.ticketsService.listBranchTickets(this.requireUser(request), branch, query);
   }
 
+  @Permissions("tickets.view")
   @Get("branches")
   getTicketBranches(@Req() request: AuthenticatedRequest) {
     return this.ticketsService.listTicketBranches(this.requireUser(request));
   }
 
+  @Permissions("tickets.create", "tickets.progress")
+  @Get("employees")
+  listEmployees(
+    @Req() request: AuthenticatedRequest,
+    @Query() query: EmployeeLookupQueryDto,
+  ) {
+    return this.ticketsService.listEmployees(this.requireUser(request), query);
+  }
+
+  @Permissions("tickets.view", "tickets.assign")
   @Get("open-queue")
   getOpenQueue(
     @Req() request: AuthenticatedRequest,
@@ -62,6 +78,7 @@ export class TicketsController {
     return this.ticketsService.listOpenQueue(this.requireUser(request), query);
   }
 
+  @Permissions("dashboard.view")
   @Get("manager/dashboard")
   getManagerDashboard(
     @Req() request: AuthenticatedRequest,
@@ -70,6 +87,7 @@ export class TicketsController {
     return this.ticketsService.getManagerDashboard(this.requireUser(request), query);
   }
 
+  @Permissions("tickets.view")
   @Get("manager/tickets")
   getManagerTickets(
     @Req() request: AuthenticatedRequest,
@@ -78,6 +96,7 @@ export class TicketsController {
     return this.ticketsService.listTickets(this.requireUser(request), query);
   }
 
+  @Permissions("dashboard.view")
   @Get("admin/dashboard")
   getAdminDashboard(
     @Req() request: AuthenticatedRequest,
@@ -86,21 +105,25 @@ export class TicketsController {
     return this.ticketsService.getAdminDashboard(this.requireUser(request), branch);
   }
 
+  @Permissions("tickets.assign")
   @Get("admin/transfer-targets")
   getTransferTargets(@Req() request: AuthenticatedRequest) {
     return this.ticketsService.getTransferTargets(this.requireUser(request));
   }
 
+  @Permissions("tickets.approve")
   @Get("admin/transfers/inbox")
   getTransferInbox(@Req() request: AuthenticatedRequest) {
     return this.ticketsService.getTransferInbox(this.requireUser(request));
   }
 
+  @Permissions("dashboard.view")
   @Get("manager/stats")
   getManagerStats(@Req() request: AuthenticatedRequest) {
     return this.ticketsService.getManagerStats(this.requireUser(request));
   }
 
+  @Permissions("tickets.view", "tickets.view_assigned")
   @Get()
   listMyTickets(
     @Req() request: AuthenticatedRequest,
@@ -109,6 +132,7 @@ export class TicketsController {
     return this.ticketsService.listTickets(this.requireUser(request), query);
   }
 
+  @Permissions("tickets.view")
   @Get(":id")
   getTicket(
     @Req() request: AuthenticatedRequest,
@@ -117,6 +141,7 @@ export class TicketsController {
     return this.ticketsService.getTicket(this.requireUser(request), id);
   }
 
+  @Permissions("tickets.progress")
   @Get(":id/progress")
   getProgressUpdates(
     @Req() request: AuthenticatedRequest,
@@ -126,6 +151,7 @@ export class TicketsController {
     return this.ticketsService.listProgressUpdates(this.requireUser(request), id, query);
   }
 
+  @Permissions("tickets.progress")
   @Post(":id/progress")
   addProgressUpdate(
     @Req() request: AuthenticatedRequest,
@@ -135,6 +161,7 @@ export class TicketsController {
     return this.ticketsService.addProgressUpdate(this.requireUser(request), id, dto);
   }
 
+  @Permissions("tickets.assign")
   @Patch(":id/assign")
   assignTicket(
     @Req() request: AuthenticatedRequest,
@@ -144,6 +171,7 @@ export class TicketsController {
     return this.ticketsService.assignTicket(this.requireUser(request), id, dto);
   }
 
+  @Permissions("tickets.assign")
   @Post(":id/transfer-requests")
   requestTransfer(
     @Req() request: AuthenticatedRequest,
@@ -153,6 +181,7 @@ export class TicketsController {
     return this.ticketsService.requestTransfer(this.requireUser(request), id, dto);
   }
 
+  @Permissions("tickets.approve")
   @Post("transfer-requests/:requestId/approve")
   approveTransfer(
     @Req() request: AuthenticatedRequest,
@@ -161,6 +190,7 @@ export class TicketsController {
     return this.ticketsService.respondToTransfer(this.requireUser(request), requestId, true);
   }
 
+  @Permissions("tickets.approve")
   @Post("transfer-requests/:requestId/reject")
   rejectTransfer(
     @Req() request: AuthenticatedRequest,
@@ -169,6 +199,17 @@ export class TicketsController {
     return this.ticketsService.respondToTransfer(this.requireUser(request), requestId, false);
   }
 
+  @Permissions("tickets.assign")
+  @Post("transfer-requests/:requestId/cancel")
+  cancelTransfer(
+    @Req() request: AuthenticatedRequest,
+    @Param("requestId") requestId: string,
+    @Body() dto: CancelTransferDto,
+  ) {
+    return this.ticketsService.cancelTransfer(this.requireUser(request), requestId, dto);
+  }
+
+  @Permissions("tickets.comment")
   @Post(":id/comment")
   addComment(
     @Req() request: AuthenticatedRequest,
@@ -178,6 +219,7 @@ export class TicketsController {
     return this.ticketsService.addComment(this.requireUser(request), id, dto);
   }
 
+  @Permissions("tickets.comment")
   @Post(":id/attachments")
   @UseInterceptors(
     FileInterceptor("file", {
@@ -201,6 +243,7 @@ export class TicketsController {
     return this.ticketsService.addAttachment(this.requireUser(request), id, file);
   }
 
+  @Permissions("tickets.view")
   @Get(":id/attachments/:attachmentId")
   getAttachment(
     @Req() request: AuthenticatedRequest,
@@ -210,11 +253,13 @@ export class TicketsController {
     return this.ticketsService.getAttachment(this.requireUser(request), id, attachmentId);
   }
 
+  @Permissions("tickets.delete")
   @Post(":id/close")
   closeTicket(@Req() request: AuthenticatedRequest, @Param("id") id: string) {
     return this.ticketsService.closeTicket(this.requireUser(request), id);
   }
 
+  @Permissions("tickets.edit")
   @Patch(":id")
   updateTicket(
     @Req() request: AuthenticatedRequest,

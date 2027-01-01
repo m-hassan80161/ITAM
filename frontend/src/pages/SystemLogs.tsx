@@ -3,6 +3,7 @@ import { Eye, EyeOff } from "lucide-react";
 import { AgentUpdateOverview, LogAnalytics, LogEntry, LogFilters, logsApi } from "../lib/logsApi";
 import { ErrorState, PageHeader } from "../components/Ui";
 import { useLanguage } from "../lib/locale";
+import { usePermissions } from "../lib/permissions";
 import { Pagination } from "../components/ui/Pagination";
 import { ResizableTable } from "../components/ui/ResizableTable";
 import { usePagination } from "../hooks/usePagination";
@@ -60,6 +61,7 @@ function exportLogs(logs: LogEntry[]) {
 
 export function SystemLogs() {
   const { isEnglish } = useLanguage();
+  const { hasPermission } = usePermissions();
   const isEnglishRef = useRef(isEnglish);
   isEnglishRef.current = isEnglish;
   const [logs, setLogs] = useState<LogEntry[]>([]);
@@ -258,7 +260,7 @@ export function SystemLogs() {
             <button type="button" onClick={retryLoad} className="min-h-11 rounded-lg border border-slate-300 bg-white px-4 py-2 font-medium text-slate-800 hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">
               {localize(isEnglish, "تحديث الآن", "Refresh Now")}
             </button>
-            <button type="button" onClick={() => void exportAllFiltered()} disabled={!total} className="min-h-11 rounded-lg bg-emerald-700 px-4 py-2 font-medium text-white hover:bg-emerald-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">
+            <button type="button" onClick={() => void exportAllFiltered()} disabled={!hasPermission("logs.view") || !total} className="min-h-11 rounded-lg bg-emerald-700 px-4 py-2 font-medium text-white hover:bg-emerald-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">
               {localize(isEnglish, "تصدير CSV", "Export CSV")}
             </button>
           </>

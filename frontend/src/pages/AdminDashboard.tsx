@@ -5,6 +5,7 @@ import { TicketFilters, ticketsApi } from "../lib/ticketsApi";
 import { TicketCard } from "../components/TicketCard";
 import { EmptyState, ErrorState, PageHeader, Skeleton } from "../components/Ui";
 import { useLanguage } from "../lib/locale";
+import { usePermissions } from "../lib/permissions";
 import { usePagination } from "../hooks/usePagination";
 import { Pagination } from "../components/ui/Pagination";
 import { CentralizedSelect, CentralizedSelectOption } from "../components/ui/CentralizedSelect";
@@ -15,7 +16,7 @@ interface AdminDashboardProps {
 
 const priorities: TicketPriority[] = ["LOW", "MEDIUM", "HIGH", "URGENT"];
 const categories: TicketCategory[] = ["HARDWARE", "SOFTWARE", "NETWORK", "PRINTER", "OTHER"];
-const statuses: TicketStatus[] = ["OPEN", "IN_PROGRESS", "WAITING_USER"];
+const statuses: TicketStatus[] = ["OPEN", "IN_PROGRESS", "CLOSED"];
 const priorityLabels: Record<TicketPriority, [string, string]> = {
   LOW: ["منخفضة", "Low"],
   MEDIUM: ["متوسطة", "Medium"],
@@ -32,13 +33,12 @@ const categoryLabels: Record<TicketCategory, [string, string]> = {
 const statusLabels: Record<TicketStatus, [string, string]> = {
   OPEN: ["مفتوحة", "Open"],
   IN_PROGRESS: ["قيد المعالجة", "In Progress"],
-  WAITING_USER: ["بانتظار الموظف", "Waiting for User"],
-  RESOLVED: ["مغلقة", "Closed"],
   CLOSED: ["مغلقة", "Closed"],
 };
 
 export function AdminDashboard({ user }: AdminDashboardProps) {
   const { isEnglish } = useLanguage();
+  const { hasPermission, isSuperAdmin } = usePermissions();
   const text = (arabic: string, english: string) => isEnglish ? english : arabic;
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [branches, setBranches] = useState<CentralizedSelectOption[]>([]);
@@ -49,7 +49,7 @@ export function AdminDashboard({ user }: AdminDashboardProps) {
     branch: null as string | null,
     open: 0,
     inProgress: 0,
-    waitingUser: 0,
+    closed: 0,
     high: 0,
     urgent: 0,
   });
@@ -95,7 +95,7 @@ export function AdminDashboard({ user }: AdminDashboardProps) {
   const skip = (ticketPagination.page - 1) * ticketPagination.pageSize;
 
   const loadSupportAdmins = useCallback(async () => {
-    if (user.role !== "SUPER_ADMIN") return;
+    if (!isSuperAdmin) return;
     setSupportAdminsLoading(true);
     setSupportAdminsError("");
     try {
@@ -149,11 +149,11 @@ export function AdminDashboard({ user }: AdminDashboardProps) {
             })
           : ticketsApi.list({
               ...filters,
-              personalHistory: closedOnly && (user.role === "ADMIN" || user.role === "MANAGER"),
+              personalHistory: closedOnly && hasPermission("tickets.progress"),
             }),
         ticketsApi.adminDashboard(branch || undefined),
-        user.role === "ADMIN" ? ticketsApi.transferInbox() : Promise.resolve({ data: [] }),
-        user.role === "ADMIN" ? ticketsApi.transferTargets() : Promise.resolve({ data: [] }),
+        hasPermission("tickets.approve") ? ticketsApi.transferInbox() : Promise.resolve({ data: [] }),
+        hasPermission("tickets.assign") ? ticketsApi.transferTargets() : Promise.resolve({ data: [] }),
       ]);
       setTickets(listResponse.data.data);
       setTotal(listResponse.data.total);
@@ -193,7 +193,7 @@ export function AdminDashboard({ user }: AdminDashboardProps) {
   const cards = [
     [text("مفتوحة", "Open"), dashboard.open],
     [text("قيد المعالجة", "In Progress"), dashboard.inProgress],
-    [text("بانتظار الموظف", "Awaiting User"), dashboard.waitingUser],
+    [text("مغلقة", "Closed"), dashboard.closed],
     [text("أولوية عالية", "High Priority"), dashboard.high],
     [text("عاجلة", "Urgent"), dashboard.urgent],
   ];
@@ -203,7 +203,7 @@ export function AdminDashboard({ user }: AdminDashboardProps) {
     if (!targetAdminId) return;
     setError("");
     try {
-      await ticketsApi.requestTransfer(ticket.id, targetAdminId);
+      await ticketsApi.requestTransfer(ticket.id, targetAdminId, text("طلب نقل التذكرة", "Ticket transfer request"));
       setTransferTargetByTicket((current) => ({ ...current, [ticket.id]: "" }));
       await loadData();
     } catch {
@@ -249,7 +249,7 @@ export function AdminDashboard({ user }: AdminDashboardProps) {
           </button>
         </p>
       )}
-      {user.role === "SUPER_ADMIN" && supportAdminsError && (
+      {isSuperAdmin && supportAdminsError && (
         <ErrorState
           description={supportAdminsError}
           onRetry={() => void loadSupportAdmins()}
@@ -269,7 +269,7 @@ export function AdminDashboard({ user }: AdminDashboardProps) {
           </div>
         ))}
       </div>
-      {user.role === "ADMIN" && transferInbox.length > 0 && (
+      {hasPermission("tickets.approve") && transferInbox.length > 0 && (
         <section className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4 sm:p-5">
           <h2 className="text-lg font-semibold">{text(`تذاكر بانتظار تأكيد استلامك (${transferInbox.length})`, `Tickets Awaiting Your Acceptance (${transferInbox.length})`)}</h2>
           {transferPagination.pageItems.map((request) => (
@@ -380,7 +380,7 @@ export function AdminDashboard({ user }: AdminDashboardProps) {
                 onRefresh={loadData}
                 onError={setError}
               />
-              {user.role === "ADMIN" && (
+              {hasPermission("tickets.assign") && (
                 <div className="flex flex-wrap items-center gap-2 rounded-lg bg-white p-3 shadow">
                   <label className="text-sm">{text("طلب نقل إلى أي مسؤول (يتطلب موافقته)", "Transfer to an administrator (requires their approval)")}
                     <select

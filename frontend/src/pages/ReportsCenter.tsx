@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { Link, Navigate, useLocation, useSearchParams } from "react-router-dom";
-import { Activity, BarChart3, Boxes, CalendarDays, Cpu, RotateCcw, ShieldCheck, Ticket as TicketIcon } from "lucide-react";
+import { Activity, AlertTriangle, ArrowUpCircle, BarChart3, Boxes, CalendarDays, Cpu, HelpCircle, Percent, RotateCcw, ShieldCheck, Ticket as TicketIcon } from "lucide-react";
 import {
   CartesianGrid,
   Line,
@@ -11,7 +11,15 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { AppUser, AssetAnalyticsSummary, WindowsAgentAnalyticsSummary, assetAnalyticsApi, windowsAgentApi } from "../lib/api";
+import {
+  AppUser,
+  AssetAnalyticsSummary,
+  SoftwareComplianceOverviewResponse,
+  WindowsAgentAnalyticsSummary,
+  assetAnalyticsApi,
+  softwareComplianceApi,
+  windowsAgentApi,
+} from "../lib/api";
 import { LogEntry, logsApi } from "../lib/logsApi";
 import { TicketAnalyticsSummary, ticketsApi } from "../lib/ticketsApi";
 import { Bars, ChartCard, Donut } from "../components/analytics/Charts";
@@ -19,19 +27,22 @@ import { EmptyState, ErrorState, PageHeader, Skeleton } from "../components/Ui";
 import { AssetMaintenanceReportLauncher } from "../components/reports/AssetMaintenanceReportLauncher";
 import { InventoryAgentReport } from "../components/reports/InventoryAgentReport";
 import { useLanguage } from "../lib/locale";
+import { usePermissions } from "../lib/permissions";
+import { formatCompliancePercent } from "../lib/softwareComplianceHelpers";
 
 const AssetAnalytics = lazy(() => import("./AssetAnalytics").then(({ AssetAnalytics: Component }) => ({ default: Component })));
 const TicketAnalytics = lazy(() => import("./TicketAnalytics").then(({ TicketAnalytics: Component }) => ({ default: Component })));
 const SystemLogs = lazy(() => import("./SystemLogs").then(({ SystemLogs: Component }) => ({ default: Component })));
+const SoftwareComplianceReportSection = lazy(() =>
+  import("../components/reports/SoftwareComplianceReportSection").then(({ SoftwareComplianceReportSection: Component }) => ({ default: Component })),
+);
 
-type ReportTab = "overview" | "assets" | "tickets" | "inventory" | "activity";
-type ReportFilters = Partial<Record<"from" | "to" | "status" | "type", string>>;
+type ReportTab = "overview" | "assets" | "tickets" | "inventory" | "activity" | "software";
+type ReportFilters = Partial<Record<"from" | "to" | "status" | "type" | "state", string>>;
 
 const ticketStatusNames: Record<string, [string, string]> = {
   OPEN: ["مفتوحة", "Open"],
   IN_PROGRESS: ["قيد المعالجة", "In progress"],
-  WAITING_USER: ["بانتظار الموظف", "Waiting for user"],
-  RESOLVED: ["تم الحل", "Resolved"],
   CLOSED: ["مغلقة", "Closed"],
 };
 const ticketPriorityNames: Record<string, [string, string]> = {
@@ -98,7 +109,7 @@ function SummaryCard({
 }
 
 function ReportOverview({
-  user,
+  user: _user,
   filters,
   onNavigate,
 }: {
@@ -108,25 +119,32 @@ function ReportOverview({
 }) {
   const { isEnglish } = useLanguage();
   const t = (ar: string, en: string) => isEnglish ? en : ar;
-  const isAdmin = user.role === "ADMIN" || user.role === "SUPER_ADMIN";
-  const canMonitor = user.role === "MANAGER" || user.role === "SUPER_ADMIN";
+  const { hasPermission } = usePermissions();
+  const showAssets = hasPermission("reports.assets.view");
+  const showTickets = hasPermission("reports.tickets.view");
+  const showAgents = hasPermission("reports.inventory.view");
+  const showActivity = hasPermission("reports.activity.view");
+  const showSoftware = hasPermission("software.compliance.view");
   const [assets, setAssets] = useState<AssetAnalyticsSummary | null>(null);
   const [tickets, setTickets] = useState<TicketAnalyticsSummary | null>(null);
   const [agents, setAgents] = useState<WindowsAgentAnalyticsSummary | null>(null);
+  const [softwareSummary, setSoftwareSummary] = useState<SoftwareComplianceOverviewResponse["summary"] | null>(null);
   const [activities, setActivities] = useState<LogEntry[]>([]);
   const [assetLoading, setAssetLoading] = useState(false);
   const [ticketLoading, setTicketLoading] = useState(false);
   const [agentLoading, setAgentLoading] = useState(false);
+  const [softwareLoading, setSoftwareLoading] = useState(false);
   const [activityLoading, setActivityLoading] = useState(false);
   const [assetError, setAssetError] = useState("");
   const [ticketError, setTicketError] = useState("");
   const [agentError, setAgentError] = useState("");
+  const [softwareError, setSoftwareError] = useState("");
   const [activityError, setActivityError] = useState("");
   const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     let active = true;
-    if (isAdmin) {
+    if (showAssets) {
       setAssets(null);
       setAssetLoading(true);
       setAssetError("");
@@ -143,9 +161,8 @@ function ReportOverview({
       });
     }
 
-    if (canMonitor) {
+    if (showTickets) {
       setTickets(null);
-      setActivities([]);
       const ticketFilters = {
         ...(filters.from ? { from: filters.from } : {}),
         ...(filters.to ? { to: filters.to } : {}),
@@ -160,7 +177,9 @@ function ReportOverview({
       }).finally(() => {
         if (active) setTicketLoading(false);
       });
-
+    }
+    if (showActivity) {
+      setActivities([]);
       setActivityLoading(true);
       setActivityError("");
       logsApi.list({
@@ -180,10 +199,10 @@ function ReportOverview({
     return () => {
       active = false;
     };
-  }, [canMonitor, filters.from, filters.to, isAdmin, isEnglish, retry]);
+  }, [filters.from, filters.to, isEnglish, retry, showActivity, showAssets, showTickets]);
 
   useEffect(() => {
-    if (!isAdmin) return undefined;
+    if (!showAgents) return undefined;
     let active = true;
     setAgents(null);
     setAgentLoading(true);
@@ -198,7 +217,30 @@ function ReportOverview({
     return () => {
       active = false;
     };
-  }, [isAdmin, isEnglish, retry]);
+  }, [isEnglish, retry, showAgents]);
+
+  // Software compliance metrics come from the existing backend summary; no
+  // compliance rule is recalculated in the browser.
+  useEffect(() => {
+    if (!showSoftware) return undefined;
+    let active = true;
+    setSoftwareSummary(null);
+    setSoftwareLoading(true);
+    setSoftwareError("");
+    softwareComplianceApi.overview({ status: "ENABLED", page: 1, pageSize: 10 })
+      .then(({ data }) => {
+        if (active) setSoftwareSummary(data.summary);
+      })
+      .catch(() => {
+        if (active) setSoftwareError(t("تعذر تحميل ملخص توافق البرامج.", "Could not load the software compliance summary."));
+      })
+      .finally(() => {
+        if (active) setSoftwareLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isEnglish, retry, showSoftware]);
 
   const assetCategoryData = assets?.byCategory.map((row, index) => ({
     name: isEnglish ? row.nameEn : row.nameAr,
@@ -247,7 +289,7 @@ function ReportOverview({
         </button>
       </div>
 
-      {isAdmin && (
+      {showAssets && (
         <section className="space-y-3">
           <h3 className="font-semibold">{t("ملخص الأصول", "Asset summary")}</h3>
           {assetError && <ErrorState description={assetError} onRetry={refresh} />}
@@ -265,7 +307,7 @@ function ReportOverview({
         </section>
       )}
 
-      {canMonitor && (
+      {showTickets && (
         <section className="space-y-3">
           <h3 className="font-semibold">{t("ملخص التذاكر واتفاقية الخدمة", "Ticket & SLA summary")}</h3>
           {ticketError && <ErrorState description={ticketError} onRetry={refresh} />}
@@ -275,8 +317,6 @@ function ReportOverview({
             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
               <SummaryCard label={t("إجمالي التذاكر", "Total tickets")} value={numberLabel(tickets.kpis.total, isEnglish)} description={t("تذاكر أُنشئت في الفترة المحددة", "Tickets created in the selected period")} tone="text-indigo-700" icon={<TicketIcon className="h-5 w-5" />} onClick={() => onNavigate("tickets")} />
               <SummaryCard label={t("مفتوحة", "Open")} value={numberLabel(tickets.kpis.open, isEnglish)} description={t("الحالة الحالية: مفتوحة", "Current status: Open")} tone="text-blue-700" icon={<TicketIcon className="h-5 w-5" />} onClick={() => onNavigate("tickets", { status: "OPEN" })} />
-              <SummaryCard label={t("بانتظار الموظف", "Waiting for user")} value={numberLabel(tickets.kpis.waitingUser, isEnglish)} description={t("الحالة الحالية: انتظار", "Current status: Waiting")} tone="text-violet-700" icon={<TicketIcon className="h-5 w-5" />} onClick={() => onNavigate("tickets", { status: "WAITING_USER" })} />
-              <SummaryCard label={t("تم الحل", "Resolved")} value={numberLabel(tickets.kpis.resolved, isEnglish)} description={t("الحالة الحالية: تم الحل", "Current status: Resolved")} tone="text-green-700" icon={<TicketIcon className="h-5 w-5" />} onClick={() => onNavigate("tickets", { status: "RESOLVED" })} />
               <SummaryCard label={t("مغلقة", "Closed")} value={numberLabel(tickets.kpis.closed, isEnglish)} description={t("الحالة الحالية: مغلقة", "Current status: Closed")} tone="text-slate-700" icon={<TicketIcon className="h-5 w-5" />} onClick={() => onNavigate("tickets", { status: "CLOSED" })} />
               <SummaryCard label={t("قيد المعالجة", "In progress")} value={numberLabel(tickets.kpis.inProgress, isEnglish)} description={t("الحالة الحالية", "Current status")} tone="text-amber-700" icon={<TicketIcon className="h-5 w-5" />} onClick={() => onNavigate("tickets", { status: "IN_PROGRESS" })} />
               <SummaryCard label={t("متأخرة", "Overdue")} value={numberLabel(tickets.kpis.overdue, isEnglish)} description={t("حسب سياسة SLA ووقت الاستحقاق", "Based on SLA policy and due timestamps")} tone="text-red-700" icon={<ShieldCheck className="h-5 w-5" />} onClick={() => onNavigate("tickets")} />
@@ -287,7 +327,7 @@ function ReportOverview({
         </section>
       )}
 
-      {isAdmin && (
+      {showAgents && (
         <section className="space-y-3">
           <h3 className="font-semibold">{t("اتصال Agent ومزامنة المخزون", "Agent connectivity & inventory sync")}</h3>
           {agentError && <ErrorState description={agentError} onRetry={refresh} />}
@@ -304,8 +344,31 @@ function ReportOverview({
         </section>
       )}
 
+      {showSoftware && (
+        <section className="space-y-3">
+          <h3 className="font-semibold">{t("توافق البرامج", "Software compliance")}</h3>
+          <p className="text-sm text-slate-600">
+            {t(
+              "مقارنة جرد كل جهاز بالبرامج المطلوبة والإصدارات المعتمدة. القيم نتائج تقييم (برنامج × جهاز) محسوبة على الخادم.",
+              "Every device inventory is compared with the required software and approved versions. Values are server-side evaluation results (software × device).",
+            )}
+          </p>
+          {softwareError && <ErrorState description={softwareError} onRetry={refresh} />}
+          {softwareLoading ? (
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-32" />)}</div>
+          ) : softwareSummary ? (
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <SummaryCard label={t("نسبة التوافق الإجمالية", "Overall compliance rate")} value={formatCompliancePercent(softwareSummary.compliancePercent, isEnglish)} description={t("دون احتساب غير المعروف والمستثنى", "Excluding unknown and exempt results")} tone="text-blue-700" icon={<Percent className="h-5 w-5" />} onClick={() => onNavigate("software")} />
+              <SummaryCard label={t("أجهزة حرجة", "Critical devices")} value={numberLabel(softwareSummary.criticalDevices, isEnglish)} description={t("برنامج إلزامي مفقود (برنامج × جهاز)", "Mandatory software missing (software × device)")} tone="text-red-700" icon={<AlertTriangle className="h-5 w-5" />} onClick={() => onNavigate("software", { state: "CRITICAL" })} />
+              <SummaryCard label={t("تتطلب تحديثًا", "Update required")} value={numberLabel(softwareSummary.updateRequiredDevices, isEnglish)} description={t("إصدار مثبت أقدم من المعتمد", "Installed version below the approved version")} tone="text-orange-700" icon={<ArrowUpCircle className="h-5 w-5" />} onClick={() => onNavigate("software", { state: "ERROR" })} />
+              <SummaryCard label={t("غير معروف", "Unknown")} value={numberLabel(softwareSummary.unknownDevices, isEnglish)} description={t("جرد غير متوفر أو قديم لا يُحتسب كمتوافق", "No or stale inventory; never counted as compliant")} tone="text-slate-700" icon={<HelpCircle className="h-5 w-5" />} onClick={() => onNavigate("software", { state: "UNKNOWN" })} />
+            </div>
+          ) : !softwareError ? <EmptyState title={emptyDescription} /> : null}
+        </section>
+      )}
+
       <div className="grid gap-4 xl:grid-cols-2">
-        {isAdmin && (
+        {showAssets && (
           <>
             <ChartCard title={t("الأصول حسب الفئة", "Assets by category")} empty={assetCategoryData.length === 0 && !assetLoading}>
               {assetLoading ? <Skeleton className="h-56" /> : <Donut data={assetCategoryData} />}
@@ -315,7 +378,7 @@ function ReportOverview({
             </ChartCard>
           </>
         )}
-        {canMonitor && (
+        {showTickets && (
           <>
             <ChartCard title={t("التذاكر حسب الحالة", "Tickets by status")} empty={ticketStatusData.length === 0 && !ticketLoading}>
               {ticketLoading ? <Skeleton className="h-56" /> : <Donut data={ticketStatusData} />}
@@ -333,7 +396,7 @@ function ReportOverview({
         )}
       </div>
 
-      {canMonitor && (
+      {showActivity && (
         <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-semibold">{t("أحدث الأنشطة المسجلة", "Recent recorded activities")}</h3>
@@ -373,17 +436,23 @@ export function ReportsCenter({ user }: { user: AppUser }) {
   const { isEnglish } = useLanguage();
   const t = (ar: string, en: string) => isEnglish ? en : ar;
   const [params, setParams] = useSearchParams();
-  const isAdmin = user.role === "ADMIN" || user.role === "SUPER_ADMIN";
-  const canMonitor = user.role === "MANAGER" || user.role === "SUPER_ADMIN";
+  const { hasPermission } = usePermissions();
+  const canOverview = hasPermission("reports.overview.view");
+  const canAssets = hasPermission("reports.assets.view");
+  const canTickets = hasPermission("reports.tickets.view");
+  const canInventory = hasPermission("reports.inventory.view");
+  const canActivity = hasPermission("reports.activity.view");
+  const canSoftware = hasPermission("software.compliance.view");
   const allowedTabs = useMemo(() => [
-    { id: "overview" as const, label: t("نظرة عامة", "Overview"), icon: <BarChart3 className="h-4 w-4" /> },
-    ...(isAdmin ? [{ id: "assets" as const, label: t("الأصول والصيانة", "Assets"), icon: <Boxes className="h-4 w-4" /> }] : []),
-    ...(canMonitor ? [{ id: "tickets" as const, label: t("التذاكر", "Tickets"), icon: <TicketIcon className="h-4 w-4" /> }] : []),
-    ...(isAdmin ? [{ id: "inventory" as const, label: t("الجرد وAgents", "Inventory & Agents"), icon: <Cpu className="h-4 w-4" /> }] : []),
-    ...(canMonitor ? [{ id: "activity" as const, label: t("النشاط والتدقيق", "Activity & Audit"), icon: <Activity className="h-4 w-4" /> }] : []),
-  ], [canMonitor, isAdmin, isEnglish]);
-  const rawTab = params.get("tab") ?? "overview";
-  const activeTab = (allowedTabs.some((tab) => tab.id === rawTab) ? rawTab : "overview") as ReportTab;
+    ...(canOverview ? [{ id: "overview" as const, label: t("نظرة عامة", "Overview"), icon: <BarChart3 className="h-4 w-4" /> }] : []),
+    ...(canAssets ? [{ id: "assets" as const, label: t("الأصول والصيانة", "Assets"), icon: <Boxes className="h-4 w-4" /> }] : []),
+    ...(canTickets ? [{ id: "tickets" as const, label: t("التذاكر", "Tickets"), icon: <TicketIcon className="h-4 w-4" /> }] : []),
+    ...(canInventory ? [{ id: "inventory" as const, label: t("الجرد وAgents", "Inventory & Agents"), icon: <Cpu className="h-4 w-4" /> }] : []),
+    ...(canSoftware ? [{ id: "software" as const, label: t("توافق البرامج", "Software compliance"), icon: <ShieldCheck className="h-4 w-4" /> }] : []),
+    ...(canActivity ? [{ id: "activity" as const, label: t("النشاط والتدقيق", "Activity & Audit"), icon: <Activity className="h-4 w-4" /> }] : []),
+  ], [canActivity, canAssets, canInventory, canOverview, canSoftware, canTickets, isEnglish]);
+  const rawTab = params.get("tab") ?? allowedTabs[0]?.id ?? "overview";
+  const activeTab = (allowedTabs.some((tab) => tab.id === rawTab) ? rawTab : allowedTabs[0]?.id ?? "overview") as ReportTab;
   const from = params.get("from") ?? "";
   const to = params.get("to") ?? "";
 
@@ -440,7 +509,7 @@ export function ReportsCenter({ user }: { user: AppUser }) {
     <div className="space-y-5 print-report" dir={isEnglish ? "ltr" : "rtl"}>
       <PageHeader
         title={t("مركز التقارير", "Reports Center")}
-        description={t("لوحة موحدة للتقارير والتحليلات المتاحة حسب صلاحيات حسابك.", "A unified home for analytics available to your account role.")}
+        description={t("لوحة موحدة للتقارير والتحليلات المتاحة حسب صلاحيات حسابك.", "A unified home for analytics available to your permissions.")}
         actions={(
           <Link to="/manager/dashboard" className="inline-flex min-h-11 items-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium hover:bg-slate-50">
             {t("لوحة التشغيل", "Operations dashboard")}
@@ -513,15 +582,16 @@ export function ReportsCenter({ user }: { user: AppUser }) {
             onNavigate={navigateToTab}
           />
         )}
-        {activeTab === "assets" && isAdmin && (
+        {activeTab === "assets" && canAssets && (
           <section className="space-y-4">
             <div className="flex justify-end"><AssetMaintenanceReportLauncher /></div>
             <AssetAnalytics />
           </section>
         )}
-        {activeTab === "tickets" && canMonitor && <TicketAnalytics user={user} />}
-        {activeTab === "inventory" && isAdmin && <InventoryAgentReport />}
-        {activeTab === "activity" && canMonitor && <SystemLogs />}
+        {activeTab === "tickets" && canTickets && <TicketAnalytics user={user} />}
+        {activeTab === "inventory" && canInventory && <InventoryAgentReport />}
+        {activeTab === "software" && canSoftware && <SoftwareComplianceReportSection />}
+        {activeTab === "activity" && canActivity && <SystemLogs />}
       </Suspense>
     </div>
   );

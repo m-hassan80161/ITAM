@@ -47,13 +47,7 @@ export function TicketDetails({
     createdAt !== null && assignedAt !== null ? assignedAt - createdAt : null;
   const closureDuration =
     assignedAt !== null && closedAt !== null ? closedAt - assignedAt : null;
-  const waitingSince = timestamp(ticket.waitingUserStartedAt) ??
-    (ticket.status === "WAITING_USER" ? timestamp(ticket.updatedAt) : null);
-  const waitingDuration =
-    ticket.waitingUserDurationMs +
-    (waitingSince !== null && ticket.status === "WAITING_USER"
-      ? Math.max(0, Date.now() - waitingSince)
-      : 0);
+  const waitingDuration = ticket.waitingUserDurationMs;
 
   return (
     <div className="grid gap-4 border-t border-slate-200 bg-slate-50 p-4 md:grid-cols-2">
@@ -134,7 +128,7 @@ export function TicketDetails({
             </dd>
           </div>
           <div className="rounded-lg bg-white px-3 py-2 ring-1 ring-slate-200">
-            <dt className="text-slate-600">{t("انتظار الموظف", "Employee waiting")}</dt>
+            <dt className="text-slate-600">{t("وقت انتظار الموظف (مسجل)", "Recorded employee waiting")}</dt>
             <dd className="mt-1 font-semibold text-slate-900">{formatDuration(waitingDuration, isEnglish)}</dd>
           </div>
         </dl>

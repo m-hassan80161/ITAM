@@ -10,35 +10,32 @@ import {
   Put,
   Query,
   Req,
+  StreamableFile,
   UseGuards,
 } from "@nestjs/common";
 import { Request } from "express";
 import { ApiTags } from "@nestjs/swagger";
-import { UserRole } from "@prisma/client";
 import { InventoryService } from "./inventory.service";
 import { DeviceComponentDto } from "./dto/device-component.dto";
-import { Roles } from "../auth/roles.decorator";
-import { RolesGuard } from "../auth/roles.guard";
 import { AuthenticatedUser } from "../auth/authenticated-user";
 import { BranchPatternDto } from "./dto/branch-pattern.dto";
 import { CreateBranchDto } from "./dto/create-branch.dto";
 import { UpdateBranchDto } from "./dto/update-branch.dto";
 import { AssignDeviceOwnerDto } from "./dto/assign-device-owner.dto";
 import { AssignDeviceEmailDto } from "./dto/assign-device-email.dto";
+import { Permissions } from "../permissions/permissions.decorator";
 
 interface AuthenticatedRequest extends Request {
   user?: AuthenticatedUser;
 }
 
 @ApiTags("inventory")
-@UseGuards(RolesGuard)
-@Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
 @Controller("inventory")
 export class InventoryController {
   constructor(private readonly inventoryService: InventoryService) {}
 
+  @Permissions("inventory.view_own")
   @Get("mine")
-  @Roles(UserRole.EMPLOYEE)
   myEquipment(
     @Req() request: AuthenticatedRequest,
     @Query("deviceSkip") deviceSkip?: string,
@@ -55,6 +52,7 @@ export class InventoryController {
     });
   }
 
+  @Permissions("inventory.assign")
   @Get("owners")
   listAssignableDeviceOwners(
     @Req() request: AuthenticatedRequest,
@@ -64,11 +62,14 @@ export class InventoryController {
     return this.inventoryService.listAssignableDeviceOwners(request.user, search);
   }
 
+  @Permissions("inventory.assign")
   @Get("assignment-emails")
   searchAssignmentEmails(@Query("search") search?: string) {
     return this.inventoryService.searchAssignmentEmails(search);
   }
 
+  @Permissions("inventory.assign")
+  @Permissions("inventory.edit")
   @Put(":id/owner")
   assignOwner(
     @Param("id") id: string,
@@ -84,6 +85,7 @@ export class InventoryController {
     );
   }
 
+  @Permissions("inventory.assign")
   @Put(":id/assignment-email")
   assignEmail(
     @Param("id") id: string,
@@ -94,6 +96,7 @@ export class InventoryController {
     return this.inventoryService.assignDeviceEmail(request.user, id, dto.assignedEmail);
   }
 
+  @Permissions("inventory.view", "inventory.devices.view")
   @Get()
   list(
     @Req() request: AuthenticatedRequest,
@@ -103,17 +106,17 @@ export class InventoryController {
     @Query("computerName") computerName?: string,
     @Query("branch") branch?: string,
   ) {
-    return this.inventoryService.listDevices({
+    if (!request.user) throw new BadRequestException("Authentication required");
+    return this.inventoryService.listDevices(request.user, {
       skip: skip ? Number(skip) : undefined,
       take: take ? Number(take) : undefined,
       softwareName,
       computerName,
       branch,
-      role: request.user?.role,
-      actorBranch: request.user?.branch,
     });
   }
 
+  @Permissions("inventory.export", "inventory.view", "inventory.devices.view")
   @Get("export")
   exportDevices(
     @Req() request: AuthenticatedRequest,
@@ -123,46 +126,75 @@ export class InventoryController {
   ) {
     if (!request.user) throw new BadRequestException("Authentication required");
     return this.inventoryService.exportDevices(
+      request.user,
       branch,
-      request.user.role,
-      request.user.branch,
       softwareName,
       computerName,
     );
   }
 
+  /**
+   * "Hardware Inventory Report" — a real `.xlsx` workbook (not a renamed CSV)
+   * with the seven agreed columns, for every device matching the filters.
+   *
+   * Registered before `:id` so the static path is matched first. Permissions and
+   * the device/branch scope are identical to `GET /inventory/export`; the CSV
+   * export and its response shape are unchanged.
+   */
+  @Permissions("inventory.export", "inventory.view", "inventory.devices.view")
+  @Get("export/hardware-inventory.xlsx")
+  async exportHardwareInventoryXlsx(
+    @Req() request: AuthenticatedRequest,
+    @Query("branch") branch?: string,
+    @Query("softwareName") softwareName?: string,
+    @Query("computerName") computerName?: string,
+    @Query("lang") lang?: string,
+  ) {
+    if (!request.user) throw new BadRequestException("Authentication required");
+    const { buffer, fileName } = await this.inventoryService.exportHardwareInventoryXlsx(
+      request.user,
+      { branch, softwareName, computerName },
+      { isEnglish: lang === "en" },
+    );
+    return new StreamableFile(buffer, {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      disposition: `attachment; filename="${fileName}"`,
+      length: buffer.length,
+    });
+  }
+
+  @Permissions("branch_patterns.manage")
   @Get("branch-patterns")
-  @Roles(UserRole.SUPER_ADMIN)
   listBranchPatterns() {
     return this.inventoryService.listBranchPatterns();
   }
 
+  @Permissions("branches.manage")
   @Get("branches")
-  @Roles(UserRole.SUPER_ADMIN)
   listBranches(@Query("includeInactive") includeInactive?: string) {
     return this.inventoryService.listBranches(includeInactive === "true");
   }
 
+  @Permissions("branches.manage")
   @Post("branches")
-  @Roles(UserRole.SUPER_ADMIN)
   createBranch(@Body() dto: CreateBranchDto) {
     return this.inventoryService.createBranch(dto.name);
   }
 
+  @Permissions("branches.manage")
   @Patch("branches/:name")
-  @Roles(UserRole.SUPER_ADMIN)
   updateBranch(@Param("name") name: string, @Body() dto: UpdateBranchDto) {
     return this.inventoryService.updateBranch(name, dto);
   }
 
+  @Permissions("branches.manage")
   @Delete("branches/:name")
-  @Roles(UserRole.SUPER_ADMIN)
   deleteBranch(@Param("name") name: string) {
     return this.inventoryService.deleteBranch(name);
   }
 
+  @Permissions("branch_patterns.manage")
   @Post("branch-patterns")
-  @Roles(UserRole.SUPER_ADMIN)
   createBranchPattern(
     @Req() request: AuthenticatedRequest,
     @Body() dto: BranchPatternDto,
@@ -171,36 +203,45 @@ export class InventoryController {
     return this.inventoryService.createBranchPattern(request.user.id, dto);
   }
 
+  @Permissions("branch_patterns.manage")
   @Delete("branch-patterns/:id")
-  @Roles(UserRole.SUPER_ADMIN)
   deleteBranchPattern(@Param("id") id: string) {
     return this.inventoryService.deleteBranchPattern(id);
   }
 
+  @Permissions("inventory.delete")
   @Delete(":id")
   remove(@Param("id") id: string) {
     return this.inventoryService.deleteDevice(id);
   }
 
+  @Permissions("inventory.view", "inventory.devices.view")
   @Get(":id/movements")
   movements(
+    @Req() request: AuthenticatedRequest,
     @Param("id") id: string,
     @Query("cursor") cursor?: string,
     @Query("take") take?: string,
   ) {
-    return this.inventoryService.listDeviceMovements(id, cursor, take);
+    if (!request.user) throw new BadRequestException("Authentication required");
+    return this.inventoryService.listDeviceMovements(request.user, id, cursor, take);
   }
 
+  @Permissions("inventory.view", "inventory.devices.view")
   @Get("barcode/:code")
-  resolveBarcode(@Param("code") code: string) {
-    return this.inventoryService.resolveDeviceBarcode(code);
+  resolveBarcode(@Req() request: AuthenticatedRequest, @Param("code") code: string) {
+    if (!request.user) throw new BadRequestException("Authentication required");
+    return this.inventoryService.resolveDeviceBarcode(request.user, code);
   }
 
+  @Permissions("inventory.view", "inventory.devices.view")
   @Get(":id")
-  detail(@Param("id") id: string) {
-    return this.inventoryService.getDeviceDetail(id);
+  detail(@Req() request: AuthenticatedRequest, @Param("id") id: string) {
+    if (!request.user) throw new BadRequestException("Authentication required");
+    return this.inventoryService.getDeviceDetail(request.user, id);
   }
 
+  @Permissions("inventory.manage_components")
   @Post(":id/components")
   addComponent(
     @Param("id") id: string,
@@ -209,6 +250,7 @@ export class InventoryController {
     return this.inventoryService.addDeviceComponent(id, dto);
   }
 
+  @Permissions("inventory.manage_components")
   @Put(":id/components/:componentId")
   updateComponent(
     @Param("id") id: string,
@@ -218,6 +260,7 @@ export class InventoryController {
     return this.inventoryService.updateDeviceComponent(id, componentId, dto);
   }
 
+  @Permissions("inventory.manage_components")
   @Delete(":id/components/:componentId")
   removeComponent(
     @Param("id") id: string,

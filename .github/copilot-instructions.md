@@ -2,6 +2,22 @@
 
 This is an Arabic RTL frontend: React + TypeScript + Tailwind + lucide-react. Do not add UI libraries.
 
+## Shared AI assistant workflow (read before any change)
+
+This repository is worked on by AI assistants (Cline, GitHub Copilot, future assistants) **one at a time**, all on the
+same long-lived uncommitted working tree. Before editing anything:
+
+1. Read `AGENTS.md` (mandatory project rules) and `docs/ai-context/AI_COLLABORATION_GUIDE.md` (9-phase task lifecycle,
+   sequential collaboration rules, handover protocol, safety rules, validation commands).
+2. Read `docs/ai-context/LATEST_HANDOVER.md` (newest section first) to learn the current state and the exact stopping
+   point of the previous task.
+3. Run `git status --short --branch`; never overwrite, reset, stash or revert work left by previous tasks.
+
+Rules you must not break: no commit/push/deploy unless explicitly requested, no secrets in repository files, no
+`prisma db push`/resets/destructive migrations, no changes to API contracts, route paths, field names, role
+permissions or user-visible behaviour without explicit approval. Finish by writing a handover with
+`docs/ai-context/AI_TASK_HANDOVER_TEMPLATE.md`, exactly as every other assistant does.
+
 For ANY UI change (pages, tables, lists, tickets, devices/assets, forms, dialogs, reports, printing):
 1. Read and follow `.github/skills/itam-ui-standards/SKILL.md` before editing.
 2. Every list that can exceed 10 items must be paginated using the shared `usePagination` hook and `Pagination` component. Never render unbounded lists, and never use a nested scroll box instead of pagination.

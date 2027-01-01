@@ -35,7 +35,7 @@ describeDatabase("verified device linking with PostgreSQL", () => {
         const deviceDomain = `device-${id}.local`;
         const admin: AuthenticatedUser = {
           id: "test-admin", username: "admin", fullName: "Admin", phone: null,
-          department: null, role: UserRole.SUPER_ADMIN, branch: null, managedBranches: [],
+          department: null, role: UserRole.SUPER_ADMIN, branch: null, managedBranches: [], permissions: [],
         };
         const db = {
           ...tx,
@@ -158,7 +158,7 @@ describeDatabase("verified device linking with PostgreSQL", () => {
           });
           const crossBranchActor: AuthenticatedUser = {
             id: crossBranchEmployee.id, username: crossBranchEmail, fullName: crossBranchEmployee.fullName,
-            phone: null, department: null, role: UserRole.EMPLOYEE, branch: employeeBranch, managedBranches: [],
+            phone: null, department: null, role: UserRole.EMPLOYEE, branch: employeeBranch, managedBranches: [], permissions: [],
           };
           expect((await inventory.myEquipment(crossBranchActor)).devices.data.map((item) => item.id))
             .toContain(branchDevice.id);
@@ -295,7 +295,7 @@ describeDatabase("verified device linking with PostgreSQL", () => {
         });
         const actor: AuthenticatedUser = {
           id: result.account.id, username: email, fullName: "Employee", phone: null,
-          department: "IT", role: UserRole.EMPLOYEE, branch, managedBranches: [],
+          department: "IT", role: UserRole.EMPLOYEE, branch, managedBranches: [], permissions: [],
         };
         expect((await tx.device.findUniqueOrThrow({ where: { id: device.id } })))
           .toMatchObject({ ownerId: actor.id, assignedEmail: email });

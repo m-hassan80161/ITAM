@@ -28,6 +28,7 @@ import { promisify } from "node:util";
 import { REMEMBERED_SESSION_DURATION_MS, SESSION_DURATION_MS } from "./auth.constants";
 import { UpdateSettingsDto } from "./dto/update-settings.dto";
 import { CreateLocalUserDto } from "./dto/create-local-user.dto";
+import { CreateEmployeeDto } from "./dto/create-employee.dto";
 import { AuthProvider, LookupKind, Prisma, UserRole } from "@prisma/client";
 import { AuthenticatedUser } from "./authenticated-user";
 import { UpdateAdminBranchDto } from "./dto/update-admin-branch.dto";
@@ -37,6 +38,13 @@ import { RequestRegistrationCodeDto } from "./dto/request-registration-code.dto"
 import { CompleteRegistrationDto } from "./dto/complete-registration.dto";
 import { CompletePasswordResetDto } from "./dto/complete-password-reset.dto";
 import { EmailVerificationService } from "./email-verification.service";
+import { PERMISSION_KEYS, SUPER_ADMIN_PERMISSION_KEYS } from "../permissions/permission-catalog";
+import { effectivePermissionKeys, hasPermission, assertPermission } from "../permissions/permission-checks";
+import {
+  LOGIN_FAILURE_LIMIT,
+  LOGIN_FAILURE_WINDOW_MS,
+  SlidingWindowRateLimiterService,
+} from "../../common/security/sliding-window-rate-limiter.service";
 
 const scrypt = promisify(scryptCallback);
 const ACCOUNT_ID = "admin";
@@ -60,6 +68,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     private readonly config: ConfigService,
     private readonly logsService: LogsService,
     private readonly emailVerificationService: EmailVerificationService,
+    private readonly loginRateLimiter: SlidingWindowRateLimiterService = new SlidingWindowRateLimiterService(),
   ) {}
 
   async onModuleInit() {
@@ -90,10 +99,15 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
       });
     }
     await this.purgeExpiredAccounts();
+    await this.purgeExpiredSessions();
     this.purgeInterval = setInterval(() => {
       void this.purgeExpiredAccounts().catch((error: unknown) => {
         const reason = error instanceof Error ? error.message : String(error);
         this.logger.error(`Scheduled account deletion scan failed: ${reason}`);
+      });
+      void this.purgeExpiredSessions().catch((error: unknown) => {
+        const reason = error instanceof Error ? error.message : String(error);
+        this.logger.error(`Scheduled session cleanup failed: ${reason}`);
       });
     }, 60 * 60 * 1000);
     this.purgeInterval.unref?.();
@@ -103,19 +117,35 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     if (this.purgeInterval) clearInterval(this.purgeInterval);
   }
 
-  async login(username: string, password: string, rememberMe = false) {
+  async login(username: string, password: string, rememberMe = false, clientIp = "unknown") {
     const normalizedUsername = username.trim().includes("@")
       ? username.trim().toLowerCase()
       : username.trim();
+    const failureKey = `login:${normalizedUsername.toLowerCase()}|${clientIp}`;
+    if (
+      this.loginRateLimiter.isBlocked(
+        failureKey,
+        LOGIN_FAILURE_LIMIT,
+        LOGIN_FAILURE_WINDOW_MS,
+      )
+    ) {
+      throw new HttpException(
+        "Too many failed login attempts. Try again later.",
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
     const account = await this.prisma.adminAccount.findUnique({
       where: { username: normalizedUsername },
     });
     if (!account || !account.isActive) {
+      this.loginRateLimiter.recordFailure(failureKey, LOGIN_FAILURE_WINDOW_MS);
       throw new UnauthorizedException("Invalid username or password");
     }
     if (!(await this.verifyPassword(password, account.passwordHash))) {
+      this.loginRateLimiter.recordFailure(failureKey, LOGIN_FAILURE_WINDOW_MS);
       throw new UnauthorizedException("Invalid username or password");
     }
+    this.loginRateLimiter.reset(failureKey);
 
     const token = randomBytes(32).toString("base64url");
     const expiresAt = new Date(Date.now() +
@@ -532,20 +562,53 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
         managedBranches: true,
       },
     });
-    return account;
+    if (account.role === UserRole.SUPER_ADMIN) {
+      return { ...account, permissions: [...SUPER_ADMIN_PERMISSION_KEYS] };
+    }
+    const [roleRows, overrideRows] = await Promise.all([
+      this.prisma.rolePermission.findMany({
+        where: { role: account.role },
+        select: { permission: { select: { key: true } } },
+      }),
+      this.prisma.userPermissionOverride.findMany({
+        where: { userId: account.id },
+        select: { effect: true, permission: { select: { key: true } } },
+      }),
+    ]);
+    const permissions = effectivePermissionKeys(
+      account.role,
+      roleRows.map((row) => row.permission.key),
+      overrideRows.map((row) => ({ permissionKey: row.permission.key, effect: row.effect })),
+      PERMISSION_KEYS,
+    );
+    return { ...account, permissions };
   }
 
   async listUsers(actor: AuthenticatedUser) {
-    if (actor.role === UserRole.MANAGER) {
-      throw new ForbiddenException("Account access is not available to managers");
-    }
+    assertPermission(actor, "users.view", "Account access is not available to managers");
+    const seesAllUsers =
+      actor.role === UserRole.SUPER_ADMIN ||
+      (hasPermission(actor, "users.create") && hasPermission(actor, "users.edit") && hasPermission(actor, "users.delete"));
+    const canScopeBranch = hasPermission(actor, "users.edit") || hasPermission(actor, "users.delete") || hasPermission(actor, "users.view");
+    const scopedBranch =
+      actor.role === UserRole.MANAGER
+        ? undefined
+        : actor.branch ?? "";
     return this.prisma.adminAccount.findMany({
       where:
-        actor.role === UserRole.SUPER_ADMIN
+        seesAllUsers
           ? {}
-          : actor.role === UserRole.ADMIN
-            ? { role: UserRole.EMPLOYEE, branch: actor.branch ?? "" }
-            : { id: actor.id },
+          : actor.role === UserRole.MANAGER
+            ? {
+                OR: [
+                  { id: actor.id },
+                  { role: UserRole.EMPLOYEE, branch: { in: actor.managedBranches } },
+                  { role: UserRole.ADMIN, branch: { in: actor.managedBranches } },
+                ],
+              }
+            : canScopeBranch && scopedBranch !== undefined
+              ? { role: UserRole.EMPLOYEE, branch: scopedBranch }
+              : { id: actor.id },
       select: {
         id: true,
         username: true,
@@ -568,6 +631,9 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     this.requireSuperAdmin(actor.role);
     this.validateRoleAssignments(dto.role, dto.branch, dto.managedBranches);
     await this.validateConfiguredBranches(dto.role, dto.branch, dto.managedBranches);
+    const department = dto.department?.trim()
+      ? await this.resolveActiveDepartment(this.prisma, dto.department)
+      : null;
     if (await this.prisma.adminAccount.findUnique({ where: { username: dto.username } })) {
       throw new ConflictException("Username is already in use");
     }
@@ -577,6 +643,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
         username: dto.username,
         fullName: dto.fullName,
         phone: dto.phone === undefined ? undefined : dto.phone?.trim() || null,
+        department,
         passwordHash: await this.hashPassword(dto.password),
         role: dto.role,
         branch: dto.branch?.trim(),
@@ -587,6 +654,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
         username: true,
         fullName: true,
         phone: true,
+        department: true,
         role: true,
         branch: true,
         managedBranches: true,
@@ -599,9 +667,98 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
         targetUserId: account.id,
         role: account.role,
         branch: account.branch ?? "",
+        department: account.department ?? "",
       }),
     );
     return account;
+  }
+
+  async createEmployeeAccount(actor: AuthenticatedUser, dto: CreateEmployeeDto) {
+    if (
+      !hasPermission(actor, "tickets.create") ||
+      !hasPermission(actor, "tickets.progress") ||
+      !hasPermission(actor, "users.view")
+    ) {
+      throw new ForbiddenException("Support staff employee creation access required");
+    }
+    const fullName = dto.fullName.trim();
+    if (!fullName) {
+      throw new BadRequestException("Full name is required");
+    }
+    const username = dto.username.trim().toLowerCase();
+    const branch = dto.branch.trim();
+    if (!branch) {
+      throw new BadRequestException("A branch is required for employees");
+    }
+    this.assertCanCreateEmployeeInBranch(actor, branch);
+    await this.validateConfiguredBranches(UserRole.EMPLOYEE, branch);
+    const passwordHash = await this.hashPassword(dto.password);
+    try {
+      return await this.prisma.$transaction(async (transaction) => {
+        const existing = await transaction.adminAccount.findFirst({
+          where: { username: { equals: username, mode: "insensitive" } },
+          select: { id: true },
+        });
+        if (existing) {
+          throw new ConflictException("Username (email) is already in use");
+        }
+        const department = await this.resolveActiveDepartment(
+          transaction,
+          dto.department,
+        );
+        const account = await transaction.adminAccount.create({
+          data: {
+            id: randomUUID(),
+            username,
+            fullName,
+            phone: dto.phone?.trim() || null,
+            department,
+            passwordHash,
+            role: UserRole.EMPLOYEE,
+            authProvider: AuthProvider.LOCAL,
+            branch,
+            managedBranches: [],
+            isActive: true,
+            deleteAfter: null,
+          },
+          select: {
+            id: true,
+            username: true,
+            fullName: true,
+            verifiedEmail: true,
+            phone: true,
+            department: true,
+            branch: true,
+            role: true,
+          },
+        });
+        await transaction.applicationLog.create({
+          data: {
+            level: "INFO",
+            source: "BACKEND",
+            userId: actor.id,
+            message: "Employee account created from ticket intake",
+            details: {
+              targetUserId: account.id,
+              username: account.username,
+              fullName: account.fullName,
+              role: account.role,
+              branch: account.branch ?? "",
+              department: account.department ?? "",
+            },
+          },
+        });
+        return account;
+      });
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === "P2002"
+      ) {
+        throw new ConflictException("Username (email) is already in use");
+      }
+      throw error;
+    }
   }
 
   async updateUser(actor: AuthenticatedUser, targetId: string, dto: UpdateLocalUserDto) {
@@ -619,11 +776,12 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    if (actor.role === UserRole.EMPLOYEE) {
+    if (!hasPermission(actor, "users.edit")) {
       if (actor.id !== target.id) {
         throw new ForbiddenException("Employees can only update their own account");
       }
       if (dto.role !== undefined || dto.branch !== undefined ||
+          dto.department !== undefined ||
           dto.managedBranches !== undefined || dto.isActive !== undefined) {
         throw new ForbiddenException("Employees can only update their name, username, or password");
       }
@@ -662,6 +820,18 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
       const collision = await this.prisma.adminAccount.findUnique({ where: { username } });
       if (collision) throw new ConflictException("Username is already in use");
     }
+    let nextDepartment: string | null | undefined;
+    if (dto.department !== undefined) {
+      const requested = dto.department?.trim().replace(/\s+/g, " ") || null;
+      if (requested !== null && requested === (target.department ?? null)) {
+        // Keep the stored value unchanged (including legacy/inactive values).
+        nextDepartment = undefined;
+      } else if (requested === null) {
+        nextDepartment = null;
+      } else {
+        nextDepartment = await this.resolveActiveDepartment(this.prisma, requested);
+      }
+    }
     const passwordHash = dto.password
       ? await this.hashPassword(dto.password)
       : undefined;
@@ -678,6 +848,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
           ...(username !== undefined && username !== target.username ? { verifiedEmail: null } : {}),
           fullName: dto.fullName?.trim(),
           phone: dto.phone === undefined ? undefined : dto.phone?.trim() || null,
+          ...(nextDepartment !== undefined ? { department: nextDepartment } : {}),
           passwordHash,
           ...(useLocalCredentials ? { authProvider: AuthProvider.LOCAL } : {}),
           ...(actor.role === UserRole.SUPER_ADMIN
@@ -695,6 +866,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
           username: true,
           fullName: true,
           phone: true,
+          department: true,
           role: true,
           branch: true,
           managedBranches: true,
@@ -740,6 +912,9 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
   ) {
     const target = await this.prisma.adminAccount.findUnique({ where: { id: targetId } });
     if (!target) throw new NotFoundException("Account not found");
+    if (!hasPermission(actor, "users.delete")) {
+      throw new ForbiddenException("Only admins can deactivate accounts");
+    }
     if (actor.role === UserRole.ADMIN) {
       if (target.role !== UserRole.EMPLOYEE || target.branch !== actor.branch) {
         throw new ForbiddenException("Admins may only delete employees within their branch");
@@ -748,8 +923,6 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
       if (target.role === UserRole.SUPER_ADMIN && target.isActive) {
         await this.ensureAnotherActiveSuperAdmin(target.id);
       }
-    } else {
-      throw new ForbiddenException("Only admins can deactivate accounts");
     }
 
     const deleteAfter = permanentlyAfter30Days
@@ -781,9 +954,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
   }
 
   async listAdmins(actor: AuthenticatedUser) {
-    if (actor.role !== UserRole.MANAGER && actor.role !== UserRole.SUPER_ADMIN) {
-      throw new ForbiddenException("Manager access required");
-    }
+    assertPermission(actor, "users.manage_branches", "Manager access required");
     return this.prisma.adminAccount.findMany({
       where: {
         role: UserRole.ADMIN,
@@ -804,9 +975,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     adminId: string,
     dto: UpdateAdminBranchDto,
   ) {
-    if (actor.role !== UserRole.MANAGER && actor.role !== UserRole.SUPER_ADMIN) {
-      throw new ForbiddenException("Manager access required");
-    }
+    assertPermission(actor, "users.manage_branches", "Manager access required");
     const branch = dto.branch.trim();
     if (actor.role === UserRole.MANAGER && !actor.managedBranches.includes(branch)) {
       throw new ForbiddenException("Branch is outside your managed branches");
@@ -952,6 +1121,12 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private async purgeExpiredSessions() {
+    await this.prisma.adminSession.deleteMany({
+      where: { expiresAt: { lte: new Date() } },
+    });
+  }
+
   private async purgeExpiredAccounts() {
     try {
       const now = new Date();
@@ -1038,6 +1213,55 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     if (!option?.isActive) {
       throw new BadRequestException("Select an active department from the configured list");
     }
+  }
+
+  private async resolveActiveDepartment(
+    transaction: Prisma.TransactionClient,
+    value: string,
+  ) {
+    const name = value.trim().replace(/\s+/g, " ");
+    const option = await transaction.lookupOption.findUnique({
+      where: {
+        kind_normalizedName: {
+          kind: LookupKind.DEPARTMENT,
+          normalizedName: name.toLocaleLowerCase("en-US"),
+        },
+      },
+      select: { isActive: true, name: true },
+    });
+    if (!option?.isActive) {
+      throw new BadRequestException("Select an active department from the configured list");
+    }
+    return option.name;
+  }
+
+  private assertCanCreateEmployeeInBranch(
+    actor: AuthenticatedUser,
+    branch: string,
+  ) {
+    if (actor.role === UserRole.SUPER_ADMIN) return;
+    if (actor.role === UserRole.ADMIN) {
+      if (!actor.branch || branch !== actor.branch) {
+        throw new ForbiddenException(
+          "Administrators may only create employees in their own branch",
+        );
+      }
+      return;
+    }
+    if (actor.role === UserRole.MANAGER) {
+      const allowedBranches = new Set(
+        [...(actor.managedBranches ?? []), ...(actor.branch ? [actor.branch] : [])]
+          .map((value) => value.trim())
+          .filter(Boolean),
+      );
+      if (!allowedBranches.has(branch)) {
+        throw new ForbiddenException(
+          "Managers may only create employees in their own or managed branches",
+        );
+      }
+      return;
+    }
+    throw new ForbiddenException("Employee account creation access required");
   }
 
   hashToken(token: string) {

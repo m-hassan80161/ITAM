@@ -1,6 +1,6 @@
-import { BadRequestException } from "@nestjs/common";
+import { BadRequestException, ConflictException, UnauthorizedException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { generateKeyPairSync, sign } from "node:crypto";
+import { createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,6 +24,7 @@ describe("WindowsAgentService", () => {
   let updateAgents: jest.Mock;
   let ingestInventory: jest.Mock;
   let configurationPasswordRecord: Record<string, unknown> | null;
+  let configuredPublicKey: string;
   let findAgent: jest.Mock;
   let findFirstAgent: jest.Mock;
   let findTarget: jest.Mock;
@@ -34,9 +35,14 @@ describe("WindowsAgentService", () => {
   let findLatestRelease: jest.Mock;
   let deleteReleaseRecord: jest.Mock;
   let agentUpdateEvent: jest.Mock;
+  let logsMock: { info: jest.Mock; audit: jest.Mock; agentUpdateEvent: jest.Mock };
+  let findEnrollmentPolicy: jest.Mock;
+  let upsertEnrollmentPolicy: jest.Mock;
+  let transactionClient: Record<string, unknown>;
 
   beforeEach(async () => {
     releaseDirectory = await mkdtemp(join(tmpdir(), "itam-agent-test-"));
+    configuredPublicKey = publicKey;
     configurationPasswordRecord = null;
     latestReleaseRecord = null;
     createAgent = jest.fn(async () => ({ id: "agent-id" }));
@@ -54,19 +60,24 @@ describe("WindowsAgentService", () => {
     findAgents = jest.fn();
     countAgents = jest.fn();
     groupAgentScans = jest.fn();
-    findAgent = jest.fn(async ({ where }) => (
-      where.installId
-        ? { isEnabled: true, isDeleted: false }
-        : {
-            id: "agent-id",
-            isEnabled: true,
-            isDeleted: false,
-            computerName: "TEST-PC",
-            updateStatus: "IDLE",
-            updateTargetVersion: null,
-            updateMessage: null,
-          }
-    ));
+    findAgent = jest.fn(async ({ where, select }) => {
+      if (where.installId) {
+        // Enrollment duplicate-check selects only isDeleted; authorization checks
+        // select both enabled/deleted flags and return an active Agent.
+        return select?.isDeleted && !select?.isEnabled
+          ? null
+          : { isEnabled: true, isDeleted: false };
+      }
+      return {
+        id: "agent-id",
+        isEnabled: true,
+        isDeleted: false,
+        computerName: "TEST-PC",
+        updateStatus: "IDLE",
+        updateTargetVersion: null,
+        updateMessage: null,
+      };
+    });
     findFirstAgent = jest.fn(async () => ({ computerName: "TEST-PC", agentVersion: "1.0.2" }));
     findTarget = jest.fn(async () => null);
     updateTarget = jest.fn(async ({ data }) => ({ approvedAt: data.approvedAt }));
@@ -74,12 +85,38 @@ describe("WindowsAgentService", () => {
       configurationPasswordRecord = create;
       return { id: create.id };
     });
-    ingestInventory = jest.fn();
+    ingestInventory = jest.fn(async () => ({ deviceId: "device-id", status: "ok" }));
     agentUpdateEvent = jest.fn(async () => undefined);
+    logsMock = {
+      agentUpdateEvent,
+      info: jest.fn(async () => undefined),
+      audit: jest.fn(async () => undefined),
+    };
     findLatestRelease = jest.fn(async () => latestReleaseRecord);
     deleteReleaseRecord = jest.fn(async () => ({ id: "release-id" }));
+    findEnrollmentPolicy = jest.fn(async () => ({ automaticEnrollmentEnabled: true }));
+    upsertEnrollmentPolicy = jest.fn(async ({ create }) => ({ id: create.id }));
     const transaction = {
-      windowsAgent: { create: createAgent, update: updateAgent, updateMany: updateAgents },
+      $executeRaw: jest.fn(async () => 1),
+      windowsAgent: {
+        create: createAgent,
+        update: updateAgent,
+        updateMany: updateAgents,
+        findUnique: findAgent,
+        findMany: jest.fn(async () => []),
+        findFirst: jest.fn(async () => null),
+      },
+      deviceIdentity: {
+        findMany: jest.fn(async () => []),
+        findFirst: jest.fn(async () => null),
+      },
+      device: {
+        findUnique: jest.fn(async () => null),
+        findFirst: jest.fn(async () => null),
+        update: jest.fn(async ({ data }) => ({ id: "device-id", ...data })),
+      },
+      applicationLog: { create: jest.fn(async () => ({ id: "log-id" })) },
+      deviceIdentityResolution: { create: jest.fn(async () => ({ id: "resolution-id", resolvedAt: new Date() })) },
     };
     const prisma = {
       $transaction: jest.fn((callback: (tx: typeof transaction) => Promise<unknown>) => callback(transaction)),
@@ -97,6 +134,10 @@ describe("WindowsAgentService", () => {
         findUnique: jest.fn(async () => configurationPasswordRecord),
         upsert: createConfigurationPassword,
       },
+      windowsAgentEnrollmentPolicy: {
+        findUnique: findEnrollmentPolicy,
+        upsert: upsertEnrollmentPolicy,
+      },
       windowsAgentRelease: {
         create: createRelease,
         findFirst: findLatestRelease,
@@ -108,9 +149,10 @@ describe("WindowsAgentService", () => {
         update: updateTarget,
       },
     };
+    transactionClient = transaction as unknown as Record<string, unknown>;
     const config = {
       get: jest.fn((key: string) => {
-        if (key === "AGENT_UPDATE_PUBLIC_KEY") return publicKey;
+        if (key === "AGENT_UPDATE_PUBLIC_KEY") return configuredPublicKey;
         if (key === "AGENT_RELEASES_DIR") return releaseDirectory;
         return undefined;
       }),
@@ -118,8 +160,8 @@ describe("WindowsAgentService", () => {
     service = new WindowsAgentService(
       prisma as unknown as PrismaService,
       config as unknown as ConfigService,
-      { ingest: ingestInventory } as never,
-      { agentUpdateEvent } as never,
+      { ingest: ingestInventory, syncDeviceIdentities: jest.fn(async () => undefined) } as never,
+      logsMock as never,
     );
   });
 
@@ -316,6 +358,7 @@ describe("WindowsAgentService", () => {
       computerName: "WORK\u0000STATION",
       agentVersion: "1.0.0",
       macAddresses: [],
+      biosSerial: "WORKSTATION-BIOS-1234",
       ipAddresses: ["10.22.28.223", "fe80::1"],
       snapshot: {
         computerName: "WORKSTATION",
@@ -329,7 +372,7 @@ describe("WindowsAgentService", () => {
       },
     };
 
-    const result = await service.enroll(agent);
+    const result = await service.enroll({ ...agent });
 
     expect(result.agentId).toBe("agent-id");
     expect(result.secret).toHaveLength(43);
@@ -339,6 +382,7 @@ describe("WindowsAgentService", () => {
           installId: agent.installId,
           computerName: "WORKSTATION",
           secretHash: expect.not.stringMatching(result.secret),
+          enrollmentMethod: "AUTOMATIC",
           ipAddresses: agent.ipAddresses,
           snapshot: expect.objectContaining({
             motherboard: expect.objectContaining({ serialNumber: "BOARD123" }),
@@ -357,7 +401,252 @@ describe("WindowsAgentService", () => {
         software: [expect.objectContaining({ name: "AppSuite", version: "1.0" })],
       }),
       expect.objectContaining({ windowsAgent: expect.any(Object) }),
+      expect.objectContaining({ hardwareIdentity: expect.objectContaining({ biosSerial: "WORKSTATION-BIOS-1234" }) }),
     );
+  });
+
+  it("normalizes physical storage evidence and volumes from the current Agent", async () => {
+    const agent = {
+      installId: "e9554ecc-8ea4-4c10-9cba-1690b5acaa11",
+      computerName: "STORAGE-PC",
+      agentVersion: "1.0.3",
+      macAddresses: [],
+      biosSerial: "STORAGE-PC-BIOS-1234",
+      ipAddresses: ["10.22.28.230"],
+      snapshot: {
+        computerName: "STORAGE-PC",
+        ipAddresses: ["10.22.28.230"],
+        formFactor: "PC",
+        cpu: { model: "CPU", cores: 4, threads: 8, clockSpeedMhz: 2400, architecture: "x86_64" },
+        motherboard: { manufacturer: "Maker", model: "Board" },
+        ramModules: [],
+        disks: [{
+          type: "SSD",
+          storageInterface: "SATA",
+          formFactor: "M.2",
+          mediaType: "4",
+          busType: "11",
+          diskNumber: 0,
+          model: "SanDisk SD8SN8U - 256G",
+          manufacturer: "SanDisk",
+          firmwareRevision: "X41510RL",
+          serialNumber: "165005804480",
+          physicalCapacityBytes: 256_060_514_304,
+          totalSpaceGb: 238.47,
+          freeSpaceGb: 132.96,
+          volumes: [
+            { driveLetter: "C:", fileSystem: "NTFS", capacityBytes: 256_000_000_000, freeBytes: 132_960_000_000 },
+          ],
+        }],
+        software: [],
+      },
+    };
+
+    await service.enroll({ ...agent });
+
+    expect(ingestInventory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        disks: [{
+          type: "SSD",
+          storageInterface: "SATA",
+          formFactor: "M.2",
+          serialNumber: "165005804480",
+          model: "SanDisk SD8SN8U - 256G",
+          manufacturer: "SanDisk",
+          firmwareRevision: "X41510RL",
+          totalSpaceGb: 238.47,
+          freeSpaceGb: 132.96,
+          physicalCapacityBytes: 256_060_514_304,
+          mediaType: "4",
+          busType: "11",
+          interfaceType: undefined,
+          diskNumber: 0,
+          volumes: [{
+            driveLetter: "C:",
+            volumeLabel: undefined,
+            fileSystem: "NTFS",
+            driveType: undefined,
+            capacityBytes: 256_000_000_000,
+            freeBytes: 132_960_000_000,
+          }],
+        }],
+      }),
+      expect.objectContaining({ windowsAgent: expect.any(Object) }),
+      expect.objectContaining({ hardwareIdentity: expect.any(Object) }),
+    );
+  });
+
+  it("keeps ingesting legacy Agent disk payloads and reinterprets legacy NVME", async () => {
+    const agent = {
+      installId: "e9554ecc-8ea4-4c10-9cba-1690b5acaa12",
+      computerName: "LEGACY-PC",
+      agentVersion: "0.9.0",
+      macAddresses: [],
+      biosSerial: "LEGACY-PC-BIOS-1234",
+      ipAddresses: ["10.22.28.231"],
+      snapshot: {
+        computerName: "LEGACY-PC",
+        ipAddresses: ["10.22.28.231"],
+        formFactor: "PC",
+        cpu: { model: "CPU", cores: 4, threads: 8, clockSpeedMhz: 2400, architecture: "x86_64" },
+        motherboard: { manufacturer: "Maker", model: "Board" },
+        ramModules: [],
+        disks: [
+          { type: "NVME", totalSpaceGb: 476.94, freeSpaceGb: 200 },
+          { type: "HDD", serialNumber: "S1", totalSpaceGb: 931.51, freeSpaceGb: 400 },
+        ],
+        software: [],
+      },
+    };
+
+    await service.enroll({ ...agent });
+
+    const disks = ingestInventory.mock.calls[0][0].disks;
+    // Legacy "NVME" was a technology value; it becomes SSD technology + NVMe interface.
+    expect(disks[0]).toMatchObject({
+      type: "SSD",
+      storageInterface: "NVME",
+      totalSpaceGb: 476.94,
+      freeSpaceGb: 200,
+    });
+    expect(disks[0].formFactor).toBeUndefined();
+    expect(disks[0].physicalCapacityBytes).toBeUndefined();
+    expect(disks[0].volumes).toBeUndefined();
+    expect(disks[1]).toMatchObject({ type: "HDD", totalSpaceGb: 931.51 });
+    expect(disks[1].storageInterface).toBeUndefined();
+  });
+
+  it("accepts numeric hardware evidence from other Agent builds", async () => {
+    await service.enroll({
+      installId: "e9554ecc-8ea4-4c10-9cba-1690b5acaa13",
+      computerName: "NUMERIC-PC",
+      agentVersion: "1.0.3",
+      macAddresses: [],
+      biosSerial: "NUMERIC-PC-BIOS-1234",
+      ipAddresses: ["10.22.28.232"],
+      snapshot: {
+        computerName: "NUMERIC-PC",
+        ipAddresses: ["10.22.28.232"],
+        formFactor: "PC",
+        cpu: { model: "CPU", cores: 4, threads: 8, clockSpeedMhz: 2400, architecture: "x86_64" },
+        motherboard: { manufacturer: "Maker", model: "Board" },
+        ramModules: [],
+        // MediaType/BusType as raw WMI numbers instead of strings.
+        disks: [{ type: "UNKNOWN", mediaType: 4, busType: 17, totalSpaceGb: 476.94, freeSpaceGb: 200 }],
+        software: [],
+      },
+    });
+
+    const disks = ingestInventory.mock.calls[0][0].disks;
+    expect(disks[0]).toMatchObject({ type: "SSD", storageInterface: "NVME" });
+    expect(disks[0].mediaType).toBe("4");
+    expect(disks[0].busType).toBe("17");
+  });
+
+  it("normalizes storage completeness, capacity provenance and unassociated volumes", async () => {
+    await service.enroll({
+      installId: "e9554ecc-8ea4-4c10-9cba-1690b5acaa14",
+      computerName: "AUDIT-PC",
+      agentVersion: "1.0.4",
+      macAddresses: [],
+      biosSerial: "AUDIT-PC-BIOS-1234",
+      ipAddresses: ["10.22.28.233"],
+      snapshot: {
+        computerName: "AUDIT-PC",
+        ipAddresses: ["10.22.28.233"],
+        formFactor: "PC",
+        cpu: { model: "CPU", cores: 4, threads: 8, clockSpeedMhz: 2400, architecture: "x86_64" },
+        motherboard: { manufacturer: "Maker", model: "Board" },
+        ramModules: [],
+        disks: [
+          {
+            // OS-only capacity: no manufacturer claim must be forwarded.
+            type: "UNKNOWN",
+            busType: "8",
+            capacitySource: "OS_DISK",
+            associationStatus: "ASSOCIATED",
+            physicalCapacityBytes: 1_000_204_886_016,
+            totalSpaceGb: 931.51,
+            freeSpaceGb: null,
+            diskNumber: 0,
+            volumes: [],
+          },
+          // A physical device the OS does not expose as its own disk.
+          {
+            type: "SSD",
+            busType: "17",
+            capacitySource: "PHYSICAL_DEVICE",
+            associationStatus: "UNASSOCIATED",
+            physicalCapacityBytes: 256_060_514_304,
+            totalSpaceGb: 238.47,
+            diskNumber: 3,
+          },
+        ],
+        storageVolumes: [
+          {
+            driveLetter: "E:",
+            capacityBytes: 20_000_000_000,
+            associationStatus: "AMBIGUOUS",
+            associatedDiskNumbers: [0, 1],
+          },
+        ],
+        storageCollectionStatus: "PARTIAL",
+        storageCollectionIssues: ["volume-association-failed"],
+        software: [],
+      },
+    });
+
+    const payload = ingestInventory.mock.calls[0][0];
+    expect(payload.storageCollectionStatus).toBe("PARTIAL");
+    expect(payload.storageCollectionIssues).toEqual(["volume-association-failed"]);
+    expect(payload.storageVolumes).toEqual([
+      expect.objectContaining({
+        driveLetter: "E:",
+        associationStatus: "AMBIGUOUS",
+        associatedDiskNumbers: [0, 1],
+        capacityBytes: 20_000_000_000,
+      }),
+    ]);
+    expect(payload.disks[0]).toMatchObject({
+      capacitySource: "OS_DISK",
+      associationStatus: "ASSOCIATED",
+      freeSpaceGb: undefined,
+    });
+    expect(payload.disks[1]).toMatchObject({
+      type: "SSD",
+      storageInterface: "NVME",
+      capacitySource: "PHYSICAL_DEVICE",
+      associationStatus: "UNASSOCIATED",
+      physicalCapacityBytes: 256_060_514_304,
+    });
+  });
+
+  it("omits completeness fields for a legacy Agent snapshot", async () => {
+    await service.enroll({
+      installId: "e9554ecc-8ea4-4c10-9cba-1690b5acaa15",
+      computerName: "LEGACY-STORAGE-PC",
+      agentVersion: "0.9.0",
+      macAddresses: [],
+      biosSerial: "LEGACY-STORAGE-BIOS-1234",
+      ipAddresses: ["10.22.28.234"],
+      snapshot: {
+        computerName: "LEGACY-STORAGE-PC",
+        ipAddresses: ["10.22.28.234"],
+        formFactor: "PC",
+        cpu: { model: "CPU", cores: 4, threads: 8, clockSpeedMhz: 2400, architecture: "x86_64" },
+        motherboard: { manufacturer: "Maker", model: "Board" },
+        ramModules: [],
+        disks: [{ type: "HDD", totalSpaceGb: 931.51, freeSpaceGb: 400 }],
+        software: [],
+      },
+    });
+
+    const payload = ingestInventory.mock.calls[0][0];
+    expect(payload.storageCollectionStatus).toBeUndefined();
+    expect(payload.storageCollectionIssues).toBeUndefined();
+    expect(payload.storageVolumes).toBeUndefined();
+    expect(payload.disks[0].capacitySource).toBeUndefined();
+    expect(payload.disks[0].associationStatus).toBeUndefined();
   });
 
   it("ignores inventory snapshots sent with a lightweight heartbeat", async () => {
@@ -389,6 +678,7 @@ describe("WindowsAgentService", () => {
       computerName: "WORKSTATION",
       agentVersion: "1.0.5",
       macAddresses: [],
+      biosSerial: "SCAN-BIOS-5678",
       ipAddresses: ["10.22.28.224"],
       snapshot: {
         computerName: "WORKSTATION",
@@ -408,7 +698,9 @@ describe("WindowsAgentService", () => {
     expect(ingestInventory).toHaveBeenCalledWith(expect.objectContaining({
       computerName: "WORKSTATION",
       formFactor: "PC",
-    }), expect.objectContaining({ windowsAgent: expect.any(Object) }));
+    }), expect.objectContaining({ windowsAgent: expect.any(Object) }), expect.objectContaining({
+      hardwareIdentity: expect.objectContaining({ biosSerial: "SCAN-BIOS-5678" }),
+    }));
     expect(updateAgent).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ scanStatus: "COMPLETED", lastInventoryAt: expect.any(Date) }),
     }));
@@ -564,6 +856,126 @@ describe("WindowsAgentService", () => {
     ).rejects.toThrow("This agent installation is already enrolled");
   });
 
+  it("tells an operator to reset the local state when the installation belongs to a deleted Agent", async () => {
+    findAgent.mockResolvedValueOnce({
+      id: "deleted-agent",
+      credentialRevokedAt: null,
+      deviceId: null,
+      isDeleted: true,
+    });
+    const error = await service
+      .enroll({
+        installId: "e9554ecc-8ea4-4c10-9cba-1690b5acaa10",
+        computerName: "WORKSTATION",
+        agentVersion: "1.0.0",
+        macAddresses: [],
+      })
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ConflictException);
+    expect((error as ConflictException).getResponse()).toMatchObject({
+      code: "AGENT_INSTALLATION_DELETED",
+    });
+    // Nothing is created or resurrected: deleting an Agent is an administrative act.
+    expect(createAgent).not.toHaveBeenCalled();
+    expect(updateAgent).not.toHaveBeenCalled();
+  });
+
+  it("issues a different credential for every device and stores only its hash", async () => {
+    const first = await service.enroll({
+      installId: "e9554ecc-8ea4-4c10-9cba-1690b5acaa10",
+      computerName: "WORKSTATION-1",
+      agentVersion: "1.0.0",
+      macAddresses: [],
+    });
+    const second = await service.enroll({
+      installId: "0d1f9c8a-4c1b-4c6f-8a8f-3a5f7a1c2b3d",
+      computerName: "WORKSTATION-2",
+      agentVersion: "1.0.0",
+      macAddresses: [],
+    });
+
+    expect(first.secret).toHaveLength(43);
+    expect(second.secret).toHaveLength(43);
+    expect(first.secret).not.toEqual(second.secret);
+
+    const storedHashes = createAgent.mock.calls.map(([args]) => args.data.secretHash);
+    expect(storedHashes).toHaveLength(2);
+    expect(storedHashes[0]).not.toEqual(storedHashes[1]);
+    // Only the SHA-256 hash of the credential is persisted, never the credential.
+    for (const [index, call] of createAgent.mock.calls.entries()) {
+      const stored = call[0].data.secretHash as string;
+      expect(stored).toMatch(/^[a-f0-9]{64}$/);
+      expect(stored).not.toEqual(index === 0 ? first.secret : second.secret);
+    }
+  });
+
+  it("refuses to enroll when an administrator disabled automatic enrollment", async () => {
+    findEnrollmentPolicy.mockResolvedValueOnce({ automaticEnrollmentEnabled: false });
+
+    await expect(
+      service.enroll(
+        {
+          installId: "e9554ecc-8ea4-4c10-9cba-1690b5acaa10",
+          computerName: "WORKSTATION",
+          agentVersion: "1.0.0",
+          macAddresses: [],
+        },
+        { ipAddress: "10.22.28.50" },
+      ),
+    ).rejects.toMatchObject({ response: { code: "AGENT_ENROLLMENT_DISABLED" } });
+    expect(createAgent).not.toHaveBeenCalled();
+  });
+
+  it("rate limits automatic enrollment per client address", async () => {
+    const payload = {
+      installId: "e9554ecc-8ea4-4c10-9cba-1690b5acaa10",
+      computerName: "WORKSTATION",
+      agentVersion: "1.0.0",
+      macAddresses: [],
+    };
+    // Default per-IP limit is 60 enrollments per hour.
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      await service.enroll({ ...payload }, { ipAddress: "10.22.28.50" });
+    }
+
+    await expect(
+      service.enroll({ ...payload }, { ipAddress: "10.22.28.50" }),
+    ).rejects.toMatchObject({ status: 429 });
+    // A different address is still served: the limiter is per client IP.
+    await expect(service.enroll({ ...payload }, { ipAddress: "10.22.28.51" }))
+      .resolves.toEqual(expect.objectContaining({ agentId: "agent-id" }));
+  });
+
+  it("records an audit entry for every enrollment without the credential", async () => {
+    const result = await service.enroll(
+      {
+        installId: "e9554ecc-8ea4-4c10-9cba-1690b5acaa10",
+        computerName: "WORKSTATION",
+        agentVersion: "1.0.0",
+        macAddresses: [],
+      },
+      { ipAddress: "10.22.28.50" },
+    );
+
+    const [message, details] = logsMock.info.mock.calls.at(-1) as [
+      string,
+      Record<string, unknown>,
+    ];
+    expect(message).toBe("Agent enrolled automatically");
+    expect(details).toEqual(
+      expect.objectContaining({
+        category: "AGENT_ENROLLMENT",
+        method: "AUTOMATIC",
+        installId: "e9554ecc-8ea4-4c10-9cba-1690b5acaa10",
+        clientIpAddress: "10.22.28.50",
+      }),
+    );
+    // The issued credential must never appear in the audit details.
+    expect(JSON.stringify(details)).not.toContain(result.secret);
+  });
+
+
   it("stores a salted password hash and uses the configured password to authorize server changes", async () => {
     await expect(
       service.setConfigurationPassword("Agent@1234", "Agent@1234", "admin-id"),
@@ -621,6 +1033,86 @@ describe("WindowsAgentService", () => {
         data: expect.objectContaining({ version: "1.0.0", sha256: expect.any(String) }),
       }),
     );
+  });
+
+  it("accepts a base64-encoded RSA SPKI DER public key", async () => {
+    await service.setConfigurationPassword("Agent@1234", "Agent@1234", "admin-id");
+    configuredPublicKey = createPublicKey(publicKey)
+      .export({ format: "der", type: "spki" })
+      .toString("base64");
+    const bytes = Buffer.from("signed MSI with DER-configured key");
+    const signature = sign("sha256", bytes, privateKey).toString("base64");
+
+    await service.publishRelease(
+      { originalname: "agent.msi", size: bytes.length, buffer: bytes },
+      "1.0.0",
+      "",
+      signature,
+      "Administrator",
+      "Agent@1234",
+    );
+
+    expect(createRelease).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ version: "1.0.0", sha256: expect.any(String) }),
+      }),
+    );
+  });
+
+  it("accepts the documented base64-encoded RSA public PEM", async () => {
+    await service.setConfigurationPassword("Agent@1234", "Agent@1234", "admin-id");
+    configuredPublicKey = Buffer.from(publicKey).toString("base64");
+    const bytes = Buffer.from("signed MSI with base64 PEM-configured key");
+    const signature = sign("sha256", bytes, privateKey).toString("base64");
+
+    await service.publishRelease(
+      { originalname: "agent.msi", size: bytes.length, buffer: bytes },
+      "1.0.0",
+      "",
+      signature,
+      "Administrator",
+      "Agent@1234",
+    );
+
+    expect(createRelease).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ version: "1.0.0", sha256: expect.any(String) }),
+      }),
+    );
+  });
+
+  it("reports an invalid configured public key separately from a bad signature", async () => {
+    await service.setConfigurationPassword("Agent@1234", "Agent@1234", "admin-id");
+    configuredPublicKey = "not-a-public-key";
+    const bytes = Buffer.from("invalid configured key");
+    const signature = sign("sha256", bytes, privateKey).toString("base64");
+
+    await expect(service.publishRelease(
+      { originalname: "agent.msi", size: bytes.length, buffer: bytes },
+      "1.0.0",
+      "",
+      signature,
+      "Administrator",
+      "Agent@1234",
+    )).rejects.toThrow("The configured Agent release public key is invalid");
+    expect(createRelease).not.toHaveBeenCalled();
+  });
+
+  it("rejects a private key configured for release verification", async () => {
+    await service.setConfigurationPassword("Agent@1234", "Agent@1234", "admin-id");
+    configuredPublicKey = privateKey;
+    const bytes = Buffer.from("private keys must not be used for verification config");
+    const signature = sign("sha256", bytes, privateKey).toString("base64");
+
+    await expect(service.publishRelease(
+      { originalname: "agent.msi", size: bytes.length, buffer: bytes },
+      "1.0.0",
+      "",
+      signature,
+      "Administrator",
+      "Agent@1234",
+    )).rejects.toThrow("The configured Agent release public key is invalid");
+    expect(createRelease).not.toHaveBeenCalled();
   });
 
   it("limits a selected release to the enabled Agents selected during publishing", async () => {

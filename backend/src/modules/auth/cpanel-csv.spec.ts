@@ -1,17 +1,18 @@
 import { BadRequestException, ForbiddenException } from "@nestjs/common";
+import { Reflector } from "@nestjs/core";
 import { UserRole } from "@prisma/client";
 import { PrismaService } from "../../common/prisma/prisma.service";
 import { AuthenticatedUser } from "./authenticated-user";
 import { CpanelArchiveService } from "./cpanel-archive.service";
 import { parseCpanelCsv } from "./cpanel-csv";
 import { AuthController } from "./auth.controller";
-import { ROLES_KEY } from "./roles.decorator";
+import { PERMISSIONS_KEY } from "../permissions/permissions.decorator";
 import { GUARDS_METADATA } from "@nestjs/common/constants";
-import { RolesGuard } from "./roles.guard";
+import { PermissionsGuard } from "../permissions/permissions.guard";
 
 const admin: AuthenticatedUser = {
   id: "admin", username: "admin", fullName: "Admin", phone: null, department: null,
-  role: UserRole.ADMIN, branch: null, managedBranches: [],
+  role: UserRole.ADMIN, branch: null, managedBranches: [], permissions: ["cpanel.view", "cpanel.manage"],
 };
 
 describe("cPanel CSV import", () => {
@@ -43,15 +44,21 @@ describe("cPanel CSV import", () => {
     const executeRaw = jest.fn();
     const service = new CpanelArchiveService({ $executeRaw: executeRaw } as unknown as PrismaService);
     await expect(service.importCsv(
-      { ...admin, role: UserRole.EMPLOYEE },
+      { ...admin, role: UserRole.EMPLOYEE, permissions: [] },
       { originalname: "accounts.csv", buffer: Buffer.from("a@example.com") },
     )).rejects.toBeInstanceOf(ForbiddenException);
     expect(executeRaw).not.toHaveBeenCalled();
   });
 
-  it("restricts the upload endpoint to administrator roles", () => {
+  it("restricts the upload endpoint to the cpanel.manage permission", () => {
     const handler = AuthController.prototype.importCpanelCsv;
-    expect(Reflect.getMetadata(ROLES_KEY, handler)).toEqual([UserRole.ADMIN, UserRole.SUPER_ADMIN]);
-    expect(Reflect.getMetadata(GUARDS_METADATA, handler)).toContain(RolesGuard);
+    expect(Reflect.getMetadata(PERMISSIONS_KEY, handler)).toEqual(["cpanel.manage"]);
+    // PermissionsGuard is registered globally (APP_GUARD), so the handler
+    // itself does not need a @UseGuards decorator anymore.
+    expect(new PermissionsGuard(new Reflector()).canActivate({
+      getHandler: () => handler,
+      getClass: () => AuthController,
+      switchToHttp: () => ({ getRequest: () => ({ user: { ...admin, permissions: ["cpanel.manage"] } }) }),
+    } as never)).toBe(true);
   });
 });

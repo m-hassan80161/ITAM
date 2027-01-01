@@ -1,19 +1,64 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
 } from "@nestjs/common";
-import { BranchPatternSource, DiskType, Prisma, UserRole } from "@prisma/client";
+import { BranchPatternSource, Prisma, UserRole } from "@prisma/client";
 import { PrismaService } from "../../common/prisma/prisma.service";
 import { DeviceComponentDto } from "./dto/device-component.dto";
 import { InventoryPayloadDto } from "./dto/inventory-payload.dto";
 import { BranchPatternDto } from "./dto/branch-pattern.dto";
 import { UpdateBranchDto } from "./dto/update-branch.dto";
 import { AuthenticatedUser } from "../auth/authenticated-user";
+import { hasPermission } from "../permissions/permission-checks";
 import { isEmail } from "class-validator";
+import type { NormalizedHardwareIdentity } from "../../common/identity/device-identity.util";
+import { normalizeSoftwareName } from "../../common/software/software-matching";
+import {
+  normalizeDeviceStorageVolumes,
+  normalizePhysicalDisk,
+  normalizeStorageCollectionIssues,
+  normalizeStorageCollectionStatus,
+  shouldReplaceStorageInventory,
+} from "./storage-classification.util";
+import {
+  buildHardwareInventoryWorkbook,
+  hardwareInventoryFileName,
+} from "./hardware-inventory.workbook";
 
 type ComponentSnapshot = Prisma.InputJsonObject;
+
+/** Device record used by the export paths (JSON export + hardware inventory workbook). */
+type ExportDevicePayload = Prisma.DeviceGetPayload<{
+  include: {
+    cpu: true;
+    motherboard: true;
+    ramModules: true;
+    disks: { include: { volumes: true } };
+    storageVolumes: true;
+    components: true;
+  };
+}> & { branch: string | null };
+
+export interface IngestInventoryOptions {
+  /**
+   * Explicit Device target resolved from verified hardware identity.
+   * When omitted, the legacy computerName lookup is used for backward compatibility.
+   */
+  targetDeviceId?: string;
+  /**
+   * Normalized hardware identity to register/synchronize against the Device.
+   * Only provided by the Agent/identity workflows so legacy direct calls remain unchanged.
+   */
+  hardwareIdentity?: NormalizedHardwareIdentity;
+  /**
+   * "default" preserves the existing auto-link/auto-create TrackedAsset behavior.
+   * "preserveOnly" only updates an already linked TrackedAsset and never creates/links one.
+   */
+  assetMode?: "default" | "preserveOnly";
+}
 
 @Injectable()
 export class InventoryService {
@@ -28,19 +73,56 @@ export class InventoryService {
    * Runs as a single transaction so a partial failure never leaves the
    * device in a half-updated state.
    */
-  async ingest(payload: InventoryPayloadDto, transaction?: Prisma.TransactionClient) {
+  async ingest(
+    payload: InventoryPayloadDto,
+    transaction?: Prisma.TransactionClient,
+    options: IngestInventoryOptions = {},
+  ) {
     const upsertInventory = async (tx: Prisma.TransactionClient) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${payload.computerName}, 0))`;
-      const previous = await tx.$queryRaw<Array<{
-        id: string; computerName: string; domain: string | null; formFactor: string | null;
-        linkedAssetId: string | null;
-      }>>`
-        SELECT "id", "computerName", "domain", "formFactor"::text, "linkedAssetId"
-        FROM "Device" WHERE "computerName" = ${payload.computerName} FOR UPDATE
-      `;
+      const lockKeys = new Set<string>([`computer:${payload.computerName}`]);
+      if (options.targetDeviceId) lockKeys.add(`device:${options.targetDeviceId}`);
+      if (options.hardwareIdentity?.biosSerial) {
+        lockKeys.add(`bios:${options.hardwareIdentity.biosSerial}`);
+      }
+      for (const mac of options.hardwareIdentity?.macAddresses ?? []) {
+        lockKeys.add(`mac:${mac}`);
+      }
+      for (const key of [...lockKeys].sort()) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+      }
+      const previous = options.targetDeviceId
+        ? await tx.$queryRaw<Array<{
+          id: string; computerName: string; domain: string | null; formFactor: string | null;
+          linkedAssetId: string | null;
+        }>>`
+          SELECT "id", "computerName", "domain", "formFactor"::text, "linkedAssetId"
+          FROM "Device" WHERE "id" = ${options.targetDeviceId} FOR UPDATE
+        `
+        : await tx.$queryRaw<Array<{
+          id: string; computerName: string; domain: string | null; formFactor: string | null;
+          linkedAssetId: string | null;
+        }>>`
+          SELECT "id", "computerName", "domain", "formFactor"::text, "linkedAssetId"
+          FROM "Device" WHERE "computerName" = ${payload.computerName} FOR UPDATE
+        `;
+      if (options.targetDeviceId && previous.length === 0) {
+        throw new NotFoundException("Device not found");
+      }
       const computerManufacturer = payload.computerManufacturer?.trim() || null;
       const computerModel = payload.computerModel?.trim() || null;
       const computerSerialNumber = this.normalizeManufacturerSerial(payload.computerSerialNumber);
+      let nextComputerName = payload.computerName;
+      if (previous.length > 0 && options.targetDeviceId &&
+        payload.computerName !== previous[0].computerName) {
+        const nameOwner = await tx.device.findUnique({
+          where: { computerName: payload.computerName },
+          select: { id: true },
+        });
+        if (nameOwner && nameOwner.id !== previous[0].id) {
+          // Preserve uniqueness; keep the existing Device name and log via caller/asset sync.
+          nextComputerName = previous[0].computerName;
+        }
+      }
       const dev = previous.length === 0
         ? await tx.device.create({
           data: {
@@ -60,6 +142,9 @@ export class InventoryService {
         : await tx.device.update({
           where: { id: previous[0].id },
           data: {
+            ...(nextComputerName !== previous[0].computerName
+              ? { computerName: nextComputerName }
+              : {}),
             computerManufacturer,
             computerModel,
             computerSerialNumber,
@@ -73,6 +158,10 @@ export class InventoryService {
             lastSeenAt: new Date(),
           },
         });
+
+      if (options.hardwareIdentity) {
+        await this.syncDeviceIdentities(tx, dev.id, options.hardwareIdentity);
+      }
 
       const rules = await tx.branchPattern.findMany({ orderBy: [{ pattern: "desc" }] });
       const old = previous[0];
@@ -108,16 +197,80 @@ export class InventoryService {
         });
       }
 
-      await tx.diskDrive.deleteMany({ where: { deviceId: dev.id } });
-      if (payload.disks?.length) {
-        await tx.diskDrive.createMany({
-          data: payload.disks.map((d) => ({
-            deviceId: dev.id,
-            type: d.type as DiskType,
-            serialNumber: d.serialNumber,
-            totalSpaceGb: d.totalSpaceGb,
-            freeSpaceGb: d.freeSpaceGb,
-          })),
+      // ---- Physical storage -------------------------------------------------
+      // A storage snapshot is only allowed to replace what is stored when the
+      // Agent attests that the collection was COMPLETE. A PARTIAL/FAILED scan
+      // (or a legacy Agent that cannot attest at all) must never delete valid
+      // disk/volume records; at most it may seed a device that has none yet.
+      const storageCollectionStatus = normalizeStorageCollectionStatus(payload.storageCollectionStatus);
+      const storageCollectionIssues = normalizeStorageCollectionIssues(payload.storageCollectionIssues);
+      const [existingDisk, existingVolume] = await Promise.all([
+        tx.diskDrive.findFirst({ where: { deviceId: dev.id }, select: { id: true } }),
+        tx.storageVolume.findFirst({ where: { deviceId: dev.id }, select: { id: true } }),
+      ]);
+      if (shouldReplaceStorageInventory(storageCollectionStatus, Boolean(existingDisk || existingVolume))) {
+        // Volumes first (they reference the disks), then disks, all inside the
+        // inventory transaction so a failure can never leave partial storage.
+        await tx.storageVolume.deleteMany({ where: { deviceId: dev.id } });
+        await tx.diskDrive.deleteMany({ where: { deviceId: dev.id } });
+        for (const disk of payload.disks ?? []) {
+          const { volumes, ...diskColumns } = normalizePhysicalDisk(disk);
+          const createdDisk = await tx.diskDrive.create({
+            data: { deviceId: dev.id, ...diskColumns },
+            select: { id: true },
+          });
+          // Volumes are created one by one (not createMany) so Prisma populates
+          // every column with its documented defaults, including @updatedAt.
+          for (const volume of volumes) {
+            const reportedStatus = volume.associationStatus ?? "LINKED";
+            const conflictsWithParentDisk = reportedStatus === "LINKED" &&
+              volume.associatedDiskNumbers.length > 0 &&
+              (diskColumns.diskNumber === null ||
+                volume.associatedDiskNumbers.length !== 1 ||
+                volume.associatedDiskNumbers[0] !== diskColumns.diskNumber);
+            const associationStatus = conflictsWithParentDisk
+              ? "UNASSOCIATED"
+              : reportedStatus;
+            await tx.storageVolume.create({
+              data: {
+                deviceId: dev.id,
+                diskDriveId: associationStatus === "LINKED" ? createdDisk.id : null,
+                ...volume,
+                associationStatus,
+                associatedDiskNumbers: associationStatus === "UNASSOCIATED"
+                  ? []
+                  : volume.associatedDiskNumbers,
+              },
+            });
+          }
+        }
+        // Volumes that could not be mapped to exactly one disk are preserved
+        // without a disk link instead of being dropped or attached arbitrarily.
+        for (const volume of normalizeDeviceStorageVolumes(payload.storageVolumes)) {
+          const associationStatus = volume.associationStatus === "AMBIGUOUS"
+            ? "AMBIGUOUS"
+            : "UNASSOCIATED";
+          await tx.storageVolume.create({
+            data: {
+              deviceId: dev.id,
+              diskDriveId: null,
+              ...volume,
+              associationStatus,
+              associatedDiskNumbers: associationStatus === "AMBIGUOUS"
+                ? volume.associatedDiskNumbers
+                : [],
+            },
+          });
+        }
+      }
+      if (storageCollectionStatus !== null) {
+        await tx.device.update({
+          where: { id: dev.id },
+          data: {
+            storageCollectionStatus,
+            storageCollectionAt: new Date(),
+            storageCollectionIssues,
+          },
         });
       }
 
@@ -158,6 +311,7 @@ export class InventoryService {
           data: payload.software.map((item) => ({
             deviceId: dev.id,
             name: item.name,
+            normalizedName: normalizeSoftwareName(item.name),
             version: item.version,
             publisher: item.publisher,
             installDate: this.parseInstallDate(item.installDate),
@@ -177,7 +331,7 @@ export class InventoryService {
         model: computerModel,
         serial: computerSerialNumber,
         branch: this.resolveBranch(dev, rules),
-      });
+      }, options.assetMode ?? "default");
 
       return dev;
     };
@@ -187,6 +341,122 @@ export class InventoryService {
 
     this.logger.log(`Ingested inventory for ${device.computerName}`);
     return { deviceId: device.id, status: "ok" };
+  }
+
+  /**
+   * Register/synchronize the active hardware identifiers for a Device.
+   * Historical identifiers are kept as REPLACED, and active identifiers are
+   * never silently taken over from another Device.
+   */
+  async syncDeviceIdentities(
+    tx: Prisma.TransactionClient,
+    deviceId: string,
+    identity: NormalizedHardwareIdentity,
+  ) {
+    const now = new Date();
+    if (identity.biosSerial) {
+      const conflict = await tx.deviceIdentity.findFirst({
+        where: {
+          identifierType: "BIOS_SERIAL",
+          normalizedValue: identity.biosSerial,
+          status: "ACTIVE",
+          deviceId: { not: deviceId },
+        },
+        select: { id: true, deviceId: true },
+      });
+      if (conflict) {
+        throw new ConflictException("BIOS serial is already assigned to another device");
+      }
+      const activeBios = await tx.deviceIdentity.findFirst({
+        where: { deviceId, identifierType: "BIOS_SERIAL", status: "ACTIVE" },
+        select: { id: true, normalizedValue: true },
+      });
+      if (!activeBios) {
+        await tx.deviceIdentity.create({
+          data: {
+            deviceId,
+            identifierType: "BIOS_SERIAL",
+            normalizedValue: identity.biosSerial,
+            isPrimary: true,
+            firstSeenAt: now,
+            lastSeenAt: now,
+            status: "ACTIVE",
+          },
+        });
+      } else if (activeBios.normalizedValue !== identity.biosSerial) {
+        await tx.deviceIdentity.update({
+          where: { id: activeBios.id },
+          data: { status: "REPLACED", isPrimary: false, lastSeenAt: now },
+        });
+        await tx.deviceIdentity.create({
+          data: {
+            deviceId,
+            identifierType: "BIOS_SERIAL",
+            normalizedValue: identity.biosSerial,
+            isPrimary: true,
+            firstSeenAt: now,
+            lastSeenAt: now,
+            status: "ACTIVE",
+          },
+        });
+      } else {
+        await tx.deviceIdentity.update({
+          where: { id: activeBios.id },
+          data: { lastSeenAt: now, isPrimary: true },
+        });
+      }
+    }
+
+    if (identity.macAddresses.length > 0) {
+      const conflicts = await tx.deviceIdentity.findMany({
+        where: {
+          identifierType: "MAC",
+          normalizedValue: { in: identity.macAddresses },
+          status: "ACTIVE",
+          deviceId: { not: deviceId },
+        },
+        select: { id: true, deviceId: true, normalizedValue: true },
+      });
+      if (conflicts.length > 0) {
+        throw new ConflictException("A physical MAC address is already assigned to another device");
+      }
+      const activeMacs = await tx.deviceIdentity.findMany({
+        where: { deviceId, identifierType: "MAC", status: "ACTIVE" },
+        select: { id: true, normalizedValue: true },
+      });
+      const reported = new Set(identity.macAddresses);
+      for (const row of activeMacs) {
+        if (!reported.has(row.normalizedValue)) {
+          await tx.deviceIdentity.update({
+            where: { id: row.id },
+            data: { status: "REPLACED", isPrimary: false, lastSeenAt: now },
+          });
+        }
+      }
+      for (let index = 0; index < identity.macAddresses.length; index += 1) {
+        const mac = identity.macAddresses[index];
+        const existing = activeMacs.find((row) => row.normalizedValue === mac);
+        const isPrimary = !identity.biosSerial && index === 0;
+        if (existing) {
+          await tx.deviceIdentity.update({
+            where: { id: existing.id },
+            data: { lastSeenAt: now, isPrimary },
+          });
+        } else {
+          await tx.deviceIdentity.create({
+            data: {
+              deviceId,
+              identifierType: "MAC",
+              normalizedValue: mac,
+              isPrimary,
+              firstSeenAt: now,
+              lastSeenAt: now,
+              status: "ACTIVE",
+            },
+          });
+        }
+      }
+    }
   }
 
   private normalizeManufacturerSerial(value?: string | null) {
@@ -220,6 +490,7 @@ export class InventoryService {
     device: { id: string; computerName: string; formFactor: string | null },
     linkedAssetId: string | null,
     input: { model: string | null; serial: string | null; branch: string | null },
+    assetMode: "default" | "preserveOnly" = "default",
   ) {
     const modelName = input.model || device.computerName;
     const serial = input.serial;
@@ -259,6 +530,10 @@ export class InventoryService {
       });
       return;
     }
+
+    // Manual identity resolution must preserve the existing Device-to-Asset
+    // relationship only; it never creates or links a new TrackedAsset.
+    if (assetMode === "preserveOnly") return;
 
     if (serial && serialCandidates.length > 1) {
       await tx.applicationLog.create({
@@ -365,19 +640,24 @@ export class InventoryService {
   }
 
   async listDevices(
+    actor: AuthenticatedUser,
     params: {
       skip?: number;
       take?: number;
       softwareName?: string;
       computerName?: string;
       branch?: string;
-      role?: UserRole;
-      actorBranch?: string | null;
     } = {},
   ) {
     const softwareName = params.softwareName?.trim();
     const computerName = params.computerName?.trim();
-    const branch = params.branch;
+    // Device reads are scope-limited for everyone except `view_all` holders; a
+    // branch query parameter is only honoured for those (it can never widen scope).
+    const scope = this.deviceReadScope(actor);
+    const requestedBranch = scope.kind === "all" ? (params.branch?.trim() || undefined) : undefined;
+    const branchScope = scope.kind === "branches"
+      ? scope.branches
+      : requestedBranch ? [requestedBranch] : [];
     const rules = await this.prisma.branchPattern.findMany({
       orderBy: [{ pattern: "desc" }],
     });
@@ -385,23 +665,15 @@ export class InventoryService {
     if (computerName) {
       filters.push({ computerName: { contains: computerName, mode: "insensitive" } });
     }
-    if (branch) {
-      const branchRules = rules.filter((rule) => rule.branch === branch);
-      const matchingRules: Prisma.DeviceWhereInput[] = [
-        ...branchRules
-          .filter((rule) => rule.source === BranchPatternSource.DOMAIN)
-          .map((rule) => ({ domain: { contains: rule.pattern, mode: "insensitive" as const } })),
-        ...branchRules
-          .filter((rule) => rule.source === BranchPatternSource.COMPUTER_NAME)
-          .map((rule) => ({
-            AND: [
-              { OR: [{ domain: null }, { domain: "" }] },
-              { computerName: { contains: rule.pattern, mode: "insensitive" as const } },
-            ],
-          })),
-      ];
+    if (scope.kind === "ownDevices") {
+      filters.push({ ownerId: actor.id });
+    } else if (branchScope.length) {
+      const matchingRules = this.deviceBranchFilters(branchScope, rules);
       if (!matchingRules.length) return { data: [], total: 0 };
       filters.push({ OR: matchingRules });
+    } else if (scope.kind === "branches") {
+      // No branch scope at all (e.g. an ADMIN without an assigned branch).
+      return { data: [], total: 0 };
     }
     const where = filters.length ? { AND: filters } : undefined;
     const include = {
@@ -411,23 +683,80 @@ export class InventoryService {
         ? { where: { name: { contains: softwareName, mode: "insensitive" as const } } }
         : true,
       owner: { select: { id: true, username: true, fullName: true } },
-      linkedAsset: { select: { id: true, assetCode: true } },
+      // The Asset Register records the assigned employee on the tracked asset
+      // (`TrackedAsset.employee`), while the inventory assigns an *application
+      // account* to `Device.owner`. They are two different records, so the list
+      // exposes both and the UI falls back to the asset-register employee instead
+      // of showing "غير مسند" for a device that is assigned in the asset register.
+      linkedAsset: {
+        select: {
+          id: true,
+          assetCode: true,
+          employee: { select: { id: true, name: true, email: true } },
+        },
+      },
     } satisfies Prisma.DeviceInclude;
     const safeSkip = Number.isFinite(params.skip) ? params.skip! : 0;
     const safeTake = Number.isFinite(params.take) ? params.take! : 50;
     const skip = Math.max(safeSkip, 0);
     const take = Math.min(Math.max(safeTake, 1), 100);
 
-    const [devices, total] = await Promise.all([
-      this.prisma.device.findMany({
-        skip,
-        take,
-        orderBy: [{ lastSeenAt: "desc" }, { computerName: "asc" }],
-        where,
-        include,
-      }),
-      this.prisma.device.count({ where }),
-    ]);
+    let devices: Prisma.DeviceGetPayload<{ include: typeof include }>[];
+    let total: number;
+    if (branchScope.length > 0) {
+      // Pattern filters only identify candidates. Resolve every candidate with
+      // the same authoritative matcher used by detail/export before paging or
+      // fetching disks, so overlapping patterns cannot expose another branch.
+      const pageCandidates: Array<{
+        id: string;
+        computerName: string;
+        domain: string | null;
+        lastSeenAt: Date;
+      }> = [];
+      const candidateBatchSize = 500;
+      let candidateCursor: string | undefined;
+      total = 0;
+      for (;;) {
+        const batch = await this.prisma.device.findMany({
+          where,
+          ...(candidateCursor ? { cursor: { id: candidateCursor }, skip: 1 } : {}),
+          take: candidateBatchSize,
+          orderBy: [{ lastSeenAt: "desc" }, { computerName: "asc" }, { id: "asc" }],
+          select: { id: true, computerName: true, domain: true, lastSeenAt: true },
+        });
+        for (const candidate of batch) {
+          const branch = this.resolveBranch(candidate, rules);
+          if (branch === null || !branchScope.includes(branch)) continue;
+          if (total >= skip && pageCandidates.length < take) pageCandidates.push(candidate);
+          total++;
+        }
+        if (batch.length < candidateBatchSize) break;
+        candidateCursor = batch[batch.length - 1].id;
+      }
+      const pageIds = pageCandidates.map(({ id }) => id);
+      const pageDevices = pageIds.length
+        ? await this.prisma.device.findMany({
+            where: { id: { in: pageIds } },
+            include,
+          })
+        : [];
+      const devicesById = new Map(pageDevices.map((device) => [device.id, device]));
+      devices = pageIds.flatMap((id) => {
+        const device = devicesById.get(id);
+        return device ? [device] : [];
+      });
+    } else {
+      [devices, total] = await Promise.all([
+        this.prisma.device.findMany({
+          skip,
+          take,
+          orderBy: [{ lastSeenAt: "desc" }, { computerName: "asc" }],
+          where,
+          include,
+        }),
+        this.prisma.device.count({ where }),
+      ]);
+    }
     const ownerEmails = [...new Set(devices.flatMap((device) => device.owner ? [device.owner.username] : []))];
     const ownerNames = ownerEmails.length
       ? await this.prisma.cpanelAccount.findMany({
@@ -684,63 +1013,116 @@ export class InventoryService {
   }
 
   async exportDevices(
+    actor: AuthenticatedUser,
     branch: string | undefined,
-    role: UserRole,
-    actorBranch: string | null,
     softwareName?: string,
     computerName?: string,
   ) {
-    if (role === UserRole.ADMIN) {
-      if (!actorBranch) throw new BadRequestException("Admin account has no assigned branch");
-      if (branch && branch !== actorBranch) {
-        throw new BadRequestException("Admins can only export devices from their assigned branch");
+    const { devices } = await this.loadScopedExportDevices(actor, { branch, softwareName, computerName });
+    return devices;
+  }
+
+  /**
+   * "Hardware Inventory Report" — a real `.xlsx` workbook with the seven agreed
+   * columns for every device matching the filters.
+   *
+   * Scope, branch rules, filters and batching are shared with `exportDevices`
+   * through `loadScopedExportDevices`, so the export can never return devices
+   * outside the caller's RBAC scope. No write happens anywhere in this path.
+   */
+  async exportHardwareInventoryXlsx(
+    actor: AuthenticatedUser,
+    filters: { branch?: string; softwareName?: string; computerName?: string },
+    options: { companyName?: string | null; isEnglish?: boolean } = {},
+  ) {
+    const { devices, branchLabel } = await this.loadScopedExportDevices(actor, filters);
+    const generatedAt = new Date();
+    const buffer = buildHardwareInventoryWorkbook({
+      devices,
+      generatedAt,
+      branch: branchLabel,
+      companyName: options.companyName ?? process.env.ITAM_COMPANY_NAME ?? null,
+      isEnglish: options.isEnglish ?? false,
+    });
+    return {
+      buffer,
+      fileName: hardwareInventoryFileName(generatedAt),
+      generatedAt,
+      deviceCount: devices.length,
+    };
+  }
+
+  /**
+   * Single source of truth for the device export queries (JSON export and the
+   * hardware inventory workbook): same device scope, same branch narrowing, same
+   * filters, and the same batched read (one query per 1000 devices, no N+1).
+   */
+  private async loadScopedExportDevices(
+    actor: AuthenticatedUser,
+    filters: { branch?: string; softwareName?: string; computerName?: string },
+  ): Promise<{
+    devices: ExportDevicePayload[];
+    branchLabel: string | null;
+  }> {
+    const { branch, softwareName, computerName } = filters;
+    // Same device scope as list/detail: only `inventory.devices.view_all` bypasses
+    // it. A branch parameter can narrow the export but never widen the scope.
+    const scope = this.deviceReadScope(actor);
+    const scopeBranchLabel = scope.kind === "branches" && scope.branches.length === 1
+      ? scope.branches[0]
+      : null;
+    if (scope.kind === "branches" && scope.branches.length === 0) {
+      if (actor.role === UserRole.ADMIN) {
+        throw new BadRequestException("Admin account has no assigned branch");
       }
-      branch = actorBranch;
+      return { devices: [], branchLabel: null };
     }
+    if (scope.kind === "branches" && branch && !scope.branches.includes(branch)) {
+      throw new BadRequestException(
+        actor.role === UserRole.ADMIN
+          ? "Admins can only export devices from their assigned branch"
+          : "You can only export devices within your managed branches",
+      );
+    }
+    const branchLabel = branch ?? scopeBranchLabel;
+    const requestedBranch = scope.kind === "all" ? branch : (branch ?? undefined);
     const rules = await this.prisma.branchPattern.findMany({
       orderBy: [{ pattern: "desc" }],
     });
-    const filters: Prisma.DeviceWhereInput[] = [];
+    const whereFilters: Prisma.DeviceWhereInput[] = [];
     const normalizedComputerName = computerName?.trim();
     const normalizedSoftwareName = softwareName?.trim();
     if (normalizedComputerName) {
-      filters.push({
+      whereFilters.push({
         computerName: { contains: normalizedComputerName, mode: "insensitive" },
       });
     }
     if (normalizedSoftwareName) {
-      filters.push({
+      whereFilters.push({
         software: {
           some: { name: { contains: normalizedSoftwareName, mode: "insensitive" } },
         },
       });
     }
-    if (branch) {
-      const branchRules = rules.filter((rule) => rule.branch === branch);
-      const matchingRules: Prisma.DeviceWhereInput[] = [
-        ...branchRules
-          .filter((rule) => rule.source === BranchPatternSource.DOMAIN)
-          .map((rule) => ({
-            domain: { contains: rule.pattern, mode: "insensitive" as const },
-          })),
-        ...branchRules
-          .filter((rule) => rule.source === BranchPatternSource.COMPUTER_NAME)
-          .map((rule) => ({
-            AND: [
-              { OR: [{ domain: null }, { domain: "" }] },
-              { computerName: { contains: rule.pattern, mode: "insensitive" as const } },
-            ],
-          })),
-      ];
-      if (!matchingRules.length) return [];
-      filters.push({ OR: matchingRules });
+    if (scope.kind === "ownDevices") {
+      whereFilters.push({ ownerId: actor.id });
+    } else {
+      const branchScope: string[] = requestedBranch
+        ? [requestedBranch]
+        : scope.kind === "branches" ? scope.branches : [];
+      if (branchScope.length) {
+        const matchingRules = this.deviceBranchFilters(branchScope, rules);
+        if (!matchingRules.length) return { devices: [], branchLabel };
+        whereFilters.push({ OR: matchingRules });
+      }
     }
-    const where = filters.length ? { AND: filters } : undefined;
+    const where = whereFilters.length ? { AND: whereFilters } : undefined;
     const include = {
       cpu: true,
       motherboard: true,
       ramModules: true,
-      disks: true,
+      disks: { include: { volumes: true } },
+      storageVolumes: true,
       components: {
         where: { category: { contains: "monitor", mode: "insensitive" } },
         orderBy: [{ category: "asc" }, { name: "asc" }],
@@ -759,9 +1141,15 @@ export class InventoryService {
       devices.push(...batch);
       if (batch.length < batchSize) break;
     }
-    return devices
+    // The SQL branch filter uses the branch patterns; this final check makes the
+    // scope exact even when patterns overlap between branches.
+    const allowedBranches = scope.kind === "branches"
+      ? (requestedBranch ? [requestedBranch] : scope.branches)
+      : null;
+    const scopedDevices = devices
       .map((device) => ({ ...device, branch: this.resolveBranch(device, rules) }))
-      .filter((device) => !branch || device.branch === branch);
+      .filter((device) => !allowedBranches || (device.branch !== null && allowedBranches.includes(device.branch)));
+    return { devices: scopedDevices, branchLabel };
   }
 
   async listBranchPatterns() {
@@ -889,6 +1277,88 @@ export class InventoryService {
     return match?.branch ?? null;
   }
 
+  /**
+   * Device read scope for one actor.
+   *
+   * `inventory.devices.view_all` is the only explicit bypass. Everyone else is
+   * restricted to their own authorized scope:
+   *   * EMPLOYEE → only the devices assigned to their own application account;
+   *   * MANAGER  → their own branch + the branches they manage;
+   *   * ADMIN    → their own branch.
+   * General inventory permissions (`inventory.view`, `inventory.devices.view`)
+   * never widen this, and ADMIN status alone never grants fleet-wide access.
+   */
+  private deviceReadScope(actor: AuthenticatedUser):
+    | { kind: "all" }
+    | { kind: "ownDevices" }
+    | { kind: "branches"; branches: string[] } {
+    if (hasPermission(actor, "inventory.devices.view_all")) return { kind: "all" };
+    if (actor.role === UserRole.EMPLOYEE) return { kind: "ownDevices" };
+    const branches = actor.role === UserRole.MANAGER
+      ? [actor.branch, ...(actor.managedBranches ?? [])]
+      : [actor.branch];
+    return {
+      kind: "branches",
+      branches: [...new Set(branches.filter((branch): branch is string => Boolean(branch?.trim())))],
+    };
+  }
+
+  /**
+   * Prisma filter that matches the devices of the given branches, using the same
+   * branch-pattern rules as `resolveBranch`. Returns an empty array when none of
+   * the branches has a pattern, which callers treat as "no visible devices".
+   */
+  private deviceBranchFilters(
+    branches: string[],
+    rules: Array<{ source: BranchPatternSource; pattern: string; branch: string }>,
+  ): Prisma.DeviceWhereInput[] {
+    const filters: Prisma.DeviceWhereInput[] = [];
+    for (const branch of branches) {
+      const branchRules = rules.filter((rule) => rule.branch === branch);
+      filters.push(
+        ...branchRules
+          .filter((rule) => rule.source === BranchPatternSource.DOMAIN)
+          .map((rule) => ({ domain: { contains: rule.pattern, mode: "insensitive" as const } })),
+        ...branchRules
+          .filter((rule) => rule.source === BranchPatternSource.COMPUTER_NAME)
+          // Candidate matching may be broader than the resolver. In particular,
+          // whitespace-only domains are resolved as computer names after trim.
+          .map((rule) => ({
+            computerName: { contains: rule.pattern, mode: "insensitive" as const },
+          })),
+      );
+    }
+    return filters;
+  }
+
+  /**
+   * Authorizes one device read (detail, barcode, movements) and therefore every
+   * physical disk / storage volume returned with it. Out-of-scope devices are
+   * reported as not found so device existence is not disclosed.
+   */
+  private async assertActorCanAccessDevice(actor: AuthenticatedUser, deviceId: string) {
+    const scope = this.deviceReadScope(actor);
+    if (scope.kind === "all") return;
+    if (scope.kind === "branches" && actor.role === UserRole.ADMIN && scope.branches.length === 0) {
+      throw new BadRequestException("Admin account has no assigned branch");
+    }
+    const device = await this.prisma.device.findUnique({
+      where: { id: deviceId },
+      select: { computerName: true, domain: true, ownerId: true },
+    });
+    if (!device) throw new NotFoundException("Device not found");
+    if (scope.kind === "ownDevices") {
+      if (device.ownerId === actor.id) return;
+      throw new NotFoundException("Device not found");
+    }
+    if (scope.branches.length === 0) throw new NotFoundException("Device not found");
+    const rules = await this.prisma.branchPattern.findMany({ orderBy: [{ pattern: "desc" }] });
+    const branch = this.resolveBranch(device, rules);
+    if (!branch || !scope.branches.includes(branch)) {
+      throw new NotFoundException("Device not found");
+    }
+  }
+
   private branchKey(value: string) {
     return value.trim().replace(/\s+/g, " ").toLocaleLowerCase("en-US");
   }
@@ -901,7 +1371,8 @@ export class InventoryService {
     return { id, status: "deleted" };
   }
 
-  async listDeviceMovements(deviceId: string, cursor?: string, take?: string) {
+  async listDeviceMovements(actor: AuthenticatedUser, deviceId: string, cursor?: string, take?: string) {
+    await this.assertActorCanAccessDevice(actor, deviceId);
     const size = take === undefined ? 25 : Number(take);
     if (!Number.isInteger(size) || size < 1 || size > 100) {
       throw new BadRequestException("take must be an integer between 1 and 100");
@@ -1082,7 +1553,7 @@ export class InventoryService {
     return `${value.category} / ${value.name}`;
   }
 
-  async resolveDeviceBarcode(code: string) {
+  async resolveDeviceBarcode(actor: AuthenticatedUser, code: string) {
     const normalized = code.trim().toUpperCase();
     const match = /^DEV-([0-9]{6,10})$/i.exec(normalized);
     const number = match ? Number(match[1]) : 0;
@@ -1093,6 +1564,7 @@ export class InventoryService {
         select: { id: true },
       });
       if (!byNumber) throw new NotFoundException("Device not found");
+      await this.assertActorCanAccessDevice(actor, byNumber.id);
       return byNumber;
     }
     if (normalized.startsWith("DEV-")) {
@@ -1111,17 +1583,28 @@ export class InventoryService {
       select: { id: true },
     });
     if (!byAsset) throw new NotFoundException("Device not found");
+    await this.assertActorCanAccessDevice(actor, byAsset.id);
     return byAsset;
   }
 
-  async getDeviceDetail(id: string) {
+  async getDeviceDetail(actor: AuthenticatedUser, id: string) {
+    await this.assertActorCanAccessDevice(actor, id);
     const device = await this.prisma.device.findUnique({
       where: { id },
       include: {
         cpu: true,
         motherboard: true,
         ramModules: true,
-        disks: true,
+        // Physical disks and their logical volumes are separate concepts; the
+        // detail view renders them as two blocks (disk → volumes), never as one
+        // aggregated free-space number per disk.
+        disks: {
+          include: { volumes: true },
+          orderBy: [{ diskNumber: "asc" }, { type: "asc" }],
+        },
+        // Volumes that could not be linked to exactly one disk are returned too,
+        // so the Workspace can show them without inventing a disk relationship.
+        storageVolumes: true,
         software: true,
         owner: { select: { id: true, username: true, fullName: true } },
         linkedAsset: { select: { id: true, assetCode: true } },

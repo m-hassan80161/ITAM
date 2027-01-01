@@ -14,6 +14,17 @@
     </Property>
     <Launch Condition="SERVER_URL"
             Message="Provide SERVER_URL to configure the agent." />
+    <!-- Automatic enrollment: the MSI is identical for every device.
+         There is no enrollment token property, no per-device token, no embedded
+         private key and no manual credential provisioning. The Agent starts,
+         validates the server TLS certificate, enrolls automatically and stores the
+         unique credential the server issues for this device.
+
+         The long-term credential (%ProgramData%\ITAM\WindowsAgent\credential.bin)
+         and the install id are not MSI components, so upgrades and repairs never
+         delete them and an enrolled Agent is never re-enrolled. Uninstall leaves
+         them in place on purpose; removing a credential is an explicit
+         administrator action in ITAM. -->
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="ITAM">
@@ -46,6 +57,12 @@
 
     <Component Id="AgentService" Directory="AGENTFOLDER" Bitness="always64">
       <File Id="AgentServiceExecutable" Source="publish\ITAM.WindowsAgent.exe" KeyPath="yes" />
+      <!-- The service itself tightens its own DACL, configures recovery actions and
+           restricts the install/state directories on every start
+           (AgentServiceProtection.cs), so the protection does not depend on MSI
+           sequencing. Result on a device: ordinary users can read the service state
+           but cannot stop, pause, reconfigure, delete or re-permission it; only
+           SYSTEM and Administrators retain service control. -->
       <ServiceInstall Id="InstallAgentService"
                       Name="ITAM Windows Agent"
                       DisplayName="ITAM Windows Agent"
@@ -59,6 +76,10 @@
     </Component>
 
     <Component Id="AgentConfiguration" Directory="AGENTFOLDER" Bitness="always64">
+      <!-- ServerUrl is the KeyPath and is seeded from the registry search above, so an
+           upgrade keeps the configured address unless SERVER_URL is supplied again.
+           The Agent itself (running as LocalSystem) restricts this key to
+           SYSTEM/Administrators and re-applies that on every service start. -->
       <RegistryValue Root="HKLM" Key="SOFTWARE\ITAM\WindowsAgent"
                      Name="ServerUrl" Type="string" Value="[SERVER_URL]" KeyPath="yes" />
     </Component>

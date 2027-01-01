@@ -1,9 +1,10 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { isAxiosError } from "axios";
 import { authApi, CpanelAccount, RemoteSupportType, TicketCategory, TicketPriority, inventoryApi, lookupsApi } from "../lib/api";
 import { ticketsApi } from "../lib/ticketsApi";
 import { useLanguage } from "../lib/locale";
 import { CentralizedSelect, CentralizedSelectOption } from "./ui/CentralizedSelect";
+import { FloatingPanel } from "./ui/FloatingPanel";
 
 interface TicketFormProps {
   branch?: string;
@@ -27,6 +28,7 @@ function localDateTimeValue(date = new Date()) {
 
 export function TicketForm({ branch: initialBranch = "", requesterPhone: initialRequesterPhone = "", callTicketMode = false, allowCatalogCreate = false, allowBranchCreate = false, showBranch, branches, onCreated }: TicketFormProps) {
   const { isEnglish } = useLanguage();
+  const emailLabelRef = useRef<HTMLLabelElement>(null);
   const text = (arabic: string, english: string) => isEnglish ? english : arabic;
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -340,7 +342,7 @@ export function TicketForm({ branch: initialBranch = "", requesterPhone: initial
           />
         </label>
       )}
-      <label className={`relative text-sm font-medium ${callTicketMode ? "" : "md:col-span-2"}`}>
+      <label ref={emailLabelRef} className={`relative text-sm font-medium ${callTicketMode ? "" : "md:col-span-2"}`}>
         {callTicketMode ? text("بريد الموظف (اختياري)", "Employee email (optional)") : text("تقديم الطلب نيابة عن زميل (اختياري)", "Submit this request on behalf of a colleague (optional)")}
         <input
           type="email"
@@ -357,8 +359,13 @@ export function TicketForm({ branch: initialBranch = "", requesterPhone: initial
             ? text("اكتب البريد يدويًا أو اختر عنوانًا محفوظًا؛ البريد اختياري.", "Enter an email address or choose a saved one. Email is optional.")
             : text("اترك الحقل فارغًا إذا كنت تقدم الطلب لنفسك. يجب أن يكون الزميل من فرعك.", "Leave this blank to submit for yourself. Your colleague must be from your branch.")}
         </span>
-        {callTicketMode && (emailSuggestions.length > 0 || loadingEmails) && (
-          <div className="absolute z-20 mt-1 max-h-52 w-full overflow-y-auto rounded border bg-white shadow-lg">
+        <FloatingPanel
+          open={Boolean(callTicketMode && (emailSuggestions.length > 0 || loadingEmails))}
+          anchorRef={emailLabelRef}
+          matchAnchorWidth
+          onDismiss={() => { setEmailSuggestions([]); setLoadingEmails(false); }}
+          className="rounded border bg-white shadow-lg"
+        >
             {loadingEmails && <p className="px-3 py-2 text-xs text-slate-500">{text("جارٍ البحث...", "Searching...")}</p>}
             {emailSuggestions.map((account) => (
               <button
@@ -376,8 +383,7 @@ export function TicketForm({ branch: initialBranch = "", requesterPhone: initial
                 {account.displayName && <span className="block text-xs text-slate-600">{account.displayName}</span>}
               </button>
             ))}
-          </div>
-        )}
+        </FloatingPanel>
         {canAddRequesterEmail && (
           <button
             type="button"

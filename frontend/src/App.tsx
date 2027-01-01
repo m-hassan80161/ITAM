@@ -1,13 +1,14 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { authApi, AppUser } from "./lib/api";
 import { Navigation } from "./components/Navigation";
+import { PermissionProvider } from "./lib/permissions";
+import { PermissionGuard, HomeRedirect } from "./components/permissions/PermissionGuard";
 import { useLanguage } from "./lib/locale";
-import { useResizableFrames } from "./hooks/useResizableFrames";
 
 const AdminDashboard = lazy(() => import("./pages/AdminDashboard").then(({ AdminDashboard }) => ({ default: AdminDashboard })));
 const AdminTicketCreate = lazy(() => import("./pages/AdminTicketCreate").then(({ AdminTicketCreate }) => ({ default: AdminTicketCreate })));
-const BranchPatternSettings = lazy(() => import("./pages/BranchPatternSettings").then(({ BranchPatternSettings }) => ({ default: BranchPatternSettings })));
+
 const EmployeeTickets = lazy(() => import("./pages/EmployeeTickets").then(({ EmployeeTickets }) => ({ default: EmployeeTickets })));
 const MyEquipment = lazy(() => import("./pages/MyEquipment").then(({ MyEquipment }) => ({ default: MyEquipment })));
 const DeviceDetail = lazy(() => import("./pages/DeviceDetail").then(({ DeviceDetail }) => ({ default: DeviceDetail })));
@@ -21,6 +22,7 @@ const AssetMaintenanceLog = lazy(() => import("./pages/AssetMaintenanceLog").the
 const ReportsCenter = lazy(() => import("./pages/ReportsCenter").then(({ ReportsCenter }) => ({ default: ReportsCenter })));
 const ReportsCenterRedirect = lazy(() => import("./pages/ReportsCenter").then(({ ReportsCenterRedirect }) => ({ default: ReportsCenterRedirect })));
 const WindowsAgents = lazy(() => import("./pages/WindowsAgents").then(({ WindowsAgents }) => ({ default: WindowsAgents })));
+const PendingDeviceIdentities = lazy(() => import("./pages/PendingDeviceIdentities").then(({ PendingDeviceIdentities }) => ({ default: PendingDeviceIdentities })));
 const WindowsAgentUpdates = lazy(() => import("./pages/WindowsAgentUpdates").then(({ WindowsAgentUpdates }) => ({ default: WindowsAgentUpdates })));
 const Home = lazy(() => import("./pages/Home").then(({ Home }) => ({ default: Home })));
 const Login = lazy(() => import("./pages/Login").then(({ Login }) => ({ default: Login })));
@@ -28,13 +30,17 @@ const ForgotPassword = lazy(() => import("./pages/ForgotPassword").then(({ Forgo
 const Register = lazy(() => import("./pages/Register").then(({ Register }) => ({ default: Register })));
 const Settings = lazy(() => import("./pages/Settings").then(({ Settings }) => ({ default: Settings })));
 const ListsSettings = lazy(() => import("./pages/ListsSettings").then(({ ListsSettings }) => ({ default: ListsSettings })));
-const AssetTypeSettings = lazy(() => import("./pages/AssetTypeSettings").then(({ AssetTypeSettings }) => ({ default: AssetTypeSettings })));
+
 const SoftwareInventory = lazy(() => import("./pages/SoftwareInventory").then(({ SoftwareInventory }) => ({ default: SoftwareInventory })));
+const SoftwareCompliance = lazy(() => import("./pages/SoftwareCompliance").then(({ SoftwareCompliance }) => ({ default: SoftwareCompliance })));
+const SoftwareComplianceDetail = lazy(() => import("./pages/SoftwareComplianceDetail").then(({ SoftwareComplianceDetail }) => ({ default: SoftwareComplianceDetail })));
+const SoftwareComplianceReport = lazy(() => import("./pages/SoftwareComplianceReport").then(({ SoftwareComplianceReport }) => ({ default: SoftwareComplianceReport })));
 const LocalUsers = lazy(() => import("./pages/LocalUsers").then(({ LocalUsers }) => ({ default: LocalUsers })));
 const CpanelUsers = lazy(() => import("./pages/CpanelUsers").then(({ CpanelUsers }) => ({ default: CpanelUsers })));
 const KnowledgeBase = lazy(() => import("./pages/KnowledgeBase").then(({ KnowledgeBase }) => ({ default: KnowledgeBase })));
 const KnowledgeArticleDetail = lazy(() => import("./pages/KnowledgeArticleDetail").then(({ KnowledgeArticleDetail }) => ({ default: KnowledgeArticleDetail })));
 const KnowledgeArticleCreate = lazy(() => import("./pages/KnowledgeArticleCreate").then(({ KnowledgeArticleCreate }) => ({ default: KnowledgeArticleCreate })));
+const RolePermissions = lazy(() => import("./pages/RolePermissions").then(({ RolePermissions }) => ({ default: RolePermissions })));
 
 type AuthState = "checking" | "authenticated" | "unauthenticated" | "error";
 
@@ -65,15 +71,10 @@ function isAppUser(value: unknown): value is AppUser {
 export default function App() {
   const { isEnglish } = useLanguage();
   const location = useLocation();
-  const appRootRef = useRef<HTMLElement | null>(null);
   const [authState, setAuthState] = useState<AuthState>("checking");
   const [currentUser, setCurrentUser] = useState<AppUser | null>(null);
   const [authError, setAuthError] = useState("");
   const [loggingOut, setLoggingOut] = useState(false);
-  useEffect(() => {
-    appRootRef.current = document.getElementById("root");
-  }, []);
-  useResizableFrames(appRootRef, location.pathname, authState !== "checking");
 
   const checkSession = () => {
     setAuthState("checking");
@@ -176,10 +177,9 @@ export default function App() {
   if (!currentUser) return <div role="alert" className="p-6 text-center text-red-700">{isEnglish ? "Unable to load user profile." : "تعذر تحميل بيانات المستخدم."}</div>;
 
   const isAdmin = currentUser.role === "ADMIN" || currentUser.role === "SUPER_ADMIN";
-  const canMonitor = currentUser.role === "MANAGER" || currentUser.role === "SUPER_ADMIN";
-  const isEmployee = currentUser.role === "EMPLOYEE";
 
   return (
+    <PermissionProvider user={currentUser} onUserChange={setCurrentUser}>
     <div className="min-h-screen bg-slate-50">
       <a className="ui-skip-link" href="#main-content">
         {isEnglish ? "Skip to main content" : "انتقل إلى المحتوى الرئيسي"}
@@ -199,74 +199,54 @@ export default function App() {
         <main id="main-content" tabIndex={-1} className="app-page-container">
           <Suspense fallback={<PageLoadingFallback isEnglish={isEnglish} />}>
           <Routes>
-          <Route path="/" element={<Navigate to={isAdmin || canMonitor ? "/manager/dashboard" : isEmployee ? "/my-equipment" : "/tickets"} replace />} />
-          <Route path="/tickets" element={
-            currentUser.role === "EMPLOYEE"
-              ? <EmployeeTickets user={currentUser} />
-              : currentUser.role === "ADMIN" || currentUser.role === "SUPER_ADMIN"
-                ? <AdminDashboard user={currentUser} />
-                : <Navigate to="/manager/dashboard" replace />
-          } />
-          <Route path="/my-equipment" element={currentUser.role === "EMPLOYEE" ? <MyEquipment /> : <Navigate to="/tickets" replace />} />
-          <Route path="/tickets/new" element={
-            currentUser.role === "EMPLOYEE"
-              ? <EmployeeTickets user={currentUser} create />
-              : <Navigate to="/tickets" replace />
-          } />
-          <Route path="/admin/tickets" element={
-            currentUser.role === "ADMIN" || currentUser.role === "SUPER_ADMIN"
-              ? <AdminDashboard user={currentUser} />
-              : <Navigate to="/tickets" replace />
-          } />
-          <Route path="/admin/tickets/new" element={
-            currentUser.role === "ADMIN" || currentUser.role === "SUPER_ADMIN"
-              ? <AdminTicketCreate user={currentUser} />
-              : <Navigate to="/tickets" replace />
-          } />
-          <Route path="/knowledge-base" element={isAdmin || canMonitor ? <KnowledgeBase /> : <Navigate to="/tickets" replace />} />
-          <Route path="/knowledge-base/new" element={isAdmin || canMonitor ? <KnowledgeArticleCreate user={currentUser} /> : <Navigate to="/tickets" replace />} />
-          <Route path="/knowledge-base/:id" element={isAdmin || canMonitor ? <KnowledgeArticleDetail user={currentUser} /> : <Navigate to="/tickets" replace />} />
-          <Route path="/manager/dashboard" element={isAdmin || canMonitor ? <Home user={currentUser} /> : <Navigate to="/tickets" replace />} />
-          <Route path="/reports" element={isAdmin || canMonitor ? <ReportsCenter user={currentUser} /> : <Navigate to="/tickets" replace />} />
-          <Route path="/tickets/analytics" element={canMonitor ? <ReportsCenterRedirect tab="tickets" /> : <Navigate to="/tickets" replace />} />
-          <Route path="/manager/logs" element={canMonitor ? <ReportsCenterRedirect tab="activity" /> : <Navigate to="/tickets" replace />} />
-          <Route path="/monitoring" element={<Navigate to="/manager/dashboard" replace />} />
-          <Route path="/users" element={currentUser.role === "MANAGER" ? <Navigate to="/tickets" replace /> : <LocalUsers user={currentUser} onCredentialsChanged={() => {
+          <Route path="/" element={<HomeRedirect />} />
+          <Route path="/tickets" element={<PermissionGuard>{currentUser.role === "EMPLOYEE" ? <EmployeeTickets user={currentUser} /> : <AdminDashboard user={currentUser} />}</PermissionGuard>} />
+          <Route path="/my-equipment" element={<PermissionGuard><MyEquipment /></PermissionGuard>} />
+          <Route path="/tickets/new" element={<PermissionGuard><EmployeeTickets user={currentUser} create /></PermissionGuard>} />
+          <Route path="/admin/tickets" element={<PermissionGuard><AdminDashboard user={currentUser} /></PermissionGuard>} />
+          <Route path="/admin/tickets/new" element={<PermissionGuard><AdminTicketCreate user={currentUser} /></PermissionGuard>} />
+          <Route path="/knowledge-base" element={<PermissionGuard><KnowledgeBase /></PermissionGuard>} />
+          <Route path="/knowledge-base/new" element={<PermissionGuard><KnowledgeArticleCreate user={currentUser} /></PermissionGuard>} />
+          <Route path="/knowledge-base/:id" element={<PermissionGuard><KnowledgeArticleDetail user={currentUser} /></PermissionGuard>} />
+          <Route path="/manager/dashboard" element={<PermissionGuard><Home user={currentUser} /></PermissionGuard>} />
+          <Route path="/reports" element={<PermissionGuard><ReportsCenter user={currentUser} /></PermissionGuard>} />
+          <Route path="/tickets/analytics" element={<PermissionGuard><ReportsCenterRedirect tab="tickets" /></PermissionGuard>} />
+          <Route path="/manager/logs" element={<PermissionGuard><ReportsCenterRedirect tab="activity" /></PermissionGuard>} />
+          <Route path="/monitoring" element={<PermissionGuard><Navigate to="/manager/dashboard" replace /></PermissionGuard>} />
+          <Route path="/users" element={<PermissionGuard><LocalUsers user={currentUser} onCredentialsChanged={() => {
             setCurrentUser(null);
             setAuthState("unauthenticated");
-          }} />} />
-          <Route path="/users/cpanel" element={currentUser.role === "ADMIN" || currentUser.role === "SUPER_ADMIN" ? <CpanelUsers /> : <Navigate to="/tickets" replace />} />
-          <Route path="/logs" element={canMonitor ? <ReportsCenterRedirect tab="activity" /> : <Navigate to="/tickets" replace />} />
-          <Route path="/devices/branch-rules" element={currentUser.role === "SUPER_ADMIN" ? <BranchPatternSettings /> : <Navigate to="/devices" replace />} />
-          <Route path="/assets" element={isAdmin ? <Assets /> : <Navigate to="/tickets" replace />} />
-          <Route path="/assets/new" element={isAdmin ? <AssetCreate user={currentUser} /> : <Navigate to="/tickets" replace />} />
-          <Route path="/assets/maintenance" element={isAdmin ? <AssetMaintenance /> : <Navigate to="/tickets" replace />} />
-          <Route path="/assets/maintenance/log" element={isAdmin ? <AssetMaintenanceLog /> : <Navigate to="/tickets" replace />} />
-          <Route path="/assets/analytics" element={isAdmin ? <ReportsCenterRedirect tab="assets" /> : <Navigate to="/tickets" replace />} />
-          <Route path="/assets/report" element={isAdmin ? <ReportsCenterRedirect tab="overview" /> : <Navigate to="/tickets" replace />} />
-          <Route path="/assets/:id" element={isAdmin ? <AssetDetail user={currentUser} /> : <Navigate to="/tickets" replace />} />
-          <Route path="/agents" element={isAdmin ? <WindowsAgents /> : <Navigate to="/tickets" replace />} />
-          <Route path="/agent-updates" element={isAdmin ? <WindowsAgentUpdates /> : <Navigate to="/tickets" replace />} />
-          <Route path="/devices/scans" element={isAdmin ? <DeviceScans /> : <Navigate to="/tickets" replace />} />
-          <Route path="/devices" element={isAdmin ? <DeviceList user={currentUser} /> : <Navigate to="/tickets" replace />} />
-          <Route path="/devices/:id" element={isAdmin ? <DeviceDetail /> : <Navigate to="/tickets" replace />} />
-          <Route path="/software" element={isAdmin ? <SoftwareInventory /> : <Navigate to="/tickets" replace />} />
-          <Route path="/settings/lists" element={isAdmin ? <ListsSettings isSuperAdmin={currentUser.role === "SUPER_ADMIN"} /> : <Navigate to="/tickets" replace />} />
-          <Route path="/settings/asset-types" element={isAdmin ? <AssetTypeSettings /> : <Navigate to="/tickets" replace />} />
-          <Route
-            path="/settings"
-            element={
-              <Settings
-                isAdmin={isAdmin}
-                onCredentialsChanged={() => setAuthState("unauthenticated")}
-              />
-            }
-          />
-          <Route path="*" element={<Navigate to="/" replace />} />
+          }} /></PermissionGuard>} />
+          <Route path="/users/cpanel" element={<PermissionGuard><CpanelUsers /></PermissionGuard>} />
+          <Route path="/logs" element={<PermissionGuard><ReportsCenterRedirect tab="activity" /></PermissionGuard>} />
+          <Route path="/devices/branch-rules" element={<PermissionGuard><Navigate to="/settings/lists?tab=branches" replace /></PermissionGuard>} />
+          <Route path="/assets" element={<PermissionGuard><Assets /></PermissionGuard>} />
+          <Route path="/assets/new" element={<PermissionGuard><AssetCreate user={currentUser} /></PermissionGuard>} />
+          <Route path="/assets/maintenance" element={<PermissionGuard><AssetMaintenance /></PermissionGuard>} />
+          <Route path="/assets/maintenance/log" element={<PermissionGuard><AssetMaintenanceLog /></PermissionGuard>} />
+          <Route path="/assets/analytics" element={<PermissionGuard><ReportsCenterRedirect tab="assets" /></PermissionGuard>} />
+          <Route path="/assets/report" element={<PermissionGuard><ReportsCenterRedirect tab="overview" /></PermissionGuard>} />
+          <Route path="/assets/:id" element={<PermissionGuard><AssetDetail user={currentUser} /></PermissionGuard>} />
+          <Route path="/agents" element={<PermissionGuard><WindowsAgents /></PermissionGuard>} />
+          <Route path="/agents/pending-identities" element={<PermissionGuard><PendingDeviceIdentities /></PermissionGuard>} />
+          <Route path="/agent-updates" element={<PermissionGuard><WindowsAgentUpdates /></PermissionGuard>} />
+          <Route path="/devices/scans" element={<PermissionGuard><DeviceScans /></PermissionGuard>} />
+          <Route path="/devices" element={<PermissionGuard><DeviceList user={currentUser} /></PermissionGuard>} />
+          <Route path="/devices/:id" element={<PermissionGuard><DeviceDetail /></PermissionGuard>} />
+          <Route path="/software" element={<PermissionGuard><SoftwareInventory /></PermissionGuard>} />
+          <Route path="/software/compliance" element={<PermissionGuard><SoftwareCompliance /></PermissionGuard>} />
+          <Route path="/software/compliance/report" element={<PermissionGuard><SoftwareComplianceReport /></PermissionGuard>} />
+          <Route path="/software/compliance/:id" element={<PermissionGuard><SoftwareComplianceDetail /></PermissionGuard>} />
+          <Route path="/settings/lists" element={<PermissionGuard><ListsSettings isSuperAdmin={currentUser.role === "SUPER_ADMIN"} /></PermissionGuard>} />
+          <Route path="/settings/asset-types" element={<PermissionGuard><Navigate to="/settings/lists?tab=asset-types" replace /></PermissionGuard>} />
+          <Route path="/settings" element={<Settings isAdmin={isAdmin} onCredentialsChanged={() => setAuthState("unauthenticated")} />} />
+          <Route path="/settings/permissions" element={<PermissionGuard><RolePermissions /></PermissionGuard>} />
+          <Route path="*" element={<HomeRedirect />} />
           </Routes>
           </Suspense>
         </main>
       </div>
     </div>
+    </PermissionProvider>
   );
 }

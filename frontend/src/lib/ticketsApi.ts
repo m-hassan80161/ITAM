@@ -1,9 +1,11 @@
 import {
   apiClient,
+  AppNotification,
   ManagerDashboardData,
   KnowledgeArticle,
   RemoteSupportType,
   Ticket,
+  TicketEmployeeOption,
   TicketResolutionMetrics,
   TicketCategory,
   TicketList,
@@ -80,6 +82,11 @@ export const ticketsApi = {
   analyticsExport: (filters: TicketAnalyticsFilters & { search?: string } = {}) =>
     apiClient.get<Blob>("/tickets/analytics/export", { params: filters, responseType: "blob" }),
   list: (filters: TicketFilters = {}) => apiClient.get<TicketList>("/tickets", { params: filters }),
+  employees: (params: { search?: string; branch?: string; skip?: number; take?: number } = {}) =>
+    apiClient.get<{ data: TicketEmployeeOption[]; total: number; skip: number; take: number }>(
+      "/tickets/employees",
+      { params },
+    ),
   openQueue: (filters: Pick<TicketFilters, "branch" | "priority" | "category" | "skip" | "take"> = {}) =>
     apiClient.get<TicketList>("/tickets/open-queue", { params: filters }),
   branch: (branch: string, filters: TicketFilters = {}) =>
@@ -104,6 +111,9 @@ export const ticketsApi = {
     remoteSupportMethods?: RemoteSupportType[];
     vncId?: string;
     anydeskId?: string;
+    affectedEmployeeId?: string;
+    reportedBy?: string;
+    reportedVia?: "Phone" | "Walk-in" | "Other";
   }) => apiClient.post<Ticket>("/tickets", input),
   update: (
     id: string,
@@ -121,8 +131,11 @@ export const ticketsApi = {
   close: (id: string) => apiClient.post<Ticket>(`/tickets/${id}/close`),
   comment: (id: string, content: string) =>
     apiClient.post(`/tickets/${id}/comment`, { content }),
-  assign: (id: string, assignedAdminId: string) =>
-    apiClient.patch<Ticket>(`/tickets/${id}/assign`, { assignedAdminId }),
+  assign: (id: string, assignedAdminId: string, reason?: string) =>
+    apiClient.patch<Ticket>(`/tickets/${id}/assign`, {
+      assignedAdminId,
+      ...(reason ? { reason } : {}),
+    }),
   progress: (id: string, skip = 0, take = 15) =>
     apiClient.get<TicketProgressList>(`/tickets/${id}/progress`, { params: { skip, take } }),
   addProgress: (id: string, content: string) =>
@@ -142,7 +155,7 @@ export const ticketsApi = {
     branch: string | null;
     open: number;
     inProgress: number;
-    waitingUser: number;
+    closed: number;
     high: number;
     urgent: number;
   }>("/tickets/admin/dashboard", { params: branch ? { branch } : {} }),
@@ -166,6 +179,17 @@ export const ticketsApi = {
     apiClient.post(`/tickets/${ticketId}/transfer-requests`, { targetAdminId, message }),
   respondToTransfer: (requestId: string, approve: boolean) =>
     apiClient.post(`/tickets/transfer-requests/${requestId}/${approve ? "approve" : "reject"}`),
+  cancelTransfer: (requestId: string, reason?: string) =>
+    apiClient.post(`/tickets/transfer-requests/${requestId}/cancel`, {
+      ...(reason ? { reason } : {}),
+    }),
+  notifications: (params: { unreadOnly?: boolean; skip?: number; take?: number } = {}) =>
+    apiClient.get<{ data: AppNotification[]; total: number; unread: number; skip: number; take: number }>(
+      "/notifications",
+      { params },
+    ),
+  markNotificationRead: (id: string) => apiClient.post(`/notifications/${id}/read`),
+  markAllNotificationsRead: () => apiClient.post<{ updated: number }>("/notifications/read-all"),
   managerStats: () => apiClient.get("/tickets/manager/stats"),
   knowledgeList: (q?: string) =>
     apiClient.get<KnowledgeArticle[]>("/knowledge-base", { params: q?.trim() ? { q: q.trim() } : {} }),

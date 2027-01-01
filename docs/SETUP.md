@@ -116,9 +116,20 @@ Restart-Service -Name "ITAM Windows Agent"
 ```
 
 The certificate must cover the exact DNS name or IP used by `ServerUrl`.
-Because this local certificate is self-signed, clients must explicitly trust
-it. For production, prefer a certificate issued by the organization's trusted
-certificate authority rather than distributing a self-signed certificate.
+The Agent keeps normal certificate-chain and hostname validation enabled, so a
+self-signed certificate can work only when the exact public certificate is
+trusted on the device and its SAN matches `ServerUrl`. The current deployed
+certificate/MSI match and Windows trust behavior are **not verified** by this
+guide. For production, prefer a certificate issued by the organization's
+trusted certificate authority.
+
+**Signing-key warning (C-01):** a release-signing private-key path is present in
+Git history. Rotation and the active trust state are **not verified**. The
+commands below describe key-generation/build mechanics only; do not assume a
+newly generated public key is trusted by the server or already-installed
+Agents, and do not continue using a historically exposed private key for
+production. Follow an owner-approved staged rotation and verify the public-key
+fingerprints and old-key rejection before describing rotation as complete.
 
 The local development Compose stack applies checked-in Prisma migrations
 before starting the backend. A migration failure prevents the backend from
@@ -242,6 +253,14 @@ above.
    browser warning until you explicitly trust it. Plain HTTP on port 8080
    redirects to HTTPS.
 
+   Nginx publishes 8080/8443 on every interface (`NGINX_BIND_IP`, default
+   `0.0.0.0`), so other devices on the same network can open
+   `https://<this-machine-ip>:8443` and the stack keeps working when the machine
+   moves to another network or gets a different address. The certificate must
+   cover the address you browse to (`./scripts/setup-local-https.sh <ip>
+   --replace`). Set `NGINX_BIND_IP=127.0.0.1` in `.env` to keep the proxy
+   local-only.
+
    If the existing backend container reports a missing package after updating
    dependencies, refresh its anonymous dependency volume:
 
@@ -303,11 +322,14 @@ snapshots are written through the shared inventory service to the existing
 device and hardware tables. Historical inventory is retained; no migration
 deletes or rewrites existing device records.
 
-Generate a dedicated RSA release-signing key pair outside the repository. Keep
-the private key offline or in a restricted release system; configure the
-server with the base64-encoded public PEM in `AGENT_UPDATE_PUBLIC_KEY`. Mount
-the persistent `agent_release_data` volume for MSI packages. The same public
-key must be embedded in the MSI at build time:
+For an initial deployment or an explicitly approved rotation, generate a
+dedicated RSA release-signing key pair outside the repository. Keep the private
+key offline or in a restricted release system; configure the server with the
+base64-encoded public PEM in `AGENT_UPDATE_PUBLIC_KEY`. Mount the persistent
+`agent_release_data` volume for MSI packages. The public key configured on the
+server must match the key embedded in the MSI; already-installed Agents keep
+the public key embedded in their own build and do not gain trust in a new key
+automatically:
 
 ```bash
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out agent-release-private.pem
@@ -315,9 +337,9 @@ openssl pkey -in agent-release-private.pem -pubout -out agent-update-public.pem
 base64 -w0 agent-update-public.pem
 ```
 
-Set the printed base64 value as `AGENT_UPDATE_PUBLIC_KEY`, then restart the
-backend. Build the MSI on Windows with .NET 10 SDK, the public PEM, and the default
-server URL:
+Set the printed base64 value as `AGENT_UPDATE_PUBLIC_KEY` only as part of the
+approved deployment/rotation plan, then restart the backend. Build the MSI on
+Windows with .NET 10 SDK, the matching public PEM, and the default server URL:
 
 ```powershell
 .\agent\build-agent.ps1 `
@@ -395,9 +417,14 @@ disable certificate checks. The server URL is not a secret and can be read by a 
 administrator from the MSI command line or Windows registry. Enrollment
 creates a unique random credential for that installation; the server stores
 only its hash, and the agent protects the credential with Windows DPAPI for
-the service account. An installation ID can enroll only once, preventing an
-unauthenticated re-enrollment from replacing an existing agent credential.
-The admin console can disable an agent and reject its credential.
+the service account. A fresh installation cannot silently replace an existing
+Agent association: if its claimed hardware matches a Device already associated
+with any Agent row, the enrollment is routed to administrator identity
+resolution. Same-install recovery behavior is handled by the existing Agent
+credential lifecycle. The admin console can disable an Agent and reject its
+credential. Enrollment remains public by design, so reachable callers can
+attempt fake registration and consume resources; hardware identifiers are not
+proof of ownership.
 
 On enrollment and when an administrator requests a scan, the Agent writes its
 complete inventory to the device, hardware, disk, and installed-software
@@ -565,8 +592,12 @@ changes.
 - `POST /api/v1/auth/registration/code` — Request an email verification code.
 - `POST /api/v1/auth/registration/complete` — Verify the code and create an
   `EMPLOYEE` account.
-- `POST /api/v1/windows-agent/enroll` — One-time-token enrollment for the new
-  Windows Agent.
+- `POST /api/v1/windows-agent/enroll` — Public HTTPS automatic enrollment by
+  design; accepts no enrollment token. The server validates the payload and
+  hardware identity, applies enrollment limits/policy, and issues a unique
+  per-Agent credential. A fresh installation matching a Device already linked
+  to any Agent row is routed to administrator identity resolution; the conflict
+  code `DEVICE_ALREADY_HAS_ACTIVE_AGENT` is retained for compatibility.
 - `/api/v1/windows-agent/heartbeat` — Per-agent authenticated heartbeat and
   lightweight identity/status update; it returns a pending scan command when
   requested.

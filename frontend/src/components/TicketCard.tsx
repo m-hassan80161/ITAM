@@ -4,6 +4,7 @@ import { ticketsApi } from "../lib/ticketsApi";
 import { formatTicketCode } from "../lib/ticketFormatting";
 import { Modal, StatusBadge } from "./Ui";
 import { useLanguage } from "../lib/locale";
+import { usePermissions } from "../lib/permissions";
 import { usePagination } from "../hooks/usePagination";
 import { Pagination } from "./ui/Pagination";
 import { remoteSupportLines } from "../lib/remoteSupport";
@@ -19,19 +20,15 @@ interface TicketCardProps {
   onError: (message: string) => void;
 }
 
-const statuses: TicketStatus[] = ["OPEN", "IN_PROGRESS", "WAITING_USER", "CLOSED"];
+const statuses: TicketStatus[] = ["OPEN", "IN_PROGRESS", "CLOSED"];
 const statusLabels: Record<TicketStatus, string> = {
   OPEN: "مفتوحة",
   IN_PROGRESS: "قيد المعالجة",
-  WAITING_USER: "بانتظار الموظف",
-  RESOLVED: "مغلقة",
   CLOSED: "مغلقة",
 };
 const englishStatusLabels: Record<TicketStatus, string> = {
   OPEN: "Open",
   IN_PROGRESS: "In Progress",
-  WAITING_USER: "Awaiting User",
-  RESOLVED: "Closed",
   CLOSED: "Closed",
 };
 const categoryLabels: Record<TicketCategory, { ar: string; en: string }> = {
@@ -98,6 +95,7 @@ export function TicketCard({
 }: TicketCardProps) {
   const { isEnglish } = useLanguage();
   const text = (arabic: string, english: string) => isEnglish ? english : arabic;
+  const { hasPermission, isSuperAdmin } = usePermissions();
   const [comment, setComment] = useState("");
   const [commentSearch, setCommentSearch] = useState("");
   const [file, setFile] = useState<File | null>(null);
@@ -110,6 +108,7 @@ export function TicketCard({
   const [createdAt, setCreatedAt] = useState(dateTimeLocalValue(ticket.createdAt));
   const [editingDate, setEditingDate] = useState(false);
   const [selectedAssigneeId, setSelectedAssigneeId] = useState("");
+  const [assignmentReason, setAssignmentReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<AttachmentPreview | null>(null);
 
@@ -169,7 +168,7 @@ export function TicketCard({
   const isRequester = ticket.requesterId === user.id;
   const canEdit = mode === "employee" && isRequester && ticket.status === "OPEN";
   const canEditOpeningDate = mode === "admin" &&
-    (user.role === "SUPER_ADMIN" || ticket.assignedAdminId === user.id);
+    (isSuperAdmin || ticket.assignedAdminId === user.id);
   const estimatedAssignment = !ticket.assignedAt && Boolean(ticket.assignedAdminId);
   const assignedAt = ticket.assignedAt
     ? new Date(ticket.assignedAt).getTime()
@@ -182,13 +181,7 @@ export function TicketCard({
     : ticket.status === "CLOSED"
       ? new Date(ticket.resolvedAt ?? ticket.updatedAt).getTime()
       : null;
-  const waitingSince = ticket.waitingUserStartedAt ??
-    (ticket.status === "WAITING_USER" ? ticket.updatedAt : null);
-  const waitingDuration =
-    ticket.waitingUserDurationMs +
-    (waitingSince
-      ? Math.max(0, Date.now() - new Date(waitingSince).getTime())
-      : 0);
+  const waitingDuration = ticket.waitingUserDurationMs;
   const filteredComments = useMemo(() => {
     const query = commentSearch.trim().toLocaleLowerCase();
     if (!query) return ticket.comments;
@@ -275,7 +268,7 @@ export function TicketCard({
       <div className="grid gap-2 rounded bg-slate-50 p-3 text-sm sm:grid-cols-3">
         <p>{text("من الإرسال للاستلام:", "Time from submission to assignment:")} <b>{assignedAt === null ? text("بانتظار الاستلام", "Awaiting assignment") : `${estimatedAssignment ? text("تقريبًا ", "About ") : ""}${formatDuration(assignedAt - new Date(ticket.createdAt).getTime(), isEnglish)}`}</b></p>
         <p>{text("من الاستلام للإغلاق:", "Time from assignment to closure:")} <b>{assignedAt === null ? text("غير متاح قبل الاستلام", "Not available before assignment") : `${estimatedAssignment || estimatedClosure ? text("تقريبًا ", "About ") : ""}${formatDuration((closedAt ?? Date.now()) - assignedAt, isEnglish)}${closedAt === null ? text(" (مستمر)", " (ongoing)") : ""}`}</b></p>
-        <p>{text("وقت انتظار الموظف:", "Employee wait time:")} <b>{waitingSince || ticket.waitingUserDurationMs > 0 ? formatDuration(waitingDuration, isEnglish) : text("لا يوجد وقت انتظار مسجل", "No wait time recorded")}</b></p>
+        <p>{text("وقت انتظار الموظف (مسجل):", "Recorded employee wait time:")} <b>{waitingDuration > 0 ? formatDuration(waitingDuration, isEnglish) : text("لا يوجد وقت انتظار مسجل", "No wait time recorded")}</b></p>
       </div>
       {canEdit && !editing && (
         <button onClick={() => setEditing(true)} className="rounded border px-3 py-1 text-sm hover:bg-slate-50">{text("تعديل الطلب", "Edit Ticket")}</button>
@@ -283,7 +276,7 @@ export function TicketCard({
 
       {mode === "admin" && (
         <div className="flex flex-wrap items-center gap-3 border-t pt-3">
-          {user.role === "SUPER_ADMIN" && (
+          {isSuperAdmin && (
             <div className="flex flex-wrap items-end gap-2">
               <label className="text-sm">
                 {text("تعيين مسؤول الدعم", "Assign support administrator")}
@@ -308,20 +301,59 @@ export function TicketCard({
                     ))}
                 </select>
               </label>
+              <label className="text-sm">
+                {text("السبب / ملاحظة", "Reason / note")}
+                <input
+                  value={assignmentReason}
+                  onChange={(event) => setAssignmentReason(event.target.value)}
+                  maxLength={1000}
+                  className="ms-2 min-h-10 rounded border px-2 py-1"
+                />
+              </label>
               <button
                 type="button"
-                disabled={busy || !selectedAssigneeId || assignableAdminsLoading}
+                disabled={busy || !selectedAssigneeId || assignableAdminsLoading || (user.role === "ADMIN" && !assignmentReason.trim())}
                 onClick={() => void run(
-                  () => ticketsApi.assign(ticket.id, selectedAssigneeId),
-                  text("تعذر إرسال التذكرة للمسؤول المحدد.", "Unable to send the ticket to the selected administrator."),
-                ).then(() => setSelectedAssigneeId(""))}
+                  () => user.role === "ADMIN"
+                    ? ticketsApi.requestTransfer(ticket.id, selectedAssigneeId, assignmentReason.trim())
+                    : ticketsApi.assign(ticket.id, selectedAssigneeId, assignmentReason.trim() || undefined),
+                  user.role === "ADMIN"
+                    ? text("تعذر إرسال طلب النقل.", "Unable to send the transfer request.")
+                    : text("تعذر إسناد التذكرة للمسؤول المحدد.", "Unable to assign the ticket to the selected administrator."),
+                ).then(() => { setSelectedAssigneeId(""); setAssignmentReason(""); })}
                 className="min-h-10 rounded border border-blue-700 px-3 py-1 text-blue-700 hover:bg-blue-50 disabled:opacity-50"
               >
-                {text("إرسال طلب الإسناد", "Send assignment request")}
+                {user.role === "ADMIN"
+                  ? text("إرسال طلب نقل", "Send transfer request")
+                  : text("إسناد المسؤول", "Assign administrator")}
               </button>
               <span className="text-xs text-slate-500">
-                {text("سيظهر الطلب للمسؤول لتأكيد الاستلام.", "The selected administrator will receive the request and confirm acceptance.")}
+                {user.role === "ADMIN"
+                  ? text("سيصل طلب النقل للمسؤول المحدد ليؤكد القبول أو الرفض.", "The selected administrator receives a transfer request to accept or reject.")
+                  : text("سيتم إسناد التذكرة للمسؤول فورًا.", "The ticket is assigned to the administrator immediately.")}
               </span>
+            </div>
+          )}
+          {(ticket.transferRequests?.length ?? 0) > 0 && (
+            <div className="w-full space-y-1 text-sm">
+              {ticket.transferRequests?.map((request) => (
+                <div key={request.id} className="flex flex-wrap items-center gap-2">
+                  <span>
+                    {text("طلب نقل معلّق إلى:", "Pending transfer to:")} <b>{request.targetName}</b>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void run(
+                      () => ticketsApi.cancelTransfer(request.id, text("أُلغي من قِبل فريق الدعم", "Cancelled by support staff")),
+                      text("تعذر إلغاء طلب النقل.", "Unable to cancel the transfer request."),
+                    )}
+                    className="rounded border border-amber-700 px-3 py-1 text-amber-800 hover:bg-amber-50"
+                  >
+                    {text("إلغاء طلب النقل", "Cancel transfer request")}
+                  </button>
+                </div>
+              ))}
             </div>
           )}
           {canEditOpeningDate && (
@@ -354,8 +386,8 @@ export function TicketCard({
             {text("الحالة", "Status")}
             <select
               dir="ltr"
-              value={ticket.status === "RESOLVED" ? "CLOSED" : ticket.status}
-              disabled={busy || (user.role === "ADMIN" && ticket.assignedAdminId !== user.id)}
+              value={ticket.status}
+              disabled={busy || (user.role === "ADMIN" && ticket.assignedAdminId !== user.id) || !hasPermission("tickets.progress")}
               onChange={(event) => void run(
                 () => ticketsApi.update(ticket.id, { status: event.target.value as TicketStatus }),
                 text("تعذر تحديث حالة الطلب.", "Unable to update the ticket status."),
@@ -365,11 +397,11 @@ export function TicketCard({
               {statuses.map((value) => <option key={value} value={value}>{isEnglish ? englishStatusLabels[value] : statusLabels[value]}</option>)}
             </select>
           </label>
-          {user.role === "ADMIN" && ticket.status === "OPEN" && !ticket.assignedAdminId && (
+          {hasPermission("tickets.assign") && user.role === "ADMIN" && ticket.status !== "CLOSED" && !ticket.assignedAdminId && (
             <button disabled={busy} onClick={() => void run(
               () => ticketsApi.assign(ticket.id, user.id),
-              text("تعذر استلام الطلب.", "Unable to assign the ticket."),
-            )} className="rounded border border-blue-700 px-3 py-1 text-blue-700 hover:bg-blue-50">{text("استلام الطلب", "Assign Ticket")}</button>
+              text("تعذر استلام الطلب.", "Unable to claim the ticket."),
+            )} className="rounded border border-blue-700 px-3 py-1 text-blue-700 hover:bg-blue-50">{text("استلام التذكرة", "Claim Ticket")}</button>
           )}
           {ticket.status !== "CLOSED" && (user.role !== "ADMIN" || ticket.assignedAdminId === user.id) && (
             <button disabled={busy} onClick={() => void run(
@@ -379,13 +411,6 @@ export function TicketCard({
           )}
         </div>
       )}
-      {mode === "employee" && isRequester && ticket.status === "RESOLVED" && (
-        <button disabled={busy} onClick={() => void run(
-          () => ticketsApi.close(ticket.id),
-          text("تعذر تأكيد الحل وإغلاق الطلب.", "Unable to confirm the resolution and close the ticket."),
-        )} className="rounded bg-green-700 px-3 py-1 text-white">{text("تأكيد الحل وإغلاق الطلب", "Confirm Resolution and Close Ticket")}</button>
-      )}
-
       {ticket.attachments.length > 0 && (
         <div className="border-t pt-3">
           <h4 className="mb-2 font-medium">{text("المرفقات", "Attachments")}</h4>

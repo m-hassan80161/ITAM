@@ -4,6 +4,7 @@ import { Check, ChevronDown, Plus, X } from "lucide-react";
 import { usePagination } from "../../hooks/usePagination";
 import { useLanguage } from "../../lib/locale";
 import { Pagination } from "./Pagination";
+import { FloatingPanel } from "./FloatingPanel";
 
 export interface CentralizedSelectOption {
   value: string;
@@ -59,7 +60,7 @@ const normalize = (value: string) =>
 
 export function CentralizedSelect(props: Props) {
   const { isEnglish } = useLanguage();
-  const rootRef = useRef<HTMLDivElement>(null);
+  const inputWrapRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -117,17 +118,6 @@ export function CentralizedSelect(props: Props) {
     normalize(search).length >= 2 &&
     !exactMatch,
   );
-
-  useEffect(() => {
-    if (!open) return undefined;
-    const closeOnOutsideClick = (event: MouseEvent) => {
-      if (event.target instanceof Node && !rootRef.current?.contains(event.target)) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", closeOnOutsideClick);
-    return () => document.removeEventListener("mousedown", closeOnOutsideClick);
-  }, [open]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -210,7 +200,7 @@ export function CentralizedSelect(props: Props) {
     : undefined;
 
   return (
-    <div ref={rootRef} className={`relative min-w-0 ${props.className ?? ""}`}>
+    <div className={`relative min-w-0 ${props.className ?? ""}`}>
       <label htmlFor={props.id} className="mb-2 block text-sm font-medium text-slate-800">
         {props.label}
       </label>
@@ -247,7 +237,7 @@ export function CentralizedSelect(props: Props) {
           sizes={[10, 25, 50, 100]}
         />
       )}
-      <div className="relative">
+      <div ref={inputWrapRef} className="relative">
         <input
           ref={inputRef}
           id={props.id}
@@ -331,8 +321,30 @@ export function CentralizedSelect(props: Props) {
         </div>
       )}
       {createError && <p role="alert" className="mt-2 text-sm text-red-700">{createError}</p>}
-      {open && (
-        <div className="absolute z-30 mt-1 w-full rounded-lg border border-slate-200 bg-white p-1 shadow-lg">
+      <FloatingPanel
+        open={open}
+        anchorRef={inputWrapRef}
+        matchAnchorWidth
+        onDismiss={() => setOpen(false)}
+        className="rounded-lg border border-slate-200 bg-white p-1 shadow-lg"
+        footer={
+          pagination.pageCount > 1 ? (
+            <div className="shrink-0 border-t border-slate-200">
+              <Pagination
+                page={pagination.page}
+                pageCount={pagination.pageCount}
+                pageSize={pagination.pageSize}
+                total={pagination.total}
+                from={pagination.from}
+                to={pagination.to}
+                onPage={pagination.setPage}
+                onPageSize={pagination.setPageSize}
+                sizes={[10, 25, 50, 100]}
+              />
+            </div>
+          ) : undefined
+        }
+      >
           <ul id={`${props.id}-options`} role="listbox" aria-multiselectable={props.mode === "multiple"}>
             {props.loading && allOptions.length === 0 && (
               <li role="status" className="px-3 py-2 text-sm text-slate-600">{props.loadingMessage}</li>
@@ -425,21 +437,7 @@ export function CentralizedSelect(props: Props) {
               </li>
             )}
           </ul>
-          {pagination.pageCount > 1 && (
-            <Pagination
-              page={pagination.page}
-              pageCount={pagination.pageCount}
-              pageSize={pagination.pageSize}
-              total={pagination.total}
-              from={pagination.from}
-              to={pagination.to}
-              onPage={pagination.setPage}
-              onPageSize={pagination.setPageSize}
-              sizes={[10, 25, 50, 100]}
-            />
-          )}
-        </div>
-      )}
+      </FloatingPanel>
     </div>
   );
 }

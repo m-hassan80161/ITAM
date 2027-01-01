@@ -10,7 +10,7 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test:
         [
@@ -40,7 +40,7 @@ services:
       AGENT_UPDATE_PUBLIC_KEY: ${AGENT_UPDATE_PUBLIC_KEY:-}
       AGENT_RELEASES_DIR: /data/agent-releases
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     volumes:
       - ./backend:/app
       - /app/node_modules
@@ -59,7 +59,7 @@ services:
     depends_on:
       - backend
     ports:
-      - "5173:5173"
+      - "127.0.0.1:5173:5173"
     environment:
       API_PROXY_TARGET: http://backend:3000
     networks:
@@ -75,7 +75,7 @@ services:
       PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@local.test}
       PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-changeme}
     ports:
-      - "5050:80"
+      - "127.0.0.1:5050:80"
     networks:
       - itam_net
     profiles:
@@ -84,8 +84,13 @@ services:
     image: nginx:alpine
     container_name: itam_proxy
     ports:
-      - "8080:80"
-      - "8443:443"
+      # Publish on every interface (0.0.0.0) so the stack keeps working when the
+      # machine moves to another network or its IPv4 address changes.
+      # Set NGINX_BIND_IP in .env (for example 127.0.0.1 or a fixed LAN IP) to
+      # restrict where the proxy is reachable. Host ports stay 8080/8443 because
+      # the HTTP->HTTPS redirect in nginx/default.conf targets :8443.
+      - "${NGINX_BIND_IP:-0.0.0.0}:8080:80"
+      - "${NGINX_BIND_IP:-0.0.0.0}:8443:443"
     volumes:
       - ./nginx/default.conf:/etc/nginx/nginx.conf:ro
       - ./nginx/certs:/etc/nginx/certs:ro

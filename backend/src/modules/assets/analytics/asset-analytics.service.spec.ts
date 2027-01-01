@@ -3,7 +3,7 @@ import { Reflector } from "@nestjs/core";
 import { ExecutionContext, ForbiddenException } from "@nestjs/common";
 import { UserRole } from "@prisma/client";
 import { PrismaService } from "../../../common/prisma/prisma.service";
-import { RolesGuard } from "../../auth/roles.guard";
+import { PermissionsGuard } from "../../permissions/permissions.guard";
 import { AssetAnalyticsController } from "./asset-analytics.controller";
 import { AssetAnalyticsService } from "./asset-analytics.service";
 
@@ -135,18 +135,20 @@ describe("AssetAnalyticsService", () => {
 });
 
 describe("AssetAnalyticsController authorization", () => {
-  const guard = new RolesGuard(new Reflector());
-  const contextFor = (role: UserRole, handler: (...args: any[]) => unknown) => ({
+  const guard = new PermissionsGuard(new Reflector());
+  const contextFor = (user: { role: UserRole; permissions: string[] }, handler: (...args: any[]) => unknown) => ({
     getHandler: () => handler,
     getClass: () => AssetAnalyticsController,
-    switchToHttp: () => ({ getRequest: () => ({ user: { role } }) }),
+    switchToHttp: () => ({ getRequest: () => ({ user }) }),
   }) as unknown as ExecutionContext;
 
-  it("allows admins and rejects employees and managers", () => {
+  it("allows permission holders and super admins, rejects others", () => {
     const handler = AssetAnalyticsController.prototype.summary;
-    expect(guard.canActivate(contextFor(UserRole.ADMIN, handler))).toBe(true);
-    expect(guard.canActivate(contextFor(UserRole.SUPER_ADMIN, handler))).toBe(true);
-    expect(() => guard.canActivate(contextFor(UserRole.EMPLOYEE, handler))).toThrow(ForbiddenException);
-    expect(() => guard.canActivate(contextFor(UserRole.MANAGER, AssetAnalyticsController.prototype.export))).toThrow(ForbiddenException);
+    const allowed = { role: UserRole.ADMIN, permissions: ["reports.view", "assets.analytics.view", "reports.assets.view", "assets.export"] };
+    const denied = { role: UserRole.EMPLOYEE, permissions: [] };
+    expect(guard.canActivate(contextFor(allowed, handler))).toBe(true);
+    expect(guard.canActivate(contextFor({ role: UserRole.SUPER_ADMIN, permissions: [] }, handler))).toBe(true);
+    expect(() => guard.canActivate(contextFor(denied, handler))).toThrow(ForbiddenException);
+    expect(() => guard.canActivate(contextFor(denied, AssetAnalyticsController.prototype.export))).toThrow(ForbiddenException);
   });
 });

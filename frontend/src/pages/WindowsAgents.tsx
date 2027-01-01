@@ -4,9 +4,11 @@ import { Link } from "react-router-dom";
 import { WindowsAgent, windowsAgentApi } from "../lib/api";
 import { EmptyState, ErrorState, PageHeader, Skeleton } from "../components/Ui";
 import { useLanguage } from "../lib/locale";
+import { usePermissions } from "../lib/permissions";
 import { usePagination } from "../hooks/usePagination";
 import { Pagination } from "../components/ui/Pagination";
 import { ResizableTable } from "../components/ui/ResizableTable";
+import { ipv4AddressesForDisplay } from "../lib/ipAddressDisplay";
 
 const AGENT_ERROR_TRANSLATIONS: Record<string, string> = {
   "تعذر تنفيذ العملية. حاول مرة أخرى.": "Unable to complete the action. Please try again.",
@@ -32,20 +34,39 @@ function formatDate(value: string | null, isEnglish: boolean) {
   return value ? new Date(value).toLocaleString(isEnglish ? "en-US" : "ar-EG") : "—";
 }
 
+type AgentActionType = "delete" | "update-check";
+
+/**
+ * Actions available on this console. Only "إزالة Agent" and "فحص التحديث" are
+ * exposed by request (2027-01-01); the other administrative operations still
+ * exist on the server (`PATCH /:id/enabled`, `/:id/credential/rotation`,
+ * `/:id/credential/revoke`, `/:id/update-paused`, `/:id/server-url`, each requiring
+ * `agents.manage` + the management password and audited) and `windowsAgentApi`
+ * keeps their clients, so nothing is removed from the security surface — only from
+ * this screen.
+ */
+type AgentMessage = "removed" | "update-check" | "enrollment" | "";
+
 export function WindowsAgents() {
   const { isEnglish } = useLanguage();
+  const { hasPermission } = usePermissions();
+  const canManageAgents = hasPermission("agents.manage");
+  const canManageReleases = hasPermission("agents.releases.manage");
   const t = (arabic: string, english: string) => isEnglish ? english : arabic;
   const [agents, setAgents] = useState<WindowsAgent[]>([]);
   const [search, setSearch] = useState("");
   const [passwordConfigured, setPasswordConfigured] = useState(false);
   const [actionPassword, setActionPassword] = useState("");
-  const [pendingAction, setPendingAction] = useState<{ type: "toggle" | "delete"; agent: WindowsAgent } | null>(null);
+  const [pendingAction, setPendingAction] = useState<{ type: AgentActionType; agent: WindowsAgent } | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadRetry, setLoadRetry] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
-  const [message, setMessage] = useState<"updated" | "removed" | "">("");
+  const [message, setMessage] = useState<AgentMessage>("");
+  const canManageEnrollment = hasPermission("agents.enrollment.manage");
+  const [enrollmentEnabled, setEnrollmentEnabled] = useState<boolean | null>(null);
+  const [enrollmentBusy, setEnrollmentBusy] = useState(false);
 
   const refresh = useCallback(async () => {
     const agentResult = await windowsAgentApi.list();
@@ -60,7 +81,7 @@ export function WindowsAgents() {
       try {
         const [agentResult, passwordResult] = await Promise.all([
           windowsAgentApi.list(),
-          windowsAgentApi.configurationPasswordStatus(),
+          canManageAgents ? windowsAgentApi.configurationPasswordStatus() : Promise.resolve({ data: { configured: true } }),
         ]);
         if (active) {
           setAgents(agentResult.data);
@@ -71,6 +92,13 @@ export function WindowsAgents() {
       } finally {
         if (active) setLoading(false);
       }
+      if (!canManageEnrollment) return;
+      try {
+        const policy = await windowsAgentApi.enrollmentPolicy();
+        if (active) setEnrollmentEnabled(policy.data.automaticEnrollmentEnabled);
+      } catch {
+        if (active) setEnrollmentEnabled(null);
+      }
     };
     void load();
     const interval = window.setInterval(() => {
@@ -80,7 +108,7 @@ export function WindowsAgents() {
       active = false;
       window.clearInterval(interval);
     };
-  }, [loadRetry, refresh, isEnglish]);
+  }, [loadRetry, refresh, isEnglish, canManageEnrollment]);
 
   const submitAgentAction = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -89,13 +117,15 @@ export function WindowsAgents() {
     setError("");
     setMessage("");
     try {
-      if (pendingAction.type === "toggle") {
-        await windowsAgentApi.setEnabled(pendingAction.agent.id, !pendingAction.agent.isEnabled, actionPassword);
+      const { type, agent } = pendingAction;
+      if (type === "delete") {
+        await windowsAgentApi.delete(agent.id, actionPassword);
+        setMessage("removed");
       } else {
-        await windowsAgentApi.delete(pendingAction.agent.id, actionPassword);
+        await windowsAgentApi.requestUpdateCheck(agent.id, actionPassword);
+        setMessage("update-check");
       }
       await refresh();
-      setMessage(pendingAction.type === "toggle" ? "updated" : "removed");
       setPendingAction(null);
       setActionPassword("");
     } catch (actionError: unknown) {
@@ -113,7 +143,7 @@ export function WindowsAgents() {
     return [
       agent.computerName,
       agent.primaryMac ?? "",
-      ...agent.ipAddresses,
+      ...ipv4AddressesForDisplay(agent.ipAddresses),
       agent.loggedInUser ?? "",
       agent.domain ?? "",
     ].some((value) => value.toLocaleLowerCase().includes(query));
@@ -134,9 +164,15 @@ export function WindowsAgents() {
       {loadError && <ErrorState description={localizeStoredText(loadError, isEnglish)} onRetry={() => setLoadRetry((current) => current + 1)} />}
       {error && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-red-900">{localizeStoredText(error, isEnglish)}</p>}
       {message && <p role="status" className="rounded-xl border border-green-200 bg-green-50 p-4 text-green-900">
-        {message === "updated"
-          ? t("تم تحديث حالة الـ Agent.", "Agent status updated.")
-          : t("تمت إزالة الـ Agent من القائمة.", "Agent removed from the list.")}
+        {message === "removed" && t("تمت إزالة الـ Agent من القائمة.", "Agent removed from the list.")}
+        {message === "enrollment" && t(
+          "تم تحديث إعداد التسجيل التلقائي للوكلاء.",
+          "Automatic Agent enrollment setting updated.",
+        )}
+        {message === "update-check" && t(
+          "تم طلب فحص تحديث فوري من الـ Agent.",
+          "An immediate update check was requested from the Agent.",
+        )}
       </p>}
       {!passwordConfigured && (
         <p className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-950">
@@ -148,9 +184,8 @@ export function WindowsAgents() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="presentation">
           <form onSubmit={(event) => void submitAgentAction(event)} className="w-full max-w-md rounded-lg bg-white p-5 shadow-xl" role="dialog" aria-modal="true" aria-labelledby="agent-action-title">
             <h2 id="agent-action-title" className="text-xl font-semibold">
-              {pendingAction.type === "toggle"
-                ? (pendingAction.agent.isEnabled ? t("تعطيل Agent", "Disable Agent") : t("تفعيل Agent", "Enable Agent"))
-                : t("إزالة Agent", "Remove Agent")}
+              {pendingAction.type === "delete" && t("إزالة Agent", "Remove Agent")}
+              {pendingAction.type === "update-check" && t("فحص التحديثات الآن", "Check for updates now")}
             </h2>
             <p className="mt-2 text-sm text-slate-600">
               <span dir="ltr">{pendingAction.agent.computerName}</span>
@@ -172,9 +207,67 @@ export function WindowsAgents() {
           </form>
         </div>
       )}
-      <Link to="/agent-updates" className="inline-flex rounded bg-blue-700 px-4 py-2 font-medium text-white hover:bg-blue-800">
+      {canManageReleases && (<Link to="/agent-updates" className="inline-flex rounded bg-blue-700 px-4 py-2 font-medium text-white hover:bg-blue-800">
         {t("تحديثات Agent", "Agent updates")}
-      </Link>
+      </Link>)}
+      {/* Enrollment is automatic: a freshly installed Agent enrolls itself and the
+          server issues a unique credential per device. Administrators only need a
+          fleet-wide off switch (plus the per-device disable/delete/revoke actions
+          available in the table below). */}
+      {canManageEnrollment && (
+        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-semibold">{t("التسجيل التلقائي للوكلاء", "Automatic Agent enrollment")}</h2>
+              <p className="mt-1 max-w-2xl text-sm text-slate-600">
+                {t(
+                  "أي جهاز يُثبَّت عليه الوكيل يسجّل نفسه تلقائيًا دون رمز تسجيل، ويحصل على سر فريد خاص به. أوقف التسجيل التلقائي لإيقاف استقبال أجهزة جديدة فقط؛ الأجهزة المسجلة تستمر بالعمل.",
+                  "Any device with the Agent installed enrolls itself automatically without an enrollment token and receives its own unique credential. Disabling automatic enrollment only stops new devices from registering; already enrolled devices keep working.",
+                )}
+              </p>
+            </div>
+            <div className="flex items-center gap-3">
+              <span
+                className={`rounded-full px-3 py-1 text-sm font-medium ${enrollmentEnabled === false ? "bg-red-100 text-red-800" : "bg-emerald-100 text-emerald-800"}`}
+              >
+                {enrollmentEnabled === null
+                  ? t("غير معروف", "Unknown")
+                  : enrollmentEnabled
+                    ? t("مفعّل", "Enabled")
+                    : t("معطّل", "Disabled")}
+              </span>
+              <button
+                type="button"
+                disabled={enrollmentBusy || enrollmentEnabled === null}
+                onClick={async () => {
+                  if (enrollmentEnabled === null) return;
+                  setEnrollmentBusy(true);
+                  setError("");
+                  setMessage("");
+                  try {
+                    const next = !enrollmentEnabled;
+                    const result = await windowsAgentApi.setEnrollmentPolicy(next);
+                    setEnrollmentEnabled(result.data.automaticEnrollmentEnabled);
+                    setMessage("enrollment");
+                  } catch (actionError: unknown) {
+                    setError(getErrorMessage(actionError, isEnglish));
+                  } finally {
+                    setEnrollmentBusy(false);
+                  }
+                }}
+                className="rounded border border-slate-300 px-4 py-2 font-medium hover:bg-slate-50 disabled:opacity-50"
+              >
+                {enrollmentBusy
+                  ? t("جارٍ الحفظ...", "Saving...")
+                  : enrollmentEnabled
+                    ? t("إيقاف التسجيل التلقائي", "Disable automatic enrollment")
+                    : t("تمكين التسجيل التلقائي", "Enable automatic enrollment")}
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
 
       <div className="grid gap-4 sm:grid-cols-3">
         <SummaryCard title={t("الأجهزة المسجلة", "Registered devices")} value={agents.length} isEnglish={isEnglish} />
@@ -225,31 +318,50 @@ export function WindowsAgents() {
                       <span className={`rounded-full px-2 py-1 text-xs font-medium ${agent.online ? "bg-green-100 text-green-800" : "bg-slate-200 text-slate-700"}`}>
                         {agent.online ? t("متصل", "Online") : t("غير متصل", "Offline")}
                       </span>
+                      {agent.credentialRevokedAt && (
+                        <span className="mt-1 block rounded-full bg-red-100 px-2 py-1 text-xs font-medium text-red-800">
+                          {t("بيانات الاعتماد ملغاة", "Credential revoked")}
+                        </span>
+                      )}
+                      {agent.updatePaused && (
+                        <span className="mt-1 block rounded-full bg-amber-100 px-2 py-1 text-xs font-medium text-amber-900">
+                          {t("التحديثات موقوفة", "Updates paused")}
+                        </span>
+                      )}
+                      {agent.identityStatus === "PENDING_IDENTITY_RESOLUTION" && (
+                        <span className="mt-1 block rounded-full bg-amber-100 px-2 py-1 text-xs font-medium text-amber-900">
+                          {t("هوية الجهاز معلّقة", "Device identity pending")}
+                        </span>
+                      )}
                     </td>
                     <td className="p-3 font-medium">{agent.computerName}</td>
                     <td className="p-3 font-mono" dir="ltr">{agent.primaryMac ?? "—"}</td>
-                    <td className="p-3 font-mono" dir="ltr">{agent.ipAddresses.join(", ") || "—"}</td>
+                    <td className="p-3 font-mono" dir="ltr">{ipv4AddressesForDisplay(agent.ipAddresses).join(", ") || "—"}</td>
                     <td className="p-3">{[agent.osName, agent.osVersion].filter(Boolean).join(" · ") || "—"}</td>
                     <td className="p-3" dir="ltr">{agent.loggedInUser || "—"}</td>
                     <td className="p-3" dir="ltr">{agent.agentVersion}</td>
                     <td className="p-3">                    {formatDate(agent.lastSeenAt, isEnglish)}</td>
                     <td className="p-3">
-                      <button
-                        type="button"
-                        disabled={busy || !passwordConfigured}
-                        onClick={() => setPendingAction({ type: "toggle", agent })}
-                        className="rounded border px-3 py-1.5 text-blue-700 hover:bg-blue-50 disabled:opacity-50"
-                      >
-                        {agent.isEnabled ? t("تعطيل", "Disable") : t("تفعيل", "Enable")}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy || !passwordConfigured}
-                        onClick={() => setPendingAction({ type: "delete", agent })}
-                        className="mt-2 rounded border px-3 py-1.5 text-red-700 hover:bg-red-50 disabled:opacity-50"
-                      >
-                        {t("إزالة Agent", "Remove Agent")}
-                      </button>
+                      {canManageAgents && (
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            disabled={busy || !passwordConfigured || !agent.isEnabled}
+                            onClick={() => setPendingAction({ type: "update-check", agent })}
+                            className="rounded border px-3 py-1.5 text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            {t("فحص التحديث", "Check for updates")}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy || !passwordConfigured}
+                            onClick={() => setPendingAction({ type: "delete", agent })}
+                            className="rounded border px-3 py-1.5 text-red-700 hover:bg-red-50 disabled:opacity-50"
+                          >
+                            {t("إزالة Agent", "Remove Agent")}
+                          </button>
+                        </div>
+                      )}
                     </td>
                   </tr>
                 ))}

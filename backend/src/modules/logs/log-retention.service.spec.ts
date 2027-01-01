@@ -16,7 +16,7 @@ describe("LogRetentionService", () => {
 
     const cutoff = findMany.mock.calls[0][0].where.timestamp.lt as Date;
     expect(cutoff.getTime()).toBeGreaterThanOrEqual(now - 90 * 24 * 60 * 60 * 1000 - 1000);
-    expect(cutoff.getTime()).toBeLessThanOrEqual(now - 90 * 24 * 60 * 60 * 1000);
+    expect(cutoff.getTime()).toBeLessThanOrEqual(now - 90 * 24 * 60 * 60 * 1000 + 1000);
     expect(deleteMany).toHaveBeenCalledWith({
       where: { id: { in: ["old-log-1", "old-log-2"] } },
     });

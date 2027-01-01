@@ -66,7 +66,7 @@ describe("AssetsService.maintenanceReport", () => {
       const service = new AssetsService(prisma as unknown as PrismaService);
       const actor = {
         id: "admin-1", username: "admin", fullName: "Admin", phone: null, department: null,
-        role: UserRole.ADMIN, branch: "North", managedBranches: [],
+        role: UserRole.ADMIN, branch: "North", managedBranches: [], permissions: [],
       };
 
       await service.updateAssignment("asset-1", actor, {
@@ -273,7 +273,7 @@ describe("AssetsService.maintenanceReport", () => {
       department: null,
       role: UserRole.ADMIN,
       branch: "North",
-      managedBranches: [],
+      managedBranches: [], permissions: [],
     };
 
     it("calculates precise costs and snapshots the entered catalog unit price", async () => {

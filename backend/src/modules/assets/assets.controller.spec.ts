@@ -2,42 +2,45 @@ import "reflect-metadata";
 import { ExecutionContext, ForbiddenException } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
 import { UserRole } from "@prisma/client";
-import { RolesGuard } from "../auth/roles.guard";
-import { ROLES_KEY } from "../auth/roles.decorator";
+import { PermissionsGuard } from "../permissions/permissions.guard";
+import { PERMISSIONS_KEY } from "../permissions/permissions.decorator";
 import { AssetsController } from "./assets.controller";
 import { AssetAnalyticsController } from "./analytics/asset-analytics.controller";
 
 describe("maintenance cost endpoint access", () => {
-  const allowedRoles = [UserRole.ADMIN, UserRole.SUPER_ADMIN];
-  const guard = new RolesGuard(new Reflector());
+  const guard = new PermissionsGuard(new Reflector());
+  const allowed = { role: UserRole.ADMIN, permissions: ["maintenance.view", "maintenance.costs.view", "maintenance.export", "reports.view", "reports.assets.view"] };
+  const denied = { role: UserRole.EMPLOYEE, permissions: [] };
 
-  const contextFor = (controller: Function, handler: Function, role: UserRole) => ({
+  const contextFor = (controller: Function, handler: Function, user: { role: UserRole; permissions: string[] }) => ({
     getHandler: () => handler,
     getClass: () => controller,
-    switchToHttp: () => ({ getRequest: () => ({ user: { role } }) }),
+    switchToHttp: () => ({ getRequest: () => ({ user }) }),
   }) as unknown as ExecutionContext;
 
-  it("keeps the maintenance catalog and history behind the existing asset roles", () => {
-    expect(Reflect.getMetadata(ROLES_KEY, AssetsController)).toEqual(allowedRoles);
-    for (const role of allowedRoles) {
-      expect(guard.canActivate(contextFor(AssetsController, AssetsController.prototype.maintenanceCatalog, role))).toBe(true);
-      expect(guard.canActivate(contextFor(AssetsController, AssetsController.prototype.maintenanceCostHistory, role))).toBe(true);
-      expect(guard.canActivate(contextFor(AssetsController, AssetsController.prototype.maintenanceLogList, role))).toBe(true);
-      expect(guard.canActivate(contextFor(AssetsController, AssetsController.prototype.exportMaintenanceLog, role))).toBe(true);
-    }
-    for (const role of [UserRole.EMPLOYEE, UserRole.MANAGER]) {
-      expect(() => guard.canActivate(contextFor(AssetsController, AssetsController.prototype.maintenanceCatalog, role))).toThrow(ForbiddenException);
-      expect(() => guard.canActivate(contextFor(AssetsController, AssetsController.prototype.maintenanceCostHistory, role))).toThrow(ForbiddenException);
-      expect(() => guard.canActivate(contextFor(AssetsController, AssetsController.prototype.maintenanceLogList, role))).toThrow(ForbiddenException);
-      expect(() => guard.canActivate(contextFor(AssetsController, AssetsController.prototype.exportMaintenanceLog, role))).toThrow(ForbiddenException);
+  it("keeps the maintenance catalog and history behind maintenance permissions", () => {
+    expect(Reflect.getMetadata(PERMISSIONS_KEY, AssetsController.prototype.maintenanceCatalog)).toEqual(["maintenance.view"]);
+    expect(Reflect.getMetadata(PERMISSIONS_KEY, AssetsController.prototype.maintenanceCostHistory)).toEqual(["maintenance.costs.view"]);
+    expect(Reflect.getMetadata(PERMISSIONS_KEY, AssetsController.prototype.exportMaintenanceLog)).toEqual(["maintenance.export"]);
+    for (const handler of [
+      AssetsController.prototype.maintenanceCatalog,
+      AssetsController.prototype.maintenanceCostHistory,
+      AssetsController.prototype.maintenanceLogList,
+      AssetsController.prototype.exportMaintenanceLog,
+    ]) {
+      expect(guard.canActivate(contextFor(AssetsController, handler, allowed))).toBe(true);
+      expect(() => guard.canActivate(contextFor(AssetsController, handler, denied))).toThrow(ForbiddenException);
     }
   });
 
-  it("keeps maintenance analytics restricted to existing asset-report roles", () => {
-    expect(Reflect.getMetadata(ROLES_KEY, AssetAnalyticsController)).toEqual(allowedRoles);
-    for (const role of [UserRole.EMPLOYEE, UserRole.MANAGER]) {
-      expect(() => guard.canActivate(contextFor(AssetAnalyticsController, AssetAnalyticsController.prototype.maintenanceItems, role))).toThrow(ForbiddenException);
-      expect(() => guard.canActivate(contextFor(AssetAnalyticsController, AssetAnalyticsController.prototype.maintenanceAssets, role))).toThrow(ForbiddenException);
+  it("keeps maintenance analytics restricted to maintenance-cost permissions", () => {
+    expect(Reflect.getMetadata(PERMISSIONS_KEY, AssetAnalyticsController.prototype.maintenanceItems)).toEqual(["reports.view", "reports.assets.view", "maintenance.costs.view"]);
+    for (const handler of [
+      AssetAnalyticsController.prototype.maintenanceItems,
+      AssetAnalyticsController.prototype.maintenanceAssets,
+    ]) {
+      expect(guard.canActivate(contextFor(AssetAnalyticsController, handler, allowed))).toBe(true);
+      expect(() => guard.canActivate(contextFor(AssetAnalyticsController, handler, denied))).toThrow(ForbiddenException);
     }
   });
 });

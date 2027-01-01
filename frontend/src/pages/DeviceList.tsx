@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { AppUser, BranchOption, ExportDevice, InventoryListItem, inventoryApi } from "../lib/api";
+import { AppUser, BranchOption, InventoryListItem, inventoryApi } from "../lib/api";
+import { downloadHardwareInventoryXlsx } from "../lib/hardwareInventoryReport";
+import { ipv4AddressesForDisplay } from "../lib/ipAddressDisplay";
 import { ChevronRight, Download, MoreHorizontal, Search, Trash2, X } from "lucide-react";
 import { useLanguage } from "../lib/locale";
+import { usePermissions } from "../lib/permissions";
 import { usePagination } from "../hooks/usePagination";
 import { Pagination } from "../components/ui/Pagination";
 import { ResizableTable } from "../components/ui/ResizableTable";
@@ -11,9 +14,66 @@ import { BarcodeCameraScanner } from "../components/BarcodeCameraScanner";
 import { deviceIdFromBarcode, isShortDeviceBarcode } from "../lib/deviceBarcode";
 import axios from "axios";
 import { CentralizedSelect, CentralizedSelectOption } from "../components/ui/CentralizedSelect";
+import { FloatingPanel } from "../components/ui/FloatingPanel";
 
 interface DeviceListProps {
   user: AppUser;
+}
+
+function DeviceRowActions({
+  open,
+  onOpenChange,
+  onDelete,
+  deleting,
+  labels,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onDelete: () => void;
+  deleting: boolean;
+  labels: { actions: string; deleteLabel: string; deletingLabel: string };
+}) {
+  const anchorRef = useRef<HTMLButtonElement>(null);
+  return (
+    <span className="relative inline-flex">
+      <button
+        ref={anchorRef}
+        type="button"
+        aria-label={labels.actions}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        onMouseDown={(event) => event.stopPropagation()}
+        onClick={() => onOpenChange(!open)}
+        className="flex h-9 w-9 cursor-pointer list-none items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+      >
+        <MoreHorizontal className="h-5 w-5" aria-hidden="true" />
+      </button>
+      <FloatingPanel
+        open={open}
+        anchorRef={anchorRef}
+        placement="bottom-end"
+        offsetPx={4}
+        onDismiss={() => onOpenChange(false)}
+        className="min-w-36 rounded-lg border border-slate-200 bg-white p-1 text-start shadow-lg"
+      >
+        <div role="menu" aria-label={labels.actions}>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onOpenChange(false);
+              onDelete();
+            }}
+            disabled={deleting}
+            className="flex w-full items-center gap-2 rounded px-3 py-2 text-sm text-red-800 hover:bg-red-50 disabled:opacity-50"
+          >
+            <Trash2 className="h-4 w-4" aria-hidden="true" />
+            {deleting ? labels.deletingLabel : labels.deleteLabel}
+          </button>
+        </div>
+      </FloatingPanel>
+    </span>
+  );
 }
 
 const DEVICE_ERROR_TRANSLATIONS: Record<string, string> = {
@@ -29,58 +89,14 @@ function localizeStoredText(value: string, isEnglish: boolean) {
   return Object.entries(DEVICE_ERROR_TRANSLATIONS).find(([, english]) => english === value)?.[0] ?? value;
 }
 
-function csvCell(value: string | number | null | undefined) {
-  let text = String(value ?? "");
-  if (/^\s*[=+\-@]/.test(text)) text = `'${text}`;
-  return `"${text.replace(/"/g, '""')}"`;
-}
-
-function exportDevicesCsv(devices: ExportDevice[]) {
-  const rows = [
-    [
-      "اسم الجهاز", "عناوين IP", "نوع الجهاز", "النطاق", "الفرع", "نظام التشغيل", "إصدار النظام", "بنية النظام",
-      "المعالج", "أنوية المعالج", "مسارات المعالجة", "سرعة المعالج MHz", "معمارية المعالج",
-      "الشركة المصنّعة للوحة الأم", "طراز اللوحة الأم", "الرقم التسلسلي للوحة الأم", "الذاكرة", "وحدات التخزين",
-      "الشاشات", "آخر ظهور",
-    ],
-    ...devices.map((device) => [
-      device.computerName,
-      device.ipAddresses.join("; "),
-      device.formFactor,
-      device.domain,
-      device.branch,
-      device.osName,
-      device.osVersion,
-      device.osBuild,
-      device.cpu?.model,
-      device.cpu?.cores,
-      device.cpu?.threads,
-      device.cpu?.clockSpeedMhz,
-      device.cpu?.architecture,
-      device.motherboard?.manufacturer,
-      device.motherboard?.model,
-      device.motherboard?.serialNumber,
-      device.ramModules.map((ram) => `${ram.capacityGb}GB ${ram.speedMhz}MHz${ram.slot ? ` (${ram.slot})` : ""}`).join("; "),
-      device.disks.map((disk) => `${disk.type} ${disk.totalSpaceGb}GB (free ${disk.freeSpaceGb}GB)`).join("; "),
-      device.components.map((monitor) =>
-        [monitor.name, monitor.manufacturer, monitor.model, monitor.sizeInches ? `${monitor.sizeInches}"` : "", monitor.details]
-          .filter(Boolean)
-          .join(" "),
-      ).join("; "),
-      new Date(device.lastSeenAt).toISOString(),
-    ]),
-  ];
-  const content = `\uFEFF${rows.map((row) => row.map(csvCell).join(",")).join("\r\n")}`;
-  const url = URL.createObjectURL(new Blob([content], { type: "text/csv;charset=utf-8" }));
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = "devices-by-branch.csv";
-  anchor.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 export function DeviceList({ user }: DeviceListProps) {
   const { isEnglish } = useLanguage();
+  const { hasPermission, isSuperAdmin } = usePermissions();
+  const canScan = hasPermission("inventory.manage_scans");
+  const canExport = hasPermission("inventory.export");
+  const canDelete = hasPermission("inventory.delete");
+  const canViewAllDevices = isSuperAdmin || hasPermission("inventory.devices.view_all");
+  const canChooseAnyBranch = canViewAllDevices;
   const t = (arabic: string, english: string) => isEnglish ? english : arabic;
   const navigate = useNavigate();
   const [devices, setDevices] = useState<InventoryListItem[]>([]);
@@ -96,15 +112,16 @@ export function DeviceList({ user }: DeviceListProps) {
   const [computerName, setComputerName] = useState("");
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [branches, setBranches] = useState<BranchOption[]>([]);
+  const [openActionMenuId, setOpenActionMenuId] = useState<string | null>(null);
   const [branchesLoading, setBranchesLoading] = useState(false);
   const [branchLoadError, setBranchLoadError] = useState("");
   const [branchRetry, setBranchRetry] = useState(0);
   const [selectedBranch, setSelectedBranch] = useState(user.role === "ADMIN" ? user.branch ?? "" : "");
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
-  const canRequestScans = user.role === "ADMIN" || user.role === "SUPER_ADMIN";
-  const canChooseExportBranch = user.role === "SUPER_ADMIN";
-  const canChooseDeviceBranch = user.role === "SUPER_ADMIN";
+  const canRequestScans = canScan;
+  const canChooseExportBranch = canChooseAnyBranch;
+  const canChooseDeviceBranch = canChooseAnyBranch;
   const branchOptions: CentralizedSelectOption[] = branches.map(({ name }) => ({ value: name, label: name }));
   const normalizedSoftwareName = softwareName.trim().toLocaleLowerCase();
   const filtersKey = JSON.stringify([softwareName, computerName, selectedBranch]);
@@ -183,17 +200,19 @@ export function DeviceList({ user }: DeviceListProps) {
   }, [branchRetry, canChooseExportBranch, isEnglish]);
 
   const exportByBranch = async () => {
+    if (!canExport) return;
     setExporting(true);
     setExportError("");
     try {
-      const { data } = await inventoryApi.exportDevices(
-        selectedBranch || undefined,
+      const { data } = await inventoryApi.exportHardwareInventory({
+        branch: selectedBranch || undefined,
         softwareName,
         computerName,
-      );
-      exportDevicesCsv(data);
+        lang: isEnglish ? "en" : "ar",
+      });
+      downloadHardwareInventoryXlsx(data);
     } catch {
-      setExportError(t("تعذر تصدير الأجهزة. تحقق من صلاحيات الفرع واتصال الخادم.", "Unable to export devices. Check branch permissions and your server connection."));
+      setExportError(t("تعذر تصدير تقرير جرد العتاد. تحقق من صلاحيات الفرع واتصال الخادم.", "Unable to export the hardware inventory report. Check branch permissions and your server connection."));
     } finally {
       setExporting(false);
     }
@@ -296,11 +315,11 @@ export function DeviceList({ user }: DeviceListProps) {
             <span className="mt-1 block rounded border bg-slate-50 px-3 py-2">{user.branch ?? t("لم يتم تعيين فرع", "No branch assigned")}</span>
           )}
         </div>
-        <button onClick={() => void exportByBranch()} disabled={exporting || (user.role === "ADMIN" && !user.branch)} className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2 text-white hover:bg-emerald-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">
+        <button onClick={() => void exportByBranch()} disabled={!canExport || exporting || (user.role === "ADMIN" && !user.branch)} className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2 text-white hover:bg-emerald-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">
           <Download className="h-4 w-4" />
-          {exporting ? t("جارٍ التصدير...", "Exporting...") : t("تصدير CSV لبرنامج Excel", "Export CSV for Excel")}
+          {exporting ? t("جارٍ تصدير Excel...", "Exporting Excel...") : t("تصدير Excel (XLSX)", "Export Excel (XLSX)")}
         </button>
-        <p className="w-full text-xs text-slate-500">{t("التصدير يحتوي المواصفات والرام والتخزين والشاشات المرتبطة فقط، دون قائمة البرامج.", "The export includes specifications, memory, storage, and connected displays, but not the software list.")}</p>
+        <p className="w-full text-xs text-slate-500">{t("تقرير Excel يتضمن اسم الجهاز والشاشة وSSD وHDD وRAM واللوحة الأم والمعالج، مع سعات الأقراص الفيزيائية فقط.", "The Excel report includes device name, screen, SSD, HDD, RAM, motherboard, and processor, using physical disk capacities only.")}</p>
       </section>
 
       <div className="flex flex-col items-stretch gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:flex-wrap sm:items-end sm:p-5">
@@ -407,7 +426,7 @@ export function DeviceList({ user }: DeviceListProps) {
               <tr key={device.id} className="border-b transition-colors hover:bg-slate-50">
                 <td className="px-6 py-4 font-medium">{device.computerName}</td>
                 <td className="px-6 py-4 font-mono text-sm" dir="ltr">
-                  {(device.ipAddresses ?? []).join(", ") || "—"}
+                  {ipv4AddressesForDisplay(device.ipAddresses).join(", ") || "—"}
                 </td>
                 <td className="px-6 py-4 text-sm">
                   {device.formFactor === "LAPTOP"
@@ -426,6 +445,16 @@ export function DeviceList({ user }: DeviceListProps) {
                       <span className="block font-medium">{device.owner.fullName}</span>
                       <span className="block text-xs text-slate-600" dir="ltr">{device.owner.username}</span>
                     </>
+                  ) : device.linkedAsset?.employee?.name ? (
+                    <div>
+                      <span className="block font-medium">{device.linkedAsset.employee.name}</span>
+                      <span className="block text-xs text-slate-600">
+                        {t("من سجل الأصول", "From the asset register")}
+                        {device.linkedAsset.employee.email && (
+                          <span dir="ltr" className="ms-1">({device.linkedAsset.employee.email})</span>
+                        )}
+                      </span>
+                    </div>
                   ) : <span className="text-slate-500">{t("غير مسند", "Unassigned")}</span>}
                 </td>
                 <td className="px-6 py-4 text-sm">
@@ -455,28 +484,19 @@ export function DeviceList({ user }: DeviceListProps) {
                       {t("عرض", "View")}
                       <ChevronRight className="w-4 h-4" />
                     </button>
-                    <details className="relative">
-                      <summary
-                        aria-label={t(`إجراءات ${device.computerName}`, `Actions for ${device.computerName}`)}
-                        className="flex h-9 w-9 cursor-pointer list-none items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600 [&::-webkit-details-marker]:hidden"
-                      >
-                        <MoreHorizontal className="h-5 w-5" aria-hidden="true" />
-                      </summary>
-                      <div className="absolute end-0 z-10 mt-1 min-w-36 rounded-lg border border-slate-200 bg-white p-1 text-start shadow-lg">
-                        <button
-                          type="button"
-                          onClick={(event) => {
-                            event.currentTarget.closest("details")?.removeAttribute("open");
-                            void deleteDevice(device);
-                          }}
-                          disabled={deletingId === device.id}
-                          className="flex w-full items-center gap-2 rounded px-3 py-2 text-sm text-red-800 hover:bg-red-50 disabled:opacity-50"
-                        >
-                          <Trash2 className="h-4 w-4" aria-hidden="true" />
-                          {deletingId === device.id ? t("جارٍ الحذف...", "Deleting...") : t("حذف", "Delete")}
-                        </button>
-                      </div>
-                    </details>
+                    {canDelete && (
+                      <DeviceRowActions
+                        open={openActionMenuId === device.id}
+                        onOpenChange={(menuOpen) => setOpenActionMenuId(menuOpen ? device.id : null)}
+                        onDelete={() => void deleteDevice(device)}
+                        deleting={deletingId === device.id}
+                        labels={{
+                          actions: t(`إجراءات ${device.computerName}`, `Actions for ${device.computerName}`),
+                          deleteLabel: t("حذف", "Delete"),
+                          deletingLabel: t("جارٍ الحذف...", "Deleting..."),
+                        }}
+                      />
+                    )}
                   </div>
                 </td>
               </tr>

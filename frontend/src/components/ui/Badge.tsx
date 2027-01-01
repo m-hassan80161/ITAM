@@ -6,8 +6,6 @@ type BadgeKind = "status" | "priority" | "category" | "neutral";
 const statusColors: Record<string, string> = {
   OPEN: "bg-blue-100 text-blue-900",
   IN_PROGRESS: "bg-amber-100 text-amber-950",
-  WAITING_USER: "bg-purple-100 text-purple-950",
-  RESOLVED: "bg-green-100 text-green-900",
   CLOSED: "bg-slate-100 text-slate-800",
 };
 

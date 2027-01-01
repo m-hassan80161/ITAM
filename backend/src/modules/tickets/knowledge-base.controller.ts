@@ -21,6 +21,7 @@ import { CreateKnowledgeArticleDto } from "./dto/create-knowledge-article.dto";
 import { UpdateKnowledgeArticleDto } from "./dto/update-knowledge-article.dto";
 import { KnowledgeQueryDto } from "./dto/knowledge-query.dto";
 import { KnowledgeBaseService } from "./knowledge-base.service";
+import { Permissions } from "../permissions/permissions.decorator";
 
 interface AuthenticatedRequest extends Request {
   user?: AuthenticatedUser;
@@ -39,11 +40,13 @@ const acceptedMimeTypes = [
 export class KnowledgeBaseController {
   constructor(private readonly knowledgeBaseService: KnowledgeBaseService) {}
 
+  @Permissions("knowledge.view")
   @Get()
   list(@Req() request: AuthenticatedRequest, @Query() query: KnowledgeQueryDto) {
     return this.knowledgeBaseService.list(this.requireUser(request), query.q);
   }
 
+  @Permissions("knowledge.create")
   @Post()
   create(
     @Req() request: AuthenticatedRequest,
@@ -52,6 +55,7 @@ export class KnowledgeBaseController {
     return this.knowledgeBaseService.create(this.requireUser(request), dto);
   }
 
+  @Permissions("knowledge.edit")
   @Patch(":id")
   update(
     @Req() request: AuthenticatedRequest,
@@ -61,11 +65,13 @@ export class KnowledgeBaseController {
     return this.knowledgeBaseService.update(this.requireUser(request), id, dto);
   }
 
+  @Permissions("knowledge.delete")
   @Delete(":id")
   delete(@Req() request: AuthenticatedRequest, @Param("id") id: string) {
     return this.knowledgeBaseService.delete(this.requireUser(request), id);
   }
 
+  @Permissions("knowledge.edit")
   @Post(":id/attachments")
   @UseInterceptors(
     FileInterceptor("file", {
@@ -89,6 +95,7 @@ export class KnowledgeBaseController {
     return this.knowledgeBaseService.addAttachment(this.requireUser(request), id, file);
   }
 
+  @Permissions("knowledge.view")
   @Get(":id/attachments/:attachmentId")
   getAttachment(
     @Req() request: AuthenticatedRequest,

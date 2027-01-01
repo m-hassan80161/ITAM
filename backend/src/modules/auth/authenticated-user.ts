@@ -9,4 +9,5 @@ export interface AuthenticatedUser {
   role: UserRole;
   branch: string | null;
   managedBranches: string[];
+  permissions: string[];
 }

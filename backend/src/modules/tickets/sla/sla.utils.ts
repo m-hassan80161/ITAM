@@ -1,5 +1,6 @@
 import { TicketStatus } from "@prisma/client";
 
+// RESOLVED is a legacy alias of CLOSED kept for historical rows.
 const TERMINAL: TicketStatus[] = [TicketStatus.RESOLVED, TicketStatus.CLOSED];
 const MINUTE_MS = 60_000;
 

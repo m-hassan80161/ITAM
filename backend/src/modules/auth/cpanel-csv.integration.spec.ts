@@ -19,7 +19,7 @@ describeDatabase("cPanel CSV import with PostgreSQL", () => {
     const absent = `${id}@three.example`;
     const actor: AuthenticatedUser = {
       id: "admin", username: "admin", fullName: "Admin", phone: null, department: null,
-      role: UserRole.ADMIN, branch: null, managedBranches: [],
+      role: UserRole.ADMIN, branch: null, managedBranches: [], permissions: [],
     };
     const rollback = new Error("rollback test transaction");
     try {

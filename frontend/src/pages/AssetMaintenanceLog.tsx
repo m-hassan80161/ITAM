@@ -7,6 +7,7 @@ import { Pagination } from "../components/ui/Pagination";
 import { CentralizedSelect, CentralizedSelectOption } from "../components/ui/CentralizedSelect";
 import { usePagination } from "../hooks/usePagination";
 import { useLanguage } from "../lib/locale";
+import { usePermissions } from "../lib/permissions";
 import { MaintenanceDatePreset, maintenanceDateRange } from "../lib/maintenanceDateRanges";
 
 const DATE_PRESETS: Array<[MaintenanceDatePreset, string, string]> = [
@@ -19,6 +20,7 @@ const DATE_PRESETS: Array<[MaintenanceDatePreset, string, string]> = [
 
 export function AssetMaintenanceLog() {
   const { isEnglish } = useLanguage();
+  const { hasPermission } = usePermissions();
   const t = (ar: string, en: string) => isEnglish ? en : ar;
   const [params, setParams] = useSearchParams();
   const [records, setRecords] = useState<AssetMaintenanceLogRecord[]>([]);
@@ -189,8 +191,9 @@ export function AssetMaintenanceLog() {
         description={t("استعرض عمليات الصيانة وتكاليفها، وابحث وصدّر النتائج حسب المرشحات.", "Review maintenance operations and costs, then search and export the filtered results.")}
         actions={
           <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={() => void exportCsv()} disabled={exporting || pendingSearch}
-              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-indigo-700 px-4 py-2 font-medium text-white hover:bg-indigo-800 disabled:opacity-60">
+            <button type="button" onClick={() => void exportCsv()} disabled={!hasPermission("maintenance.export") || exporting || pendingSearch}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-indigo-700 px-4 py-2 font-medium text-white hover:bg-indigo-800 disabled:opacity-60"
+            >
               <Download className="h-4 w-4" aria-hidden />
               {exporting ? t("جارٍ تجهيز التصدير...", "Preparing export...") : t("تصدير النتائج", "Export results")}
             </button>

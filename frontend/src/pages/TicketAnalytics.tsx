@@ -13,6 +13,7 @@ import {
   ticketStatusLabelsEnglish,
 } from "../lib/labels";
 import { useLanguage } from "../lib/locale";
+import { usePermissions } from "../lib/permissions";
 import { EmptyState, ErrorState, PageHeader, Skeleton } from "../components/Ui";
 import { Pagination } from "../components/ui/Pagination";
 import { Bars, ChartCard, Donut } from "../components/analytics/Charts";
@@ -24,6 +25,7 @@ const FILTER_KEYS = ["from", "to", "status", "priority", "category", "branch", "
 
 export function TicketAnalytics({ user }: { user: AppUser }) {
   const { isEnglish } = useLanguage();
+  const { hasPermission } = usePermissions();
   const t = (ar: string, en: string) => isEnglish ? en : ar;
   const statusLabels = isEnglish ? ticketStatusLabelsEnglish : ticketStatusLabels;
   const priorityLabels = isEnglish ? ticketPriorityLabelsEnglish : ticketPriorityLabels;
@@ -72,7 +74,7 @@ export function TicketAnalytics({ user }: { user: AppUser }) {
       .finally(() => {
         if (active) setBranchesLoading(false);
       });
-    if (user.role === "MANAGER" || user.role === "SUPER_ADMIN") {
+    if (hasPermission("users.manage_branches")) {
       authApi.admins()
         .then(({ data }) => setTechnicians(data.map(({ id, fullName }) => ({ id, fullName }))))
         .catch(() => undefined);
@@ -122,7 +124,7 @@ export function TicketAnalytics({ user }: { user: AppUser }) {
     [t("إجمالي التذاكر", "Total tickets"), summary.kpis.total, "text-slate-900"],
     [t("مفتوحة", "Open"), summary.kpis.open, "text-blue-700"],
     [t("قيد المعالجة", "In progress"), summary.kpis.inProgress, "text-amber-700"],
-    [t("تم الحل / مغلقة", "Resolved / closed"), summary.kpis.resolved + summary.kpis.closed, "text-green-700"],
+    [t("مغلقة", "Closed"), summary.kpis.closed, "text-green-700"],
     [t("متأخرة", "Overdue"), summary.kpis.overdue, "text-red-700"],
     [t("أُعيد فتحها", "Reopened"), summary.kpis.reopened, "text-purple-700"],
   ] as Array<[string, number, string]> : [];
@@ -209,7 +211,7 @@ export function TicketAnalytics({ user }: { user: AppUser }) {
       </section>
 
       {selectedLoading && <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/30"><Skeleton className="h-24 w-48" /></div>}
-      {selected && <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/40 p-4" onClick={(e)=>{if(e.target===e.currentTarget)setSelected(null)}}><div className="mx-auto max-w-4xl rounded-xl bg-white p-4"><div className="mb-3 flex justify-end"><button onClick={()=>setSelected(null)} className="rounded-lg border px-3 py-2">{t("إغلاق", "Close")}</button></div><TicketDetails ticket={selected} /></div></div>}
+      {selected && <div className="ticket-analytics-backdrop fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-slate-950/65 p-4 backdrop-blur-sm" onClick={(e)=>{if(e.target===e.currentTarget)setSelected(null)}}><div role="dialog" aria-modal="true" aria-label={t("تفاصيل التذكرة", "Ticket details")} className="ticket-analytics-dialog mx-auto max-h-[calc(100dvh-2rem)] w-full max-w-4xl overflow-y-auto rounded-2xl border border-white/80 bg-white p-4 shadow-2xl"><div className="mb-3 flex justify-end border-b border-slate-200 pb-3"><button onClick={()=>setSelected(null)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-slate-800 transition hover:border-indigo-200 hover:bg-indigo-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600">{t("إغلاق", "Close")}</button></div><TicketDetails ticket={selected} /></div></div>}
     </div>
   );
 }
