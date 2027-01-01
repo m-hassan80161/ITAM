@@ -15,6 +15,7 @@ import {
 } from "@nestjs/common";
 import { Request } from "express";
 import { ApiTags } from "@nestjs/swagger";
+import { UserRole } from "@prisma/client";
 import { InventoryService } from "./inventory.service";
 import { DeviceComponentDto } from "./dto/device-component.dto";
 import { AuthenticatedUser } from "../auth/authenticated-user";
@@ -30,6 +31,8 @@ interface AuthenticatedRequest extends Request {
 }
 
 @ApiTags("inventory")
+@UseGuards(RolesGuard)
+@Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
 @Controller("inventory")
 export class InventoryController {
   constructor(private readonly inventoryService: InventoryService) {}
@@ -261,6 +264,31 @@ export class InventoryController {
   }
 
   @Permissions("inventory.manage_components")
+  @Delete(":id/components/:componentId")
+  removeComponent(
+    @Param("id") id: string,
+    @Param("componentId") componentId: string,
+  ) {
+    return this.inventoryService.removeDeviceComponent(id, componentId);
+  }
+
+  @Post(":id/components")
+  addComponent(
+    @Param("id") id: string,
+    @Body() dto: DeviceComponentDto,
+  ) {
+    return this.inventoryService.addDeviceComponent(id, dto);
+  }
+
+  @Put(":id/components/:componentId")
+  updateComponent(
+    @Param("id") id: string,
+    @Param("componentId") componentId: string,
+    @Body() dto: DeviceComponentDto,
+  ) {
+    return this.inventoryService.updateDeviceComponent(id, componentId, dto);
+  }
+
   @Delete(":id/components/:componentId")
   removeComponent(
     @Param("id") id: string,

@@ -133,6 +133,10 @@ db-backups/
 *.rar
 *.backup
 
+!backend/prisma/migrations/
+!backend/prisma/migrations/*.sql
+!backend/prisma/migrations/**/*.sql
+
 # Testing
 coverage/
 .nyc_output/
