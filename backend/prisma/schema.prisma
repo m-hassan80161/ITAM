@@ -4,7 +4,7 @@
 // =========================================================
 
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
   previewFeatures = ["postgresqlExtensions"]
 }
 
@@ -19,37 +19,48 @@ datasource db {
 // ---------------------------------------------------------
 
 model Device {
-  id           String            @id @default(uuid())
-  barcodeNumber Int              @unique @default(autoincrement())
-  computerName String            @unique
+  id                   String            @id @default(uuid())
+  barcodeNumber        Int               @unique @default(autoincrement())
+  computerName         String            @unique
   computerManufacturer String?
-  computerModel String?
+  computerModel        String?
   computerSerialNumber String?
-  loggedInUser String?
-  osName       String?
-  osVersion    String?
-  osBuild      String?
-  domain       String?
-  ipAddresses  String[]          @default([])
-  formFactor   DeviceFormFactor?
-  ownerId      String?
-  owner        AdminAccount?     @relation("DeviceOwner", fields: [ownerId], references: [id], onDelete: SetNull)
-  linkedAssetId String?          @unique
-  linkedAsset  TrackedAsset?     @relation("DeviceLinkedAsset", fields: [linkedAssetId], references: [id], onDelete: SetNull)
-  assignedEmail String?
-  lastSeenAt   DateTime          @default(now())
-  createdAt    DateTime          @default(now())
-  updatedAt    DateTime          @updatedAt
+  loggedInUser         String?
+  osName               String?
+  osVersion            String?
+  osBuild              String?
+  domain               String?
+  ipAddresses          String[]          @default([])
+  formFactor           DeviceFormFactor?
+  ownerId              String?
+  owner                AdminAccount?     @relation("DeviceOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  linkedAssetId        String?           @unique
+  linkedAsset          TrackedAsset?     @relation("DeviceLinkedAsset", fields: [linkedAssetId], references: [id], onDelete: SetNull)
+  assignedEmail        String?
+  /// COMPLETE | PARTIAL | FAILED — completeness of the last storage collection
+  /// reported by the Agent. NULL = never reported (Agent older than this field).
+  storageCollectionStatus String?
+  storageCollectionAt     DateTime?
+  /// Machine-readable reasons why a storage collection was partial/failed.
+  storageCollectionIssues String[]          @default([])
+  lastSeenAt           DateTime          @default(now())
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
 
   cpu              CpuInfo?
   motherboard      MotherboardInfo?
   ramModules       RamModule[]
   disks            DiskDrive[]
+  storageVolumes   StorageVolume[]
   software         InstalledSoftware[]
   gitConfig        GitConfig?
   complianceAlerts ComplianceAlert[]
   components       DeviceComponent[]
   componentHistory DeviceComponentHistory[]
+  identities       DeviceIdentity[]
+  agents           WindowsAgent[]          @relation("AgentAssignedDevice")
+  softwarePolicyTargets    SoftwarePolicyTarget[]
+  softwarePolicyExemptions SoftwarePolicyExemption[]
 
   @@index([computerName])
   @@index([computerSerialNumber])
@@ -82,6 +93,31 @@ model WindowsAgent {
   computerName        String
   primaryMac          String?
   macAddresses        String[]                    @default([])
+  biosSerial          String?
+  deviceId            String?
+  device              Device?                     @relation("AgentAssignedDevice", fields: [deviceId], references: [id], onDelete: SetNull)
+  identityStatus      AgentIdentityStatus         @default(ACTIVE)
+  identityConflictReason String?
+  identityProofAt     DateTime?
+  enrollmentMethod    AgentEnrollmentMethod       @default(LEGACY)
+  /// @deprecated Historical only. Enrollment tokens were removed by the
+  /// automatic-enrollment redesign; this column is kept so existing enrollment
+  /// history is not destroyed. Nothing reads or writes it any more.
+  enrollmentTokenId   String?
+  credentialRevokedAt DateTime?
+  credentialRotatedAt DateTime?
+  /// Two-phase credential rotation window. An administrator opens the window;
+  /// the Agent then generates a new secret locally and proves possession of its
+  /// current credential while submitting only the SHA-256 hash of the new one.
+  credentialRotationRequestedAt DateTime?
+  credentialRotationExpiresAt   DateTime?
+  /// Administrator-requested "check for updates now" heartbeat directive.
+  updateCheckRequestedAt DateTime?
+  /// Per-Agent rollout pause (deployment-ring style control).
+  updatePaused        Boolean                     @default(false)
+  /// Server-address migration without reinstalling the Agent.
+  pendingServerUrl    String?
+  pendingServerUrlSetAt DateTime?
   ipAddresses         String[]                    @default([])
   loggedInUser        String?
   domain              String?
@@ -109,6 +145,79 @@ model WindowsAgent {
 
   @@index([lastSeenAt])
   @@index([primaryMac])
+  @@index([deviceId])
+  @@index([identityStatus])
+  @@index([enrollmentTokenId])
+}
+
+enum AgentIdentityStatus {
+  ACTIVE
+  PENDING_IDENTITY_RESOLUTION
+}
+
+enum AgentEnrollmentMethod {
+  LEGACY
+  TOKEN
+  AUTOMATIC
+}
+
+/// Singleton (`id = "global"`) switch that lets administrators stop accepting
+/// new automatic Agent enrollments without redeploying the backend.
+model WindowsAgentEnrollmentPolicy {
+  id                         String   @id
+  automaticEnrollmentEnabled Boolean  @default(true)
+  updatedById                String?
+  createdAt                  DateTime @default(now())
+  updatedAt                  DateTime @updatedAt
+}
+
+enum DeviceIdentityType {
+  BIOS_SERIAL
+  MAC
+}
+
+enum DeviceIdentityStatus {
+  ACTIVE
+  REPLACED
+}
+
+model DeviceIdentity {
+  id              String               @id @default(uuid())
+  deviceId        String
+  device          Device               @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  identifierType  DeviceIdentityType
+  normalizedValue String
+  isPrimary       Boolean              @default(false)
+  firstSeenAt     DateTime             @default(now())
+  lastSeenAt      DateTime             @default(now())
+  status          DeviceIdentityStatus @default(ACTIVE)
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+
+  @@index([deviceId, identifierType])
+  @@index([identifierType, normalizedValue, status])
+  @@index([normalizedValue])
+}
+
+/// Immutable administrative audit record for manual device identity resolution.
+/// Intentionally stores scalar ids (no cascading relations) so history is preserved
+/// even if an agent or device is later removed.
+model DeviceIdentityResolution {
+  id                  String   @id @default(uuid())
+  adminId             String
+  pendingAgentId      String
+  selectedDeviceId    String
+  trackedAssetId      String?
+  previousAgentIds    String[] @default([])
+  hardwareIdentifiers Json
+  reason              String
+  resolutionResult    String   @default("LINKED")
+  resolvedAt          DateTime @default(now())
+
+  @@index([pendingAgentId])
+  @@index([selectedDeviceId])
+  @@index([adminId])
+  @@index([resolvedAt])
 }
 
 model WindowsAgentConfigurationPassword {
@@ -120,17 +229,31 @@ model WindowsAgentConfigurationPassword {
   updatedAt    DateTime @updatedAt
 }
 
+/// @deprecated Historical enrollment-token audit rows.
+///
+/// Automatic enrollment no longer issues, stores or validates enrollment
+/// tokens, so nothing in the backend reads or writes this table any more.
+/// It is intentionally retained: dropping it would destroy existing enrollment
+/// history and could not be undone. A future, separately approved cleanup
+/// migration may archive or drop it after the history has been exported.
 model WindowsAgentEnrollment {
-  id          String    @id @default(uuid())
-  tokenHash   String    @unique
-  expiresAt   DateTime
-  consumedAt  DateTime?
-  maxUses     Int       @default(1)
-  useCount    Int       @default(0)
-  createdById String
-  createdAt   DateTime  @default(now())
+  id            String    @id @default(uuid())
+  tokenHash     String    @unique
+  label         String?
+  expiresAt     DateTime
+  consumedAt    DateTime?
+  revokedAt     DateTime?
+  revokedById   String?
+  usedByAgentId String?
+  deviceId      String?
+  maxUses       Int       @default(1)
+  useCount      Int       @default(0)
+  createdById   String
+  createdAt     DateTime  @default(now())
 
   @@index([expiresAt, consumedAt])
+  @@index([deviceId])
+  @@index([revokedAt])
 }
 
 model WindowsAgentRelease {
@@ -150,11 +273,11 @@ model WindowsAgentRelease {
 }
 
 model WindowsAgentReleaseTarget {
-  releaseId String
-  agentId   String
+  releaseId  String
+  agentId    String
   approvedAt DateTime?
-  release   WindowsAgentRelease @relation(fields: [releaseId], references: [id], onDelete: Cascade)
-  agent     WindowsAgent        @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  release    WindowsAgentRelease @relation(fields: [releaseId], references: [id], onDelete: Cascade)
+  agent      WindowsAgent        @relation(fields: [agentId], references: [id], onDelete: Cascade)
 
   @@id([releaseId, agentId])
   @@index([agentId])
@@ -206,22 +329,81 @@ model AdminAccount {
   sessions                 AdminSession[]
   cpanelAccount            CpanelAccount?
   ticketsCreated           Ticket[]                @relation("TicketRequester")
+  ticketsCreatedByAdmin    Ticket[]                @relation("TicketCreator")
   ticketsAssigned          Ticket[]                @relation("TicketAssignedAdmin")
+  ticketsAssignedByAdmin   Ticket[]                @relation("TicketAssigner")
   ticketsResolved          Ticket[]                @relation("TicketResolvedAdmin")
   ticketsManaged           Ticket[]                @relation("TicketManager")
+  notifications            Notification[]          @relation("NotificationRecipient")
   ticketComments           TicketComment[]
   knowledgeArticles        KnowledgeArticle[]      @relation("KnowledgeArticleAuthor")
   transferRequestsSent     TicketTransferRequest[] @relation("TicketTransferRequester")
   transferRequestsReceived TicketTransferRequest[] @relation("TicketTransferRecipient")
-  ticketProgressUpdates    TicketProgressUpdate[] @relation("TicketProgressAuthor")
+  ticketProgressUpdates    TicketProgressUpdate[]  @relation("TicketProgressAuthor")
   trackedAssetsCreated     TrackedAsset[]          @relation("TrackedAssetCreator")
   ownedDevices             Device[]                @relation("DeviceOwner")
   assetLocationChanges     AssetLocationHistory[]  @relation("AssetLocationChanger")
   assetMaintenanceCreated  AssetMaintenance[]      @relation("AssetMaintenanceCreator")
+  rolePermissionsAssigned  RolePermission[]        @relation("RolePermissionAssigner")
+  permissionOverrides      UserPermissionOverride[] @relation("UserPermissionOverrideUser")
+  permissionOverridesGiven UserPermissionOverride[] @relation("UserPermissionOverrideAssigner")
 
   @@index([isActive, deleteAfter])
   @@index([role, isActive, fullName])
   @@index([role, branch, isActive, fullName])
+}
+
+model Permission {
+  id            String   @id @default(uuid())
+  key           String   @unique
+  module        String
+  action        String
+  labelAr       String
+  labelEn       String
+  descriptionAr String?
+  isSensitive   Boolean  @default(false)
+  sortOrder     Int      @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  rolePermissions RolePermission[]
+  userOverrides   UserPermissionOverride[]
+
+  @@index([module, sortOrder])
+}
+
+model RolePermission {
+  role         UserRole
+  permissionId String
+  permission   Permission    @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+  assignedById String?
+  assignedBy   AdminAccount? @relation("RolePermissionAssigner", fields: [assignedById], references: [id], onDelete: SetNull)
+  createdAt    DateTime      @default(now())
+
+  @@id([role, permissionId])
+  @@index([permissionId])
+  @@index([role])
+}
+
+enum UserPermissionOverrideEffect {
+  ALLOW
+  DENY
+}
+
+model UserPermissionOverride {
+  userId       String
+  user         AdminAccount                @relation("UserPermissionOverrideUser", fields: [userId], references: [id], onDelete: Cascade)
+  permissionId String
+  permission   Permission                  @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+  effect       UserPermissionOverrideEffect
+  assignedById String?
+  assignedBy   AdminAccount?               @relation("UserPermissionOverrideAssigner", fields: [assignedById], references: [id], onDelete: SetNull)
+  createdAt    DateTime                    @default(now())
+  updatedAt    DateTime                    @updatedAt
+
+  @@id([userId, permissionId])
+  @@index([permissionId, effect])
+  @@index([userId, effect])
 }
 
 enum AuthProvider {
@@ -491,29 +673,29 @@ model AssetMaintenance {
 }
 
 model MaintenanceCatalogItem {
-  id            String                 @id @default(uuid())
-  name          String
-  normalizedName String                @unique
-  unitPrice     Decimal                @default(0) @db.Decimal(12, 2)
-  isActive      Boolean                @default(true)
-  createdAt     DateTime               @default(now())
-  updatedAt     DateTime               @default(now()) @updatedAt
+  id               String                 @id @default(uuid())
+  name             String
+  normalizedName   String                 @unique
+  unitPrice        Decimal                @default(0) @db.Decimal(12, 2)
+  isActive         Boolean                @default(true)
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @default(now()) @updatedAt
   maintenanceItems AssetMaintenanceItem[]
 
   @@index([isActive, name, id])
 }
 
 model AssetMaintenanceItem {
-  id             String                @id @default(uuid())
-  maintenanceId  String
-  maintenance    AssetMaintenance      @relation(fields: [maintenanceId], references: [id], onDelete: Cascade)
-  catalogItemId  String?
-  catalogItem    MaintenanceCatalogItem? @relation(fields: [catalogItemId], references: [id], onDelete: SetNull)
-  itemName       String
-  quantity       Decimal               @db.Decimal(12, 3)
-  unitPrice      Decimal               @db.Decimal(12, 2)
-  totalPrice     Decimal               @db.Decimal(14, 2)
-  createdAt      DateTime              @default(now())
+  id            String                  @id @default(uuid())
+  maintenanceId String
+  maintenance   AssetMaintenance        @relation(fields: [maintenanceId], references: [id], onDelete: Cascade)
+  catalogItemId String?
+  catalogItem   MaintenanceCatalogItem? @relation(fields: [catalogItemId], references: [id], onDelete: SetNull)
+  itemName      String
+  quantity      Decimal                 @db.Decimal(12, 3)
+  unitPrice     Decimal                 @db.Decimal(12, 2)
+  totalPrice    Decimal                 @db.Decimal(14, 2)
+  createdAt     DateTime                @default(now())
 
   @@index([maintenanceId, id])
   @@index([catalogItemId])
@@ -577,16 +759,68 @@ enum DeviceFormFactor {
   UNKNOWN
 }
 
+/// Physical disk reported by the Windows Agent.
+///
+/// "type" is the storage technology only (HDD / SSD / UNKNOWN). The legacy
+/// "NVME" enum value is retained for old rows and old Agents but is no longer
+/// produced: NVMe is a protocol, stored in "storageInterface" since 2027-01-01.
+/// "totalSpaceGb"/"freeSpaceGb" are the legacy binary gibibytes (bytes / 1024^3)
+/// view reported by the Windows operating system; "physicalCapacityBytes" is the
+/// manufacturer-rated physical capacity in bytes and is only set when the
+/// capacity was confirmed from the physical device itself ("capacitySource").
 model DiskDrive {
-  id           String   @id @default(uuid())
-  deviceId     String
-  device       Device   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
-  type         DiskType @default(UNKNOWN)
-  serialNumber String?
-  totalSpaceGb Float
-  freeSpaceGb  Float
+  id                    String   @id @default(uuid())
+  deviceId              String
+  device                Device   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  type                  DiskType @default(UNKNOWN)
+  serialNumber          String?
+  totalSpaceGb          Float
+  /// NULL = the free space of this disk is unknown (never stored as 0).
+  freeSpaceGb           Float?
+  physicalCapacityBytes Float?
+  /// PHYSICAL_DEVICE | OS_DISK | UNKNOWN — where physicalCapacityBytes came from.
+  capacitySource        String?
+  /// ASSOCIATED | UNASSOCIATED — whether this row corresponds to an OS disk.
+  associationStatus     String?
+  model                 String?
+  manufacturer          String?
+  firmwareRevision      String?
+  /// SATA | NVME | SAS | USB | SCSI | OTHER | UNKNOWN (null = never reported)
+  storageInterface      String?
+  /// M.2 | 2.5_INCH | 3.5_INCH | PCIe_CARD | OTHER | UNKNOWN (null = never reported)
+  formFactor            String?
+  /// Windows physical disk number used to correlate partitions/volumes.
+  diskNumber            Int?
+  volumes               StorageVolume[]
 
   @@index([deviceId])
+}
+
+/// Logical volume / partition. Kept separate from `DiskDrive` because a physical
+/// disk can hold many volumes and a volume cannot always be mapped to one disk.
+model StorageVolume {
+  id                    String     @id @default(uuid())
+  deviceId              String
+  device                Device     @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  /// NULL when the volume could not be mapped to exactly one disk.
+  diskDriveId           String?
+  diskDrive             DiskDrive? @relation(fields: [diskDriveId], references: [id], onDelete: SetNull)
+  driveLetter           String?
+  volumeLabel           String?
+  fileSystem            String?
+  /// Fixed | Removable | Network | Unknown (Win32_LogicalDisk.DriveType)
+  driveType             String?
+  /// LINKED | UNASSOCIATED | AMBIGUOUS (null = legacy row)
+  associationStatus     String?
+  /// Disk numbers that claim this volume when it is shared/ambiguous.
+  associatedDiskNumbers Int[]      @default([])
+  capacityBytes         Float?
+  freeBytes             Float?
+  createdAt             DateTime   @default(now())
+  updatedAt             DateTime   @updatedAt
+
+  @@index([deviceId])
+  @@index([diskDriveId])
 }
 
 enum ComplianceStatus {
@@ -601,6 +835,10 @@ model InstalledSoftware {
   deviceId         String
   device           Device           @relation(fields: [deviceId], references: [id], onDelete: Cascade)
   name             String
+  /// Server-side normalized lookup key (lowercase, collapsed whitespace,
+  /// trademark symbols removed). Populated by the inventory ingest so software
+  /// policies can match exactly and through an index instead of scanning.
+  normalizedName   String           @default("")
   version          String
   publisher        String?
   installDate      DateTime?
@@ -614,19 +852,141 @@ model InstalledSoftware {
   @@index([deviceId])
   @@index([name])
   @@index([masterSoftwareId])
+  @@index([normalizedName])
 }
 
+/// Software Compliance catalog entry. This is the pre-existing master software
+/// list extended into a policy (approved version, criticality, scope, matching
+/// aliases, history and exemptions). No second software inventory is created.
 model MasterSoftware {
-  id                 String              @id @default(uuid())
-  name               String              @unique
-  minRequiredVersion String
-  isMandatory        Boolean             @default(false)
+  id                 String                        @id @default(uuid())
+  name               String                        @unique
+  /// Optional minimum acceptable version. An empty string means "no minimum
+  /// requirement". Kept from the original model and reused by the compliance
+  /// feature instead of adding a duplicate column.
+  minRequiredVersion String                        @default("")
+  isMandatory        Boolean                       @default(false)
   description        String?
-  createdAt          DateTime            @default(now())
-  updatedAt          DateTime            @updatedAt
+  publisher          String?
+  category           String?
+  /// Version required by the policy, evaluated with `comparisonMode`.
+  approvedVersion    String?
+  comparisonMode     SoftwareVersionComparisonMode @default(MINIMUM_VERSION)
+  criticality        SoftwareCriticality           @default(MEDIUM)
+  scopeMode          SoftwareScopeMode             @default(ALL_DEVICES)
+  isActive           Boolean                       @default(true)
+  createdAt          DateTime                      @default(now())
+  updatedAt          DateTime                      @updatedAt
   installedSoftware  InstalledSoftware[]
+  aliases            SoftwarePolicyAlias[]
+  targets            SoftwarePolicyTarget[]
+  history            SoftwarePolicyHistory[]
+  exemptions         SoftwarePolicyExemption[]
 
   @@index([name])
+  @@index([isActive, category])
+}
+
+enum SoftwareVersionComparisonMode {
+  EXACT_VERSION
+  MINIMUM_VERSION
+}
+
+enum SoftwareCriticality {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum SoftwareScopeMode {
+  ALL_DEVICES
+  SELECTED
+}
+
+enum SoftwareScopeTargetType {
+  BRANCH
+  DEVICE
+}
+
+enum SoftwarePolicyChangeAction {
+  CREATED
+  UPDATED
+  VERSION_CHANGED
+  ENABLED
+  DISABLED
+  SCOPE_CHANGED
+  ALIASES_CHANGED
+  EXEMPTION_ADDED
+  EXEMPTION_REMOVED
+}
+
+/// Additional names reported by the Windows Agent for the same product.
+/// Matching is exact on `normalizedName`; an optional publisher narrows the
+/// match so similar product names are never treated as identical.
+model SoftwarePolicyAlias {
+  id                  String         @id @default(uuid())
+  policyId            String
+  policy              MasterSoftware @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  name                String
+  normalizedName      String
+  publisher           String?
+  normalizedPublisher String?
+  createdAt           DateTime       @default(now())
+
+  @@unique([policyId, normalizedName, normalizedPublisher])
+  @@index([normalizedName])
+}
+
+/// Target scope entry for a policy with `scopeMode = SELECTED`.
+/// `targetKey` is a deterministic `TYPE:value` string so the uniqueness
+/// constraint also covers NULL columns in PostgreSQL.
+model SoftwarePolicyTarget {
+  id         String                  @id @default(uuid())
+  policyId   String
+  policy     MasterSoftware          @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  targetType SoftwareScopeTargetType
+  targetKey  String
+  branchName String?
+  deviceId   String?
+  device     Device?                 @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  createdAt  DateTime                @default(now())
+
+  @@unique([policyId, targetKey])
+  @@index([policyId])
+  @@index([deviceId])
+  @@index([branchName])
+}
+
+/// Explicit, approved exemption for one device and one policy.
+model SoftwarePolicyExemption {
+  id          String         @id @default(uuid())
+  policyId    String
+  policy      MasterSoftware @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  deviceId    String
+  device      Device         @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  reason      String
+  createdById String?
+  expiresAt   DateTime?
+  createdAt   DateTime       @default(now())
+
+  @@unique([policyId, deviceId])
+  @@index([deviceId])
+  @@index([policyId])
+}
+
+/// Immutable policy change history (who changed what, previous and new values).
+model SoftwarePolicyHistory {
+  id        String                      @id @default(uuid())
+  policyId  String
+  policy    MasterSoftware              @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  actorId   String?
+  action    SoftwarePolicyChangeAction
+  summary   String
+  changes   Json?
+  createdAt DateTime                    @default(now())
+
+  @@index([policyId, createdAt])
 }
 
 model ComplianceAlert {
@@ -747,10 +1107,14 @@ model Ticket {
   remoteSupportMethods  RemoteSupportType[]     @default([])
   vncId                 String?
   anydeskId             String?
+  createdById           String?
+  createdBy             AdminAccount?           @relation("TicketCreator", fields: [createdById], references: [id], onDelete: SetNull)
   assignedAdminId       String?
   assignedAdmin         AdminAccount?           @relation("TicketAssignedAdmin", fields: [assignedAdminId], references: [id], onDelete: SetNull)
   assignedAdminName     String?
   assignedAdminUsername String?
+  assignedById          String?
+  assignedBy            AdminAccount?           @relation("TicketAssigner", fields: [assignedById], references: [id], onDelete: SetNull)
   resolvedById          String?
   resolvedBy            AdminAccount?           @relation("TicketResolvedAdmin", fields: [resolvedById], references: [id], onDelete: SetNull)
   managerId             String?
@@ -759,8 +1123,13 @@ model Ticket {
   comments              TicketComment[]
   transferRequests      TicketTransferRequest[]
   progressUpdates       TicketProgressUpdate[]
+  assignmentHistory     TicketAssignmentHistory[]
+  notifications         Notification[]
   createdAt             DateTime                @default(now())
   updatedAt             DateTime                @updatedAt
+  affectedEmployeeId     String?
+  reportedBy             String?
+  reportedVia            String?
   resolvedAt            DateTime?
   assignedAt            DateTime?
   closedAt              DateTime?
@@ -780,7 +1149,9 @@ model Ticket {
   @@index([status, resolutionDueAt])
   @@index([firstRespondedAt])
   @@index([requesterId])
+  @@index([createdById])
   @@index([assignedAdminId])
+  @@index([assignedById])
   @@index([resolvedById])
   @@index([managerId])
   @@index([status])
@@ -791,7 +1162,9 @@ model Ticket {
 enum TicketTransferRequestStatus {
   PENDING
   APPROVED
+  ACCEPTED
   REJECTED
+  CANCELLED
 }
 
 model TicketTransferRequest {
@@ -813,6 +1186,73 @@ model TicketTransferRequest {
 
   @@index([ticketId, status])
   @@index([targetAdminId, status])
+}
+
+enum TicketAssignmentAction {
+  CLAIMED
+  ASSIGNED
+  TRANSFER_REQUESTED
+  TRANSFER_ACCEPTED
+  TRANSFER_REJECTED
+  TRANSFER_CANCELLED
+  REASSIGNED
+  TAKEOVER
+  STATUS_CHANGED
+  CLOSED
+  REOPENED
+}
+
+model TicketAssignmentHistory {
+  id                String                  @id @default(uuid())
+  ticketId          String
+  ticket            Ticket                  @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  action            TicketAssignmentAction
+  actorId           String?
+  actorName         String
+  previousOwnerId   String?
+  previousOwnerName String?
+  newOwnerId        String?
+  newOwnerName      String?
+  previousStatus    TicketStatus?
+  newStatus         TicketStatus?
+  reason            String?
+  createdAt         DateTime                @default(now())
+
+  @@index([ticketId, createdAt])
+  @@index([actorId])
+  @@index([previousOwnerId])
+  @@index([newOwnerId])
+}
+
+enum NotificationType {
+  TICKET_ASSIGNED
+  TRANSFER_REQUESTED
+  TRANSFER_ACCEPTED
+  TRANSFER_REJECTED
+  TRANSFER_CANCELLED
+  TICKET_REASSIGNED
+  TICKET_CLOSED
+  TICKET_REOPENED
+  TICKET_STATUS_CHANGED
+}
+
+model Notification {
+  id        String           @id @default(uuid())
+  userId    String
+  user      AdminAccount     @relation("NotificationRecipient", fields: [userId], references: [id], onDelete: Cascade)
+  ticketId  String?
+  ticket    Ticket?          @relation(fields: [ticketId], references: [id], onDelete: SetNull)
+  type      NotificationType
+  title     String
+  message   String
+  metadata  Json?
+  isRead    Boolean          @default(false)
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  @@index([userId, isRead, createdAt])
+  @@index([ticketId])
+  @@index([createdAt])
 }
 
 enum RemoteSupportType {
@@ -882,18 +1322,18 @@ model TicketProgressUpdate {
 }
 
 model KnowledgeArticle {
-  id          String                @id @default(uuid())
-  title       String
-  problem     String
-  solution    String
-  keywords    String                @default("")
-  authorId    String?
-  author      AdminAccount?         @relation("KnowledgeArticleAuthor", fields: [authorId], references: [id], onDelete: SetNull)
-  authorName  String
+  id               String                @id @default(uuid())
+  title            String
+  problem          String
+  solution         String
+  keywords         String                @default("")
+  authorId         String?
+  author           AdminAccount?         @relation("KnowledgeArticleAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+  authorName       String
   lastEditedByName String?
-  attachments KnowledgeAttachment[]
-  createdAt   DateTime              @default(now())
-  updatedAt   DateTime              @updatedAt
+  attachments      KnowledgeAttachment[]
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
 
   @@index([createdAt])
   @@index([authorId])

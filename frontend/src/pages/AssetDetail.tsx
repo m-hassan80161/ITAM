@@ -8,6 +8,7 @@ import { ConfirmDialog, EmptyState, ErrorState, Modal, PageHeader, Skeleton } fr
 import { Pagination } from "../components/ui/Pagination";
 import { usePagination } from "../hooks/usePagination";
 import { useLanguage } from "../lib/locale";
+import { usePermissions } from "../lib/permissions";
 import { ChevronDown, ChevronUp, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import { CpanelEmployeePicker } from "../components/CpanelEmployeePicker";
 import { RETIREMENT_REASONS, retirementReasonLabel } from "../lib/assetRetirement";
@@ -15,6 +16,7 @@ import { AssetRetirementReason } from "../lib/api";
 import { getAssetTypeName } from "../lib/assetTypeLabels";
 import { printAssetLabels } from "../lib/assetPrinting";
 import { CentralizedSelect, CentralizedSelectOption } from "../components/ui/CentralizedSelect";
+import { ipv4AddressesForDisplay } from "../lib/ipAddressDisplay";
 
 const ENGLISH_MESSAGES: Record<string, string> = {
   "رقم الجهاز غير موجود.": "Device ID is missing.",
@@ -105,7 +107,8 @@ type AssetAttachmentPreview = {
   mimeType: string;
 };
 
-export function AssetDetail({ user }: { user: AppUser }) {
+export function AssetDetail({ user: _user }: { user: AppUser }) {
+  const { hasPermission, isSuperAdmin } = usePermissions();
   const { isEnglish } = useLanguage();
   const t = (arabic: string, english: string) => isEnglish ? english : arabic;
   const { id } = useParams<{ id: string }>();
@@ -368,8 +371,8 @@ export function AssetDetail({ user }: { user: AppUser }) {
     }
   };
 
-  const canCreateCatalogValues = user.role === "ADMIN" || user.role === "SUPER_ADMIN";
-  const canCreateBranch = user.role === "SUPER_ADMIN";
+  const canCreateCatalogValues = hasPermission("lookups.manage");
+  const canCreateBranch = isSuperAdmin;
   const addDepartment = async (name: string) => {
     try {
       const { data } = await lookupsApi.create("DEPARTMENT", name);
@@ -722,7 +725,7 @@ export function AssetDetail({ user }: { user: AppUser }) {
               [t("المستخدم", "User"), asset.device.loggedInUser, true],
               [t("نظام التشغيل", "OS"), [asset.device.osName, asset.device.osVersion, asset.device.osBuild].filter(Boolean).join(" "), true],
               [t("النطاق", "Domain"), asset.device.domain, true],
-              [t("عنوان IP", "IP address"), asset.device.ipAddresses.join("، "), true],
+              [t("عنوان IP", "IP address"), ipv4AddressesForDisplay(asset.device.ipAddresses).join("، "), true],
               [t("نوع الجهاز", "Device type"), asset.device.formFactor === "LAPTOP" ? t("كمبيوتر محمول", "Laptop") : asset.device.formFactor === "PC" ? t("كمبيوتر", "Computer") : t("جهاز", "Device"), false],
               [t("الشركة المصنعة", "Manufacturer"), [asset.device.computerManufacturer, asset.device.computerModel].filter(Boolean).join(" "), true],
               [t("السيريال المُصنّع", "Manufacturer serial"), asset.device.computerSerialNumber, true],

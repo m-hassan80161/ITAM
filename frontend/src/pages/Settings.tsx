@@ -3,6 +3,7 @@ import { KeyRound, Save, UserRound, X } from "lucide-react";
 import { authApi, windowsAgentApi } from "../lib/api";
 import { ErrorState, PageHeader, Skeleton } from "../components/Ui";
 import { useLanguage } from "../lib/locale";
+import { usePermissions } from "../lib/permissions";
 
 const localize = (isEnglish: boolean, arabic: string, english: string) =>
   isEnglish ? english : arabic;
@@ -12,8 +13,10 @@ interface SettingsProps {
   onCredentialsChanged: () => void;
 }
 
-export function Settings({ isAdmin, onCredentialsChanged }: SettingsProps) {
+export function Settings({ isAdmin: _isAdmin, onCredentialsChanged }: SettingsProps) {
   const { isEnglish } = useLanguage();
+  const { hasPermission } = usePermissions();
+  const canManageAgentPassword = hasPermission("agents.config_password.manage");
   const isEnglishRef = useRef(isEnglish);
   isEnglishRef.current = isEnglish;
   const [username, setUsername] = useState("");
@@ -52,11 +55,11 @@ export function Settings({ isAdmin, onCredentialsChanged }: SettingsProps) {
   }, [loadRetry]);
 
   useEffect(() => {
-    if (!isAdmin) return;
+    if (!canManageAgentPassword) return;
     windowsAgentApi.configurationPasswordStatus()
       .then(({ data }) => setAgentPasswordConfigured(data.configured))
       .catch(() => setAgentPasswordError(localize(isEnglishRef.current, "تعذر تحميل حالة كلمة مرور إدارة Agent.", "Unable to load the Agent management password status.")));
-  }, [isAdmin]);
+  }, [canManageAgentPassword]);
 
   const saveAgentPassword = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -248,7 +251,7 @@ export function Settings({ isAdmin, onCredentialsChanged }: SettingsProps) {
         </button>
       </form>
 
-      {isAdmin && (
+      {canManageAgentPassword && (
         <section className="ui-card flex flex-wrap items-center justify-between gap-4 p-5 sm:p-6">
           <div className="flex min-w-0 items-center gap-3">
             <KeyRound className="h-5 w-5 text-slate-600" />
@@ -270,7 +273,7 @@ export function Settings({ isAdmin, onCredentialsChanged }: SettingsProps) {
         </section>
       )}
 
-      {isAdmin && agentPasswordModalOpen && (
+      {canManageAgentPassword && agentPasswordModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
           onMouseDown={(event) => {

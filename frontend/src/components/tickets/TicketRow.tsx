@@ -6,9 +6,8 @@ import { Badge } from "../ui/Badge";
 import { TicketDetails } from "./TicketDetails";
 
 function timingLabel(ticket: Ticket): string {
+  if (ticket.status === "CLOSED") return "مغلقة";
   if (!ticket.assignedAt && !ticket.assignedAdminId) return "بانتظار الاستلام";
-  if (ticket.status === "WAITING_USER") return "بانتظار الموظف";
-  if (ticket.status === "CLOSED" || ticket.status === "RESOLVED") return "مغلقة";
   return "قيد المعالجة";
 }
 

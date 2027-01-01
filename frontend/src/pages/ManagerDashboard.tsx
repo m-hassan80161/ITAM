@@ -9,6 +9,7 @@ import { ResizableTable } from "../components/ui/ResizableTable";
 import { TicketProgressPanel } from "../components/tickets/TicketProgressPanel";
 import { usePagination } from "../hooks/usePagination";
 import { useLanguage } from "../lib/locale";
+import { usePermissions } from "../lib/permissions";
 import { CentralizedSelect, CentralizedSelectOption } from "../components/ui/CentralizedSelect";
 
 const localize = (isEnglish: boolean, arabic: string, english: string) =>
@@ -42,7 +43,7 @@ const emptyStats: ManagerDashboardData = {
   monthlyTickets: [],
   admins: [],
 };
-const ticketStatuses: TicketStatus[] = ["OPEN", "IN_PROGRESS", "WAITING_USER"];
+const ticketStatuses: TicketStatus[] = ["OPEN", "IN_PROGRESS", "CLOSED"];
 const ticketCategories: TicketCategory[] = ["HARDWARE", "SOFTWARE", "NETWORK", "PRINTER", "OTHER"];
 const ticketPriorities: TicketPriority[] = ["LOW", "MEDIUM", "HIGH", "URGENT"];
 const ticketPriorityLabels: Record<TicketPriority, [string, string]> = {
@@ -61,15 +62,11 @@ const ticketCategoryLabels: Record<TicketCategory, [string, string]> = {
 const ticketStatusColors: Record<TicketStatus, string> = {
   OPEN: "bg-blue-100 text-blue-800",
   IN_PROGRESS: "bg-violet-100 text-violet-800",
-  WAITING_USER: "bg-amber-100 text-amber-900",
-  RESOLVED: "bg-emerald-100 text-emerald-800",
   CLOSED: "bg-slate-200 text-slate-700",
 };
 const ticketStatusLabels: Record<TicketStatus, [string, string]> = {
   OPEN: ["مفتوحة", "Open"],
   IN_PROGRESS: ["قيد المعالجة", "In Progress"],
-  WAITING_USER: ["بانتظار الموظف", "Waiting for Employee"],
-  RESOLVED: ["مغلقة", "Closed"],
   CLOSED: ["مغلقة", "Closed"],
 };
 const ticketPriorityColors: Record<TicketPriority, string> = {
@@ -119,10 +116,7 @@ function ticketTiming(ticket: Ticket, isEnglish: boolean) {
   const estimatedClosure = !ticket.closedAt && ticket.status === "CLOSED";
   const closedAt = ticket.closedAt ??
     (ticket.status === "CLOSED" ? ticket.resolvedAt ?? ticket.updatedAt : null);
-  const waitingSince = ticket.waitingUserStartedAt ??
-    (ticket.status === "WAITING_USER" ? ticket.updatedAt : null);
-  const waitingMs = ticket.waitingUserDurationMs +
-    (waitingSince ? Math.max(0, Date.now() - new Date(waitingSince).getTime()) : 0);
+  const waitingMs = ticket.waitingUserDurationMs;
   return {
     submittedToAssignment: assignedAt
       ? `${estimatedAssignment ? localize(isEnglish, "تقريبًا ", "Approx. ") : ""}${durationLabel(new Date(assignedAt).getTime() - new Date(ticket.createdAt).getTime(), isEnglish)}`
@@ -133,8 +127,8 @@ function ticketTiming(ticket: Ticket, isEnglish: boolean) {
           isEnglish,
         )}${closedAt ? "" : localize(isEnglish, " (مستمر)", " (ongoing)")}`
       : localize(isEnglish, "غير متاح قبل الاستلام", "Unavailable before assignment"),
-    waiting: waitingSince || ticket.waitingUserDurationMs > 0
-      ? `${durationLabel(waitingMs, isEnglish)}${ticket.status === "WAITING_USER" ? localize(isEnglish, " (مستمر)", " (ongoing)") : ""}`
+    waiting: ticket.waitingUserDurationMs > 0
+      ? durationLabel(waitingMs, isEnglish)
       : localize(isEnglish, "لا يوجد وقت انتظار مسجل", "No waiting time recorded"),
   };
 }
@@ -162,6 +156,8 @@ function dateTimeLocalValue(date: Date) {
 
 export function ManagerDashboard({ user }: ManagerDashboardProps) {
   const { isEnglish } = useLanguage();
+  const { hasPermission } = usePermissions();
+  const isLegacyBranchAdmin = user.role === "ADMIN";
   const isEnglishRef = useRef(isEnglish);
   isEnglishRef.current = isEnglish;
   const [stats, setStats] = useState(emptyStats);
@@ -214,7 +210,7 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
       ...(rangeFrom ? { from: new Date(rangeFrom).toISOString() } : {}),
       ...(rangeTo ? { to: new Date(rangeTo).toISOString() } : {}),
       closed: closedOnly,
-      ...(closedOnly && user.role === "MANAGER" ? { personalHistory: true } : {}),
+      ...(closedOnly && hasPermission("tickets.progress") ? { personalHistory: true } : {}),
       skip,
       take: ticketPagination.pageSize,
       sortBy: "ticketNumber",
@@ -305,6 +301,15 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
     }
   };
 
+  const cancelPending = async (requestId: string) => {
+    try {
+      await ticketsApi.cancelTransfer(requestId, localize(isEnglish, "أُلغي من قِبل المدير", "Cancelled by manager"));
+      await load();
+    } catch {
+      setError(localize(isEnglish, "تعذر إلغاء طلب النقل.", "Unable to cancel the transfer request."));
+    }
+  };
+
   return (
     <section className="flex min-w-0 flex-col gap-6">
       <PageHeader
@@ -356,8 +361,7 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
           [localize(isEnglish, "إجمالي التذاكر", "Total tickets"), stats.total],
           [localize(isEnglish, "مفتوحة", "Open"), stats.open],
           [localize(isEnglish, "قيد المعالجة", "In progress"), stats.inProgress],
-          [localize(isEnglish, "بانتظار الموظف", "Waiting for user"), stats.waitingUser],
-          [localize(isEnglish, "مغلقة", "Resolved / closed"), stats.closed],
+          [localize(isEnglish, "مغلقة", "Closed"), stats.closed],
           [localize(isEnglish, "المسؤولون النشطون", "Active administrators"), stats.adminCount],
         ].map(([label, value]) => (
           <div key={label} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -498,7 +502,7 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
                         cell = <div className="space-y-1 text-xs leading-5">
                           <div>{localize(isEnglish, "من الإرسال للاستلام:", "Submitted to assignment:")} <b>{timing.submittedToAssignment}</b></div>
                           <div>{localize(isEnglish, "من الاستلام للإغلاق:", "Assignment to closure:")} <b>{timing.assignmentToClosure}</b></div>
-                          <div>{localize(isEnglish, "وقت انتظار الموظف:", "Employee wait time:")} <b>{timing.waiting}</b></div>
+                          <div>{localize(isEnglish, "وقت انتظار الموظف (مسجل):", "Recorded employee wait time:")} <b>{timing.waiting}</b></div>
                         </div>;
                         break;
                       }
@@ -506,17 +510,10 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
                       case "assignment": {
                         const pendingAssignment = ticket.transferRequests?.[0];
                         const selectedAdminId = assignments[ticket.id] ??
-                          pendingAssignment?.targetAdminId ??
                           ticket.assignedAdminId ??
                           "";
-                        const cancellingPending = Boolean(
-                          pendingAssignment &&
-                          selectedAdminId &&
-                          selectedAdminId === ticket.assignedAdminId,
-                        );
-                        const alreadySelected = selectedAdminId === ticket.assignedAdminId &&
-                          !cancellingPending;
-                        cell = user.role !== "ADMIN" || !ticket.assignedAdminId
+                        const alreadySelected = selectedAdminId === ticket.assignedAdminId;
+                        cell = hasPermission("tickets.assign") && (!isLegacyBranchAdmin || !ticket.assignedAdminId)
                           ? <div className="space-y-1">
                               <label className="block text-xs font-semibold">
                                 {localize(isEnglish, "إسناد المسؤول", "Assign Administrator")}
@@ -534,20 +531,24 @@ export function ManagerDashboard({ user }: ManagerDashboardProps) {
                               </label>
                               <div className="flex flex-col gap-2">
                                 <button
-                                  disabled={!selectedAdminId || alreadySelected || selectedAdminId === pendingAssignment?.targetAdminId}
+                                  disabled={!selectedAdminId || alreadySelected}
                                   onClick={() => void assign(ticket)}
                                   className="min-h-11 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:opacity-50"
                                 >
-                                  {cancellingPending
-                                    ? localize(isEnglish, "إلغاء النقل", "Cancel Transfer")
-                                    : pendingAssignment || ticket.assignedAdminId
-                                      ? localize(isEnglish, "إعادة الإسناد", "Reassign")
-                                      : localize(isEnglish, "إسناد وإشعار", "Assign and Notify")}
+                                  {ticket.assignedAdminId
+                                    ? localize(isEnglish, "إعادة الإسناد", "Reassign")
+                                    : localize(isEnglish, "إسناد المسؤول", "Assign Administrator")}
                                 </button>
+                                {pendingAssignment && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void cancelPending(pendingAssignment.id)}
+                                    className="min-h-11 w-full rounded-lg border border-amber-300 px-2 py-2 text-xs text-amber-800 hover:bg-amber-50"
+                                  >
+                                    {localize(isEnglish, `إلغاء طلب النقل إلى ${pendingAssignment.targetName}`, `Cancel transfer to ${pendingAssignment.targetName}`)}
+                                  </button>
+                                )}
                               </div>
-                              {pendingAssignment && (
-                                <span className="text-xs text-amber-700">{localize(isEnglish, `بانتظار تأكيد ${pendingAssignment.targetName}`, `Awaiting confirmation from ${pendingAssignment.targetName}`)}</span>
-                              )}
                             </div>
                           : "—";
                         break;

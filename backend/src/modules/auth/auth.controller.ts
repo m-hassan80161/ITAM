@@ -26,12 +26,10 @@ import { LoginDto } from "./dto/login.dto";
 import { UpdateSettingsDto } from "./dto/update-settings.dto";
 import { UpdateAdminBranchDto } from "./dto/update-admin-branch.dto";
 import { CreateLocalUserDto } from "./dto/create-local-user.dto";
+import { CreateEmployeeDto } from "./dto/create-employee.dto";
 import { AuthenticatedUser } from "./authenticated-user";
 import { UpdateLocalUserDto } from "./dto/update-local-user.dto";
 import { DeleteLocalUserDto } from "./dto/delete-local-user.dto";
-import { Roles } from "./roles.decorator";
-import { RolesGuard } from "./roles.guard";
-import { UserRole } from "@prisma/client";
 import { CpanelArchiveService } from "./cpanel-archive.service";
 import { RequestRegistrationCodeDto } from "./dto/request-registration-code.dto";
 import { CompleteRegistrationDto } from "./dto/complete-registration.dto";
@@ -39,6 +37,8 @@ import { CompletePasswordResetDto } from "./dto/complete-password-reset.dto";
 import { CreateCpanelAccountDto } from "./dto/create-cpanel-account.dto";
 import { ImportCpanelAccountsDto } from "./dto/import-cpanel-accounts.dto";
 import { CPANEL_CSV_MAX_BYTES } from "./cpanel-csv";
+import { getClientIp } from "../../common/security/client-ip";
+import { Permissions } from "../permissions/permissions.decorator";
 
 interface AuthenticatedRequest extends Request {
   adminSessionId?: string;
@@ -57,9 +57,15 @@ export class AuthController {
   @Post("login")
   async login(
     @Body() dto: LoginDto,
+    @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ) {
-    const session = await this.authService.login(dto.username, dto.password, dto.rememberMe);
+    const session = await this.authService.login(
+      dto.username,
+      dto.password,
+      dto.rememberMe,
+      getClientIp(request),
+    );
     const maxAgeMs = session.expiresAt.getTime() - Date.now();
     response.setHeader(
       "Set-Cookie",
@@ -116,15 +122,15 @@ export class AuthController {
     return this.authService.getSettings(request.adminSessionId);
   }
 
+  @Permissions("users.view")
   @Get("users")
   listUsers(@Req() request: AuthenticatedRequest) {
     if (!request.user) throw new UnauthorizedException("Authentication required");
     return this.authService.listUsers(request.user);
   }
 
+  @Permissions("cpanel.view")
   @Get("cpanel/accounts")
-  @UseGuards(RolesGuard)
-  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   listCpanelAccounts(
     @Req() request: AuthenticatedRequest,
     @Query("prefix") prefix?: string,
@@ -134,9 +140,8 @@ export class AuthController {
     return this.cpanelArchiveService.listAccounts(request.user, prefix, search);
   }
 
+  @Permissions("cpanel.view")
   @Get("cpanel/assignment-emails")
-  @UseGuards(RolesGuard)
-  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   searchCpanelAssignmentEmails(
     @Req() request: AuthenticatedRequest,
     @Query("search") search?: string,
@@ -145,9 +150,8 @@ export class AuthController {
     return this.cpanelArchiveService.searchAssignmentEmails(request.user, search);
   }
 
+  @Permissions("cpanel.manage")
   @Post("cpanel/accounts")
-  @UseGuards(RolesGuard)
-  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   addCpanelAccount(
     @Req() request: AuthenticatedRequest,
     @Body() dto: CreateCpanelAccountDto,
@@ -156,9 +160,8 @@ export class AuthController {
     return this.cpanelArchiveService.addAccount(request.user, dto.email, dto.displayName);
   }
 
+  @Permissions("cpanel.manage")
   @Post("cpanel/accounts/import")
-  @UseGuards(RolesGuard)
-  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   importCpanelAccounts(
     @Req() request: AuthenticatedRequest,
     @Body() dto: ImportCpanelAccountsDto,
@@ -167,9 +170,8 @@ export class AuthController {
     return this.cpanelArchiveService.importAccounts(request.user, dto.emails);
   }
 
+  @Permissions("cpanel.manage")
   @Post("cpanel/accounts/import-csv")
-  @UseGuards(RolesGuard)
-  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   @UseInterceptors(FileInterceptor("file", {
     limits: { fileSize: CPANEL_CSV_MAX_BYTES, files: 1 },
   }))
@@ -182,9 +184,8 @@ export class AuthController {
     return this.cpanelArchiveService.importCsv(request.user, file);
   }
 
+  @Permissions("cpanel.manage")
   @Delete("cpanel/accounts/:username")
-  @UseGuards(RolesGuard)
-  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   deleteCpanelAccount(
     @Req() request: AuthenticatedRequest,
     @Param("username") username: string,
@@ -193,6 +194,7 @@ export class AuthController {
     return this.cpanelArchiveService.deleteAccount(request.user, username);
   }
 
+  @Permissions("users.create")
   @Post("users")
   createUser(
     @Req() request: AuthenticatedRequest,
@@ -202,6 +204,17 @@ export class AuthController {
     return this.authService.createUser(request.user, dto);
   }
 
+  @Permissions("tickets.create", "tickets.progress", "users.view")
+  @Post("employees")
+  createEmployee(
+    @Req() request: AuthenticatedRequest,
+    @Body() dto: CreateEmployeeDto,
+  ) {
+    if (!request.user) throw new UnauthorizedException("Authentication required");
+    return this.authService.createEmployeeAccount(request.user, dto);
+  }
+
+  @Permissions("users.edit")
   @Patch("users/:id")
   updateUser(
     @Req() request: AuthenticatedRequest,
@@ -212,6 +225,7 @@ export class AuthController {
     return this.authService.updateUser(request.user, id, dto);
   }
 
+  @Permissions("users.delete")
   @Delete("users/:id")
   deleteUser(
     @Req() request: AuthenticatedRequest,
@@ -222,12 +236,14 @@ export class AuthController {
     return this.authService.deleteUser(request.user, id, dto.permanentlyAfter30Days);
   }
 
+  @Permissions("users.view")
   @Get("admins")
   listAdmins(@Req() request: AuthenticatedRequest) {
     if (!request.user) throw new UnauthorizedException("Authentication required");
     return this.authService.listAdmins(request.user);
   }
 
+  @Permissions("users.manage_branches")
   @Put("admins/:id/branch")
   updateAdminBranch(
     @Req() request: AuthenticatedRequest,

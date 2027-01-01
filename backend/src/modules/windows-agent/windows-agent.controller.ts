@@ -21,6 +21,7 @@ import { AgentUpdateStatusDto } from "./dto/agent-update-status.dto";
 import { EnrollAgentDto } from "./dto/enroll-agent.dto";
 import { WindowsAgentGuard } from "./windows-agent.guard";
 import { WindowsAgentService } from "./windows-agent.service";
+import { getClientIp } from "../../common/security/client-ip";
 
 interface AgentRequest extends Request {
   windowsAgentId?: string;
@@ -31,10 +32,15 @@ interface AgentRequest extends Request {
 export class WindowsAgentController {
   constructor(private readonly windowsAgentService: WindowsAgentService) {}
 
+  /**
+   * Automatic enrollment (no enrollment token by design). The client IP is only
+   * used for rate limiting and auditing — never for identity, which is resolved
+   * server-side from hardware identifiers.
+   */
   @Public()
   @Post("enroll")
-  enroll(@Body() dto: EnrollAgentDto) {
-    return this.windowsAgentService.enroll(dto);
+  enroll(@Body() dto: EnrollAgentDto, @Req() request: Request) {
+    return this.windowsAgentService.enroll(dto, { ipAddress: getClientIp(request) });
   }
 
   @Public()
@@ -87,12 +93,37 @@ export class WindowsAgentController {
     return this.windowsAgentService.reportUpdateStatus(request.windowsAgentId, dto);
   }
 
+  /**
+   * Rotates this Agent's long-term credential without reinstalling the MSI.
+   * The request is authenticated with the Agent's current credential and the new
+   * secret is generated on the device; the server stores only its hash.
+   */
+  @Public()
+  @UseGuards(WindowsAgentGuard)
+  @Post("credential/rotate")
+  rotateCredential(@Req() request: AgentRequest, @Body() body: { newSecret?: unknown }) {
+    if (!request.windowsAgentId) throw new BadRequestException("Agent authentication required");
+    return this.windowsAgentService.rotateAgentCredential(request.windowsAgentId, body?.newSecret);
+  }
+
   @Public()
   @UseGuards(WindowsAgentGuard)
   @Get("releases/latest")
   latestRelease(@Req() request: AgentRequest) {
     if (!request.windowsAgentId) throw new BadRequestException("Agent authentication required");
     return this.windowsAgentService.latestRelease(request.windowsAgentId);
+  }
+
+  /**
+   * Lightweight authenticated probe used by the Agent to confirm which credential
+   * is currently active after a rotation. Never returns credential material.
+   */
+  @Public()
+  @UseGuards(WindowsAgentGuard)
+  @Get("credential/status")
+  credentialStatus(@Req() request: AgentRequest) {
+    if (!request.windowsAgentId) throw new BadRequestException("Agent authentication required");
+    return this.windowsAgentService.credentialStatus(request.windowsAgentId);
   }
 
   @Public()

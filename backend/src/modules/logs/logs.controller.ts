@@ -13,6 +13,7 @@ import { AuthenticatedUser } from "../auth/authenticated-user";
 import { LogQueryDto } from "./dto/log-query.dto";
 import { LogsService } from "./logs.service";
 import { ClientLogDto } from "./dto/client-log.dto";
+import { Permissions } from "../permissions/permissions.decorator";
 
 interface AuthenticatedRequest extends Request {
   user?: AuthenticatedUser;
@@ -23,18 +24,21 @@ interface AuthenticatedRequest extends Request {
 export class LogsController {
   constructor(private readonly logsService: LogsService) {}
 
+  @Permissions("reports.view", "logs.view", "reports.activity.view")
   @Get()
   list(@Req() request: AuthenticatedRequest, @Query() query: LogQueryDto) {
     if (!request.user) throw new UnauthorizedException("Authentication required");
     return this.logsService.list(request.user, query);
   }
 
+  @Permissions("reports.view", "reports.activity.view", "logs.analytics.view")
   @Get("analytics")
   analytics(@Req() request: AuthenticatedRequest) {
     if (!request.user) throw new UnauthorizedException("Authentication required");
     return this.logsService.analytics(request.user);
   }
 
+  @Permissions("reports.view", "reports.activity.view", "logs.analytics.view")
   @Get("agent-updates")
   agentUpdates(@Req() request: AuthenticatedRequest) {
     if (!request.user) throw new UnauthorizedException("Authentication required");

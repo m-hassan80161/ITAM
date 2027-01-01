@@ -1,12 +1,14 @@
 import { FormEvent, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { LookupKind, LookupOption, MaintenanceCatalogItem, assetsApi, lookupsApi } from "../lib/api";
-import { ConfirmDialog, PageHeader, Skeleton } from "../components/Ui";
+import { ConfirmDialog, PageContainer, PageHeader, SectionHeader, Skeleton, Tabs, TabPanel } from "../components/Ui";
 import { Pagination } from "../components/ui/Pagination";
 import { usePagination } from "../hooks/usePagination";
 import { AssetTypeSettings } from "./AssetTypeSettings";
 import { BranchPatternSettings } from "./BranchPatternSettings";
 import { useLanguage } from "../lib/locale";
+import { usePermissions } from "../lib/permissions";
+import { AccessDenied } from "../components/permissions/PermissionGuard";
 
 type TabId = "branches" | "asset-types" | "departments" | "issues" | "maintenance";
 type LookupTabId = "departments" | "issues";
@@ -40,6 +42,8 @@ const LOOKUP_TABS: Record<LookupTabId, { kind: LookupKind; label: string; hint: 
 
 function LookupEditor({ tab }: { tab: LookupTabId }) {
   const { isEnglish } = useLanguage();
+  const { hasPermission } = usePermissions();
+  const canManage = hasPermission("lookups.manage");
   const t = (ar: string, en: string) => isEnglish ? en : ar;
   const config = LOOKUP_TABS[tab];
   const localizedLabel = tab === "departments" ? t("الإدارات", "Departments") : t("المشاكل المتكررة", "Recurring issues");
@@ -132,14 +136,14 @@ function LookupEditor({ tab }: { tab: LookupTabId }) {
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-slate-600">{localizedHint}</p>
+      <SectionHeader title={localizedLabel} description={localizedHint} />
       {error && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
           <span>{error}</span>
           <button type="button" onClick={() => setRetry((current) => current + 1)} className="rounded-lg border border-red-300 px-3 py-1 font-semibold hover:bg-red-100">{t("إعادة المحاولة", "Retry")}</button>
         </div>
       )}
-      <form onSubmit={(event) => void add(event)} className="ui-card flex flex-wrap items-end gap-3 p-4">
+      {canManage && (<form onSubmit={(event) => void add(event)} className="ui-card flex flex-wrap items-end gap-3 p-4">
         <label className="min-w-60 flex-1 text-sm font-semibold text-slate-800">
           {t("إضافة إلى", "Add to")} «{localizedLabel}»
           <input
@@ -155,7 +159,7 @@ function LookupEditor({ tab }: { tab: LookupTabId }) {
         <button type="submit" disabled={saving} className="min-h-11 rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white hover:bg-blue-800 disabled:opacity-60">
           {saving ? t("جارٍ الإضافة...", "Adding...") : t("إضافة", "Add")}
         </button>
-      </form>
+      </form>)}
       {loading ? (
         <div className="ui-card p-5"><Skeleton label={t("جارٍ التحميل...", "Loading...")} /></div>
       ) : items.length === 0 ? (
@@ -194,7 +198,7 @@ function LookupEditor({ tab }: { tab: LookupTabId }) {
                     </span>
                   </td>
                   <td className="px-4 py-3 text-end">
-                    {editingId === item.id ? (
+                    {!canManage ? null : editingId === item.id ? (
                       <div className="flex flex-wrap justify-end gap-2">
                         <button type="button" disabled={updating || editingName.trim().length < 2} onClick={() => void saveEdit(item)} className="rounded-lg bg-blue-700 px-3 py-1 text-sm font-semibold text-white disabled:opacity-60">{t("حفظ", "Save")}</button>
                         <button type="button" onClick={() => { setEditingId(null); setEditingName(""); }} className="rounded-lg border border-slate-300 px-3 py-1 text-sm">{t("إلغاء", "Cancel")}</button>
@@ -218,7 +222,7 @@ function LookupEditor({ tab }: { tab: LookupTabId }) {
         </div>
       )}
       <ConfirmDialog
-        open={pendingDelete !== null}
+        open={canManage && pendingDelete !== null}
         title={t("تأكيد التعطيل", "Confirm deactivation")}
         description={t(`سيتم تعطيل «${pendingDelete?.name ?? ""}» للاستخدامات الجديدة مع الاحتفاظ به في السجلات السابقة.`, `“${pendingDelete?.name ?? ""}” will be unavailable for new records but retained in history.`)}
         confirmLabel={t("تعطيل", "Deactivate")}
@@ -232,6 +236,8 @@ function LookupEditor({ tab }: { tab: LookupTabId }) {
 
 function MaintenanceCatalogEditor() {
   const { isEnglish } = useLanguage();
+  const { hasPermission } = usePermissions();
+  const canManage = hasPermission("maintenance.manage_catalog");
   const t = (ar: string, en: string) => isEnglish ? en : ar;
   const [searchParams, setSearchParams] = useSearchParams();
   const page = Math.max(1, Number(searchParams.get("maintenancePage") ?? 1) || 1);
@@ -375,9 +381,10 @@ function MaintenanceCatalogEditor() {
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-slate-600">
-        {t("هذه القائمة هي المصدر المركزي لبنود الصيانة. يُحدَّد سعر البند عند تسجيل العملية، وتظل البنود المعطلة محفوظة في السجلات السابقة.", "This is the central source for maintenance items. Set each item's price when recording maintenance; inactive items remain available in historical records.")}
-      </p>
+      <SectionHeader
+        title={t("بنود الصيانة", "Maintenance actions")}
+        description={t("هذه القائمة هي المصدر المركزي لبنود الصيانة. يُحدَّد سعر البند عند تسجيل العملية، وتظل البنود المعطلة محفوظة في السجلات السابقة.", "This is the central source for maintenance items. Set each item's price when recording maintenance; inactive items remain available in historical records.")}
+      />
       {loadError && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
           <span>{loadError}</span>
@@ -388,7 +395,7 @@ function MaintenanceCatalogEditor() {
       )}
       {actionError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{actionError}</p>}
       {successMessage && <p role="status" className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-800">{successMessage}</p>}
-      <form onSubmit={(event) => void add(event)} className="ui-card flex flex-wrap items-end gap-3 p-4">
+      {canManage && (<form onSubmit={(event) => void add(event)} className="ui-card flex flex-wrap items-end gap-3 p-4">
         <label className="min-w-60 flex-1 text-sm font-semibold text-slate-800">
           {t("إضافة بند للقائمة", "Add an item to the list")}
           <input
@@ -404,7 +411,7 @@ function MaintenanceCatalogEditor() {
         <button type="submit" disabled={saving || name.trim().length < 2} className="min-h-11 rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white hover:bg-blue-800 disabled:opacity-60">
           {saving ? t("جارٍ الإضافة...", "Adding...") : t("إضافة", "Add")}
         </button>
-      </form>
+      </form>)}
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
         <div className="border-b border-slate-200 p-3">
           <input
@@ -438,7 +445,7 @@ function MaintenanceCatalogEditor() {
                       </span>
                     </td>
                     <td className="px-4 py-3 text-end">
-                      {item.isActive ? (
+                      {!canManage ? null : item.isActive ? (
                         <button
                           type="button"
                           disabled={deleting}
@@ -483,7 +490,7 @@ function MaintenanceCatalogEditor() {
         )}
       </div>
       <ConfirmDialog
-        open={pendingDelete !== null}
+        open={canManage && pendingDelete !== null}
         title={t("إزالة بند الصيانة", "Remove maintenance item")}
         description={t(`سيتم إخفاء «${pendingDelete?.name ?? ""}» من الاختيارات الجديدة. سجلات الصيانة السابقة ستظل محفوظة كما هي.`, `“${pendingDelete?.name ?? ""}” will be hidden from new selections. Existing maintenance records will remain unchanged.`)}
         confirmLabel={t("إزالة من القائمة", "Remove from list")}
@@ -495,43 +502,84 @@ function MaintenanceCatalogEditor() {
   );
 }
 
-export function ListsSettings({ isSuperAdmin }: { isSuperAdmin: boolean }) {
+export function ListsSettings({ isSuperAdmin: _isSuperAdmin }: { isSuperAdmin: boolean }) {
   const { isEnglish } = useLanguage();
+  const { hasPermission, hasAllPermissions, loading } = usePermissions();
   const t = (ar: string, en: string) => isEnglish ? en : ar;
   const [params, setParams] = useSearchParams();
+  // Each section is visible only with the permissions its backend endpoints
+  // actually require, so unauthorized users never mount it or call its APIs.
   const tabs: Array<{ id: TabId; label: string }> = [
-    ...(isSuperAdmin ? [{ id: "branches" as const, label: t("الفروع وقواعدها", "Branches & rules") }] : []),
-    { id: "asset-types", label: t("أنواع الأصول", "Asset types") },
-    { id: "departments", label: t("الإدارات", "Departments") },
-    { id: "issues", label: t("المشاكل المتكررة", "Recurring issues") },
-    { id: "maintenance", label: t("بنود الصيانة", "Maintenance actions") },
+    ...(hasAllPermissions(["branches.manage", "branch_patterns.manage"])
+      ? [{ id: "branches" as const, label: t("الفروع وقواعد الأجهزة", "Branches & device rules") }]
+      : []),
+    ...(hasAllPermissions(["assets.view", "assets.manage_types"])
+      ? [{ id: "asset-types" as const, label: t("أنواع الأصول", "Asset types") }]
+      : []),
+    ...(hasPermission("lookups.view")
+      ? [
+          { id: "departments" as const, label: t("الإدارات", "Departments") },
+          { id: "issues" as const, label: t("المشاكل المتكررة", "Recurring issues") },
+        ]
+      : []),
+    ...(hasPermission("maintenance.view")
+      ? [{ id: "maintenance" as const, label: t("بنود الصيانة", "Maintenance actions") }]
+      : []),
   ];
   const requested = params.get("tab") as TabId | null;
-  const active = tabs.some((tab) => tab.id === requested) ? (requested as TabId) : tabs[0].id;
+  const active = tabs.some((tab) => tab.id === requested) ? (requested as TabId) : tabs[0]?.id;
+  const [visited, setVisited] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (!active) return;
+    setVisited((current) => (current[active] ? current : { ...current, [active]: true }));
+  }, [active]);
+
+  useEffect(() => {
+    if (loading || !active || requested === active) return;
+    const next = new URLSearchParams(params);
+    next.set("tab", active);
+    setParams(next, { replace: true });
+  }, [active, loading, params, requested, setParams]);
+
+  if (loading) return null;
+  if (!active) return <AccessDenied />;
 
   return (
-    <section className="mx-auto max-w-5xl space-y-4">
+    <PageContainer className="space-y-4">
       <PageHeader title={t("القوائم والقواعد", "Lists & rules")} description={t("إدارة الفروع وأنواع الأصول والإدارات والمشاكل المتكررة وبنود الصيانة في مكان واحد.", "Manage branches, asset types, departments, recurring issues, and maintenance actions in one place.")} />
-      <div role="tablist" aria-label={t("أقسام القوائم", "List sections")} className="flex gap-1 overflow-x-auto border-b border-slate-200">
-        {tabs.map((tab) => (
-          <button
-            key={tab.id}
-            role="tab"
-            type="button"
-            aria-selected={active === tab.id}
-            onClick={() => setParams({ tab: tab.id }, { replace: true })}
-            className={`whitespace-nowrap border-b-2 px-4 py-2 text-sm font-semibold ${active === tab.id ? "border-blue-700 text-blue-700" : "border-transparent text-slate-600 hover:text-slate-900"}`}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
-      <div role="tabpanel">
-        {active === "branches" && <BranchPatternSettings />}
-        {active === "asset-types" && <AssetTypeSettings />}
-        {(active === "departments" || active === "issues") && <LookupEditor key={active} tab={active} />}
-        {active === "maintenance" && <MaintenanceCatalogEditor />}
-      </div>
-    </section>
+      <Tabs
+        tabs={tabs}
+        activeId={active}
+        ariaLabel={t("أقسام القوائم", "List sections")}
+        idPrefix="lists"
+        onChange={(id) => setParams({ tab: id })}
+      />
+      {(visited["branches"] || active === "branches") && (
+        <TabPanel id="lists-panel-branches" labelledById="lists-tab-branches" className={active === "branches" ? "" : "hidden"}>
+          <BranchPatternSettings />
+        </TabPanel>
+      )}
+      {(visited["asset-types"] || active === "asset-types") && (
+        <TabPanel id="lists-panel-asset-types" labelledById="lists-tab-asset-types" className={active === "asset-types" ? "" : "hidden"}>
+          <AssetTypeSettings />
+        </TabPanel>
+      )}
+      {(visited["departments"] || active === "departments") && (
+        <TabPanel id="lists-panel-departments" labelledById="lists-tab-departments" className={active === "departments" ? "" : "hidden"}>
+          <LookupEditor tab="departments" />
+        </TabPanel>
+      )}
+      {(visited["issues"] || active === "issues") && (
+        <TabPanel id="lists-panel-issues" labelledById="lists-tab-issues" className={active === "issues" ? "" : "hidden"}>
+          <LookupEditor tab="issues" />
+        </TabPanel>
+      )}
+      {(visited["maintenance"] || active === "maintenance") && (
+        <TabPanel id="lists-panel-maintenance" labelledById="lists-tab-maintenance" className={active === "maintenance" ? "" : "hidden"}>
+          <MaintenanceCatalogEditor />
+        </TabPanel>
+      )}
+    </PageContainer>
   );
 }

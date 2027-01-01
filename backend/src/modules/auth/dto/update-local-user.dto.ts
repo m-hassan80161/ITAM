@@ -46,6 +46,11 @@ export class UpdateLocalUserDto {
   branch?: string | null;
 
   @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  department?: string | null;
+
+  @IsOptional()
   @IsArray()
   @ArrayUnique()
   @IsString({ each: true })

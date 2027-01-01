@@ -1,15 +1,37 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useNavigate, useSearchParams } from "react-router-dom";
-import { inventoryApi } from "../lib/api";
+import { inventoryApi, softwareComplianceApi, type SoftwareDeviceComplianceResponse } from "../lib/api";
 import { ArrowLeft, Search } from "lucide-react";
 import { ErrorState, PageHeader, Skeleton } from "../components/Ui";
+import { SoftwareComplianceBadge } from "../components/software/SoftwareComplianceBadge";
+import { complianceReasonLabel } from "../lib/softwareComplianceHelpers";
 import { useLanguage } from "../lib/locale";
 import { usePagination } from "../hooks/usePagination";
 import { Pagination } from "../components/ui/Pagination";
 import { ResizableTable } from "../components/ui/ResizableTable";
 import { shortDeviceBarcode } from "../lib/deviceBarcode";
 import { printAssetLabels } from "../lib/assetPrinting";
+import {
+  capacitySourceLabel,
+  diskCapacityText,
+  formatDecimalCapacity,
+  effectiveStorageInterface,
+  formatLegacyGibibytes,
+  linkedStorageVolumeRows,
+  storageCollectionNotice,
+  storageDisplayLabel,
+  storageFormFactorLabel,
+  storageInterfaceLabel,
+  storageTypeLabel,
+  volumeAssociationLabel,
+  volumeDriveLabel,
+  volumeFreePercent,
+  volumeFreeText,
+  volumeUsedText,
+  type StorageDiskLike,
+} from "../lib/storageLabels";
+import { ipv4AddressesForDisplay } from "../lib/ipAddressDisplay";
 
 const DETAIL_ERROR_TRANSLATIONS: Record<string, string> = {
   "رقم الجهاز غير موجود.": "Device ID is missing.",
@@ -30,8 +52,13 @@ export function DeviceDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const activeTab = searchParams.get("tab") === "software" ? "software" : "overview";
+  const requestedTab = searchParams.get("tab");
+  const activeTab: "overview" | "software" | "compliance" =
+    requestedTab === "software" ? "software" : requestedTab === "compliance" ? "compliance" : "overview";
   const [device, setDevice] = useState<any>(null);
+  const [compliance, setCompliance] = useState<SoftwareDeviceComplianceResponse | null>(null);
+  const [complianceLoading, setComplianceLoading] = useState(false);
+  const [complianceError, setComplianceError] = useState("");
   const barcode = device?.linkedAsset?.assetCode ?? shortDeviceBarcode(device?.barcodeNumber);
   const barcodeRef = useRef<SVGSVGElement>(null);
   const [barcodeReady, setBarcodeReady] = useState(false);
@@ -55,6 +82,23 @@ export function DeviceDetail() {
     defaultSize: 10,
     queryKey: "software",
     resetKey: softwareSearch.trim(),
+  });
+  const compliancePagination = usePagination(compliance?.results ?? [], {
+    storageKey: `device:${id ?? "unknown"}:compliance`,
+    defaultSize: 10,
+    queryKey: "compliance",
+    resetKey: compliance?.generatedAt,
+  });
+  // The volume table shows only disk-linked volumes; device-level unassociated
+  // observations remain stored but are not displayed as duplicate partitions.
+  const storageDisks = (device?.disks ?? []) as StorageDiskLike[];
+  const storageVolumes = linkedStorageVolumeRows(storageDisks);
+  const storageNotice = storageCollectionNotice(device?.storageCollectionStatus, isEnglish);
+  const volumePagination = usePagination(storageVolumes, {
+    storageKey: `device:${id ?? "unknown"}:storage-volumes`,
+    defaultSize: 10,
+    queryKey: "volumes",
+    resetKey: storageVolumes.length,
   });
   useEffect(() => {
     let active = true;
@@ -102,11 +146,35 @@ export function DeviceDetail() {
     return () => { active = false; };
   }, [device?.id, id, barcode]);
 
+  useEffect(() => {
+    if (activeTab !== "compliance" || !id) return;
+    let active = true;
+    setComplianceLoading(true);
+    setComplianceError("");
+    softwareComplianceApi.device(id)
+      .then(({ data }) => {
+        if (active) setCompliance(data);
+      })
+      .catch((loadError: { response?: { status?: number } }) => {
+        if (!active) return;
+        setCompliance(null);
+        setComplianceError(
+          loadError.response?.status === 403
+            ? t("لا تملك صلاحية عرض توافق البرامج.", "You are not allowed to view software compliance.")
+            : t("تعذر تحميل توافق البرامج لهذا الجهاز.", "Unable to load software compliance for this device."),
+        );
+      })
+      .finally(() => {
+        if (active) setComplianceLoading(false);
+      });
+    return () => { active = false; };
+  }, [activeTab, id, isEnglish]);
+
   if (loading) return <div className="mx-auto w-full max-w-screen-2xl p-3 sm:p-5 lg:p-6"><div className="ui-card p-4 sm:p-5"><Skeleton label={t("جارٍ تحميل بيانات الجهاز...", "Loading device details...")} /></div></div>;
   if (error) return <div className="mx-auto w-full max-w-screen-2xl p-3 sm:p-5 lg:p-6"><ErrorState description={localizeStoredText(error, isEnglish)} onRetry={() => setRetry((current) => current + 1)} /></div>;
   if (!device) return <div className="mx-auto w-full max-w-screen-2xl p-3 sm:p-5 lg:p-6"><ErrorState title={t("الجهاز غير موجود", "Device not found")} description={t("تعذر العثور على بيانات هذا الجهاز.", "The device details could not be found.")} /></div>;
 
-  const selectTab = (tab: "overview" | "software") => {
+  const selectTab = (tab: "overview" | "software" | "compliance") => {
     setSearchParams((current) => {
       const next = new URLSearchParams(current);
       if (tab === "overview") next.delete("tab");
@@ -174,6 +242,17 @@ export function DeviceDetail() {
         >
           {t("البرامج المثبتة", "Installed Software")}
         </button>
+        <button
+          type="button"
+          role="tab"
+          id="device-compliance-tab"
+          aria-selected={activeTab === "compliance"}
+          aria-controls="device-compliance-panel"
+          onClick={() => selectTab("compliance")}
+          className={`min-h-11 shrink-0 rounded-lg px-4 py-2 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${activeTab === "compliance" ? "bg-indigo-700 text-white" : "bg-white text-slate-800 hover:bg-slate-100"}`}
+        >
+          {t("توافق البرامج", "Software Compliance")}
+        </button>
       </div>
 
       {activeTab === "overview" && (
@@ -194,7 +273,7 @@ export function DeviceDetail() {
             </div>
             <div>
               <strong>{t("عنوان IP:", "IP address:")}</strong>{" "}
-              <span className="font-mono" dir="ltr">{(device.ipAddresses ?? []).join(", ") || "—"}</span>
+              <span className="font-mono" dir="ltr">{ipv4AddressesForDisplay(device.ipAddresses).join(", ") || "—"}</span>
             </div>
             <div>
               <strong>{t("نوع الجهاز:", "Device type:")}</strong>{" "}
@@ -240,25 +319,169 @@ export function DeviceDetail() {
           </div>
         </div>
 
-        {/* Disks */}
-        {device.disks?.length > 0 && (
+        {/* Storage: physical disks first, then their logical volumes */}
+        {(storageDisks.length > 0 || storageVolumes.length > 0) && (
           <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
-            <h2 className="text-xl font-semibold mb-4">{t("وحدات التخزين", "Storage")}</h2>
-            <div className="space-y-3">
-              {device.disks.map((disk: any, i: number) => (
-                <div key={i} className="border-b border-slate-100 pb-2 text-sm last:border-b-0">
-                  <div className="font-medium">
-                    {disk.type} - {disk.totalSpaceGb} GB
-                  </div>
-                  <div className="text-slate-600">
-                    {t("المتاح: ", "Free: ")}{disk.freeSpaceGb} GB ({((disk.freeSpaceGb / disk.totalSpaceGb) * 100).toFixed(1)}%)
-                  </div>
-                  {disk.serialNumber && (
-                    <div className="text-xs text-slate-500">{t("الرقم التسلسلي: ", "S/N: ")}<span dir="ltr">{disk.serialNumber}</span></div>
-                  )}
+            <h2 className="mb-1 text-xl font-semibold">{t("وحدات التخزين", "Storage")}</h2>
+            <p className="mb-3 text-xs text-slate-500">
+              {t(
+                "الأقراص الفيزيائية منفصلة عن وحدات التخزين المنطقية (الأقسام). السعة المنطقية تُعرض بوحدة GB العشرية فقط عند تأكيدها من القرص الفيزيائي، وإلا تُعرض سعة النظام بوحدة GiB.",
+                "Physical disks are listed separately from logical volumes (partitions). A nominal decimal GB capacity is shown only when it is confirmed from the physical device; otherwise the OS capacity is shown in GiB.",
+              )}
+            </p>
+            {storageNotice && (
+              <p role="status" className="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+                {storageNotice}
+              </p>
+            )}
+            {storageDisks.length > 0 && (
+              <div className="space-y-3">
+                {storageDisks.map((disk, index) => {
+                  const label = storageDisplayLabel(disk, isEnglish);
+                  const model = disk.model?.trim() || disk.manufacturer?.trim() || "";
+                  const capacity = diskCapacityText(disk, isEnglish);
+                  const linkedVolumes = disk.volumes ?? [];
+                  const aggregateFree = linkedVolumes.length === 0
+                    ? formatLegacyGibibytes(disk.freeSpaceGb)
+                    : null;
+                  const attributes = [
+                    { key: "type", title: t("النوع", "Type"), value: storageTypeLabel(disk.type, isEnglish) },
+                    {
+                      key: "interface",
+                      title: t("الواجهة", "Interface"),
+                      value: storageInterfaceLabel(effectiveStorageInterface(disk), isEnglish),
+                    },
+                    { key: "form", title: t("عامل الشكل", "Form factor"), value: storageFormFactorLabel(disk.formFactor, isEnglish) },
+                  ];
+                  return (
+                    <div key={disk.id ?? index} className="rounded-lg border border-slate-100 bg-slate-50 p-3">
+                      <div className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
+                        <bdi dir="ltr" className="break-words font-semibold text-slate-900">
+                          {model || label}
+                        </bdi>
+                        <span className="shrink-0 text-sm font-medium text-slate-800" dir="ltr">
+                          {capacity?.text ?? "—"}
+                        </span>
+                      </div>
+                      {capacity && (
+                        <p className="mt-0.5 text-xs text-slate-500">
+                          {capacitySourceLabel(capacity.source, isEnglish)}
+                        </p>
+                      )}
+                      <p className="mt-1 text-sm text-slate-700">
+                        <bdi dir="ltr">{label}</bdi>
+                      </p>
+                      <dl className="mt-2 grid grid-cols-1 gap-x-4 gap-y-1 text-xs text-slate-600 sm:grid-cols-3">
+                        {attributes.map((attribute) => (
+                          <div key={attribute.key} className="flex flex-wrap items-baseline gap-1">
+                            <dt className="font-medium">{attribute.title}:</dt>
+                            <dd>
+                              <bdi dir="ltr">{attribute.value}</bdi>
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
+                      {(disk.serialNumber || disk.firmwareRevision) && (
+                        <p className="mt-1 flex flex-wrap items-baseline gap-x-3 text-xs text-slate-500">
+                          {disk.serialNumber && (
+                            <span>
+                              {t("الرقم التسلسلي: ", "Serial number: ")}
+                              <bdi dir="ltr">{disk.serialNumber}</bdi>
+                            </span>
+                          )}
+                          {disk.firmwareRevision && (
+                            <span>
+                              {t("البرنامج الثابت: ", "Firmware: ")}
+                              <bdi dir="ltr">{disk.firmwareRevision}</bdi>
+                            </span>
+                          )}
+                        </p>
+                      )}
+                      {disk.associationStatus === "UNASSOCIATED" && (
+                        <p className="mt-1 text-xs text-slate-600">
+                          {t(
+                            "قرص فيزيائي لا يعرضه نظام التشغيل كقرص مستقل؛ لا توجد له أقسام معروفة.",
+                            "Physical device that the operating system does not expose as its own disk; no volumes are known for it.",
+                          )}
+                        </p>
+                      )}
+                      {aggregateFree && (
+                        <p className="mt-1 text-xs text-slate-600">
+                          {t("المتاح (قيمة تجميعية بوحدة GiB): ", "Free (aggregate, GiB): ")}
+                          <bdi dir="ltr">{aggregateFree}</bdi>
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <h3 className="mb-2 mt-5 text-base font-semibold">{t("وحدات التخزين المنطقية", "Volumes / Partitions")}</h3>
+            {storageVolumes.length > 0 ? (
+              <>
+                <div className="overflow-x-auto">
+                  <ResizableTable storageKey="device-storage-volumes" className="w-full min-w-[980px] text-start text-sm">
+                    <thead className="sticky top-0 bg-slate-100">
+                      <tr>
+                        <th scope="col" className="px-4 py-3 text-start">{t("القرص", "Drive")}</th>
+                        <th scope="col" className="px-4 py-3 text-start">{t("القرص الفيزيائي", "Physical disk")}</th>
+                        <th scope="col" className="px-4 py-3 text-start">{t("الارتباط", "Association")}</th>
+                        <th scope="col" className="px-4 py-3 text-start">{t("نظام الملفات", "Filesystem")}</th>
+                        <th scope="col" className="px-4 py-3 text-start">{t("سعة وحدة التخزين", "Volume capacity")}</th>
+                        <th scope="col" className="px-4 py-3 text-start">{t("المستخدم", "Used")}</th>
+                        <th scope="col" className="px-4 py-3 text-start">{t("المتاح", "Free")}</th>
+                        <th scope="col" className="px-4 py-3 text-start">{t("نسبة المتاح", "Free %")}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {volumePagination.pageItems.map(({ disk, volume }, index) => {
+                        const percent = volumeFreePercent(volume);
+                        const association = volumeAssociationLabel(volume, isEnglish);
+                        const freeText = volumeFreeText(volume);
+                        const unknownText = t("غير معروف", "Unknown");
+                        return (
+                          <tr key={`${volume.driveLetter ?? "volume"}-${index}`} className="transition-colors hover:bg-slate-50">
+                            <td className="px-4 py-2 font-medium" dir="ltr">{volumeDriveLabel(volume) ?? "—"}</td>
+                            <td className="px-4 py-2 text-slate-700">
+                              {disk ? (
+                                <bdi dir="ltr">{disk.model?.trim() || storageDisplayLabel(disk, isEnglish)}</bdi>
+                              ) : (
+                                <span className="text-slate-500">{t("غير مرتبط بقرص", "Not linked to a disk")}</span>
+                              )}
+                            </td>
+                            <td className="px-4 py-2 text-slate-600">{association ?? "—"}</td>
+                            <td className="px-4 py-2" dir="ltr">{volume.fileSystem || "—"}</td>
+                            <td className="px-4 py-2" dir="ltr">{formatDecimalCapacity(volume.capacityBytes) ?? unknownText}</td>
+                            <td className="px-4 py-2" dir="ltr">{volumeUsedText(volume) ?? unknownText}</td>
+                            <td className="px-4 py-2" dir="ltr">{freeText ?? unknownText}</td>
+                            <td className="px-4 py-2" dir="ltr">{percent === null ? unknownText : `${percent}%`}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </ResizableTable>
                 </div>
-              ))}
-            </div>
+                <Pagination
+                  page={volumePagination.page}
+                  pageCount={volumePagination.pageCount}
+                  pageSize={volumePagination.pageSize}
+                  total={volumePagination.total}
+                  from={volumePagination.from}
+                  to={volumePagination.to}
+                  onPage={volumePagination.setPage}
+                  onPageSize={volumePagination.setPageSize}
+                  sizes={[10, 20, 30, 50]}
+                />
+              </>
+            ) : (
+              <p className="text-sm text-slate-600">
+                {t(
+                  "لا توجد بيانات وحدات تخزين منطقية لهذا الجهاز.",
+                  "No logical volume data is recorded for this device.",
+                )}
+              </p>
+            )}
+
           </div>
         )}
       </div>
@@ -337,6 +560,91 @@ export function DeviceDetail() {
           />
         )}
       </section>
+      )}
+
+      {activeTab === "compliance" && (
+        <section id="device-compliance-panel" role="tabpanel" aria-labelledby="device-compliance-tab" className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+          <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-xl font-semibold">{t("توافق البرامج", "Software Compliance")}</h2>
+              <p className="text-sm text-slate-600">
+                {t(
+                  "حرج = برنامج إلزامي غير مثبت، ويتطلب تحديثًا = الإصدار أقدم من المعتمد.",
+                  "Critical = mandatory software missing, update required = installed version is older than approved.",
+                )}
+              </p>
+            </div>
+            {compliance && (
+              <p className="text-sm text-slate-700" aria-live="polite">
+                {t("ضمن النطاق", "Evaluated")}: <b dir="ltr">{compliance.summary.total}</b>
+                {" · "}{t("متوافق", "Compliant")}: <b className="text-green-700" dir="ltr">{compliance.summary.compliant}</b>
+                {" · "}{t("حرج", "Critical")}: <b className="text-red-700" dir="ltr">{compliance.summary.critical}</b>
+                {" · "}{t("يتطلب تحديثًا", "Update")}: <b className="text-orange-700" dir="ltr">{compliance.summary.outdated}</b>
+              </p>
+            )}
+          </div>
+
+          {complianceLoading && <Skeleton label={t("جارٍ احتساب توافق البرامج...", "Evaluating software compliance...")} />}
+          {!complianceLoading && complianceError && (
+            <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">{complianceError}</p>
+          )}
+          {!complianceLoading && !complianceError && compliance && compliance.results.length === 0 && (
+            <p className="py-6 text-center text-slate-700">
+              {t("لا توجد سياسات برامج نشطة لتقييم هذا الجهاز.", "No active software policies apply to this device.")}
+            </p>
+          )}
+          {!complianceLoading && !complianceError && compliance && compliance.results.length > 0 && (
+            <>
+              <div className="overflow-x-auto">
+                <ResizableTable storageKey="device-software-compliance" className="w-full min-w-[760px] text-start text-sm">
+                  <thead className="sticky top-0 bg-slate-100">
+                    <tr>
+                      <th scope="col" className="px-4 py-3 text-start">{t("البرنامج المطلوب", "Required software")}</th>
+                      <th scope="col" className="px-4 py-3 text-start">{t("الإصدار المثبت", "Installed version")}</th>
+                      <th scope="col" className="px-4 py-3 text-start">{t("الإصدار المعتمد", "Approved version")}</th>
+                      <th scope="col" className="px-4 py-3 text-start">{t("الحالة", "Status")}</th>
+                      <th scope="col" className="px-4 py-3 text-start">{t("آخر جرد", "Last inventory")}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {compliancePagination.pageItems.map((result) => (
+                      <tr key={result.policyId}>
+                        <td className="px-4 py-3">
+                          <span className="font-medium">{result.softwareName}</span>
+                          {result.isMandatory && (
+                            <span className="ms-2 rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-800">
+                              {t("إلزامي", "Mandatory")}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-2" dir="ltr">{result.installedVersion ?? "—"}</td>
+                        <td className="px-4 py-2" dir="ltr">{result.requiredVersion ?? "—"}</td>
+                        <td className="px-4 py-2">
+                          <SoftwareComplianceBadge state={result.state} />
+                          <p className="mt-1 text-xs text-slate-500">{complianceReasonLabel(result.reason, isEnglish)}</p>
+                        </td>
+                        <td className="px-4 py-2 text-xs text-slate-600" dir="ltr">
+                          {result.lastInventoryAt ? new Date(result.lastInventoryAt).toLocaleString(isEnglish ? "en-GB" : "ar-EG") : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </ResizableTable>
+              </div>
+              <Pagination
+                page={compliancePagination.page}
+                pageCount={compliancePagination.pageCount}
+                pageSize={compliancePagination.pageSize}
+                total={compliancePagination.total}
+                from={compliancePagination.from}
+                to={compliancePagination.to}
+                onPage={compliancePagination.setPage}
+                onPageSize={compliancePagination.setPageSize}
+                sizes={[10, 20, 30, 50]}
+              />
+            </>
+          )}
+        </section>
       )}
     </div>
   );

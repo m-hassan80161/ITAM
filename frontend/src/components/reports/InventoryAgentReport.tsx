@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { ExternalLink, RotateCcw } from "lucide-react";
+import { Download, ExternalLink, RotateCcw } from "lucide-react";
 import { Bars, ChartCard, card } from "../analytics/Charts";
 import { EmptyState, ErrorState, Skeleton } from "../Ui";
-import { WindowsAgentAnalyticsSummary, windowsAgentApi } from "../../lib/api";
+import { WindowsAgentAnalyticsSummary, inventoryApi, windowsAgentApi } from "../../lib/api";
+import { downloadHardwareInventoryXlsx } from "../../lib/hardwareInventoryReport";
 import { useLanguage } from "../../lib/locale";
+import { usePermissions } from "../../lib/permissions";
 
 function scanStatusLabel(status: string, isEnglish: boolean) {
   const labels: Record<string, [string, string]> = {
@@ -27,10 +29,15 @@ function formatDate(value: string | null, isEnglish: boolean) {
 export function InventoryAgentReport() {
   const { isEnglish } = useLanguage();
   const t = (ar: string, en: string) => isEnglish ? en : ar;
+  const { hasPermission } = usePermissions();
+  const canExport = hasPermission("inventory.export");
   const [summary, setSummary] = useState<WindowsAgentAnalyticsSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
+  const [exportSuccess, setExportSuccess] = useState("");
 
   const load = useCallback(() => {
     setLoading(true);
@@ -44,6 +51,31 @@ export function InventoryAgentReport() {
   useEffect(() => {
     load();
   }, [load, retry]);
+
+  /**
+   * Downloads the Hardware Inventory XLSX workbook for every matching device.
+   */
+  const exportHardwareInventory = async () => {
+    setExporting(true);
+    setExportError("");
+    setExportSuccess("");
+    try {
+      const { data } = await inventoryApi.exportHardwareInventory({
+        lang: isEnglish ? "en" : "ar",
+      });
+      downloadHardwareInventoryXlsx(data);
+      setExportSuccess(t("تم تنزيل تقرير جرد العتاد بصيغة Excel.", "The hardware inventory Excel report was downloaded."));
+    } catch (caught) {
+      const status = (caught as { response?: { status?: number } })?.response?.status;
+      setExportError(
+        status === 403
+          ? t("لا تملك صلاحية تصدير الجرد.", "You do not have permission to export the inventory.")
+          : t("تعذر تصدير تقرير جرد العتاد. تحقق من صلاحيات الفرع واتصال الخادم.", "Unable to export the hardware inventory report. Check your permissions and server connection."),
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const scanData = summary?.scanStatuses.map(({ status, count }) => ({
     name: scanStatusLabel(status, isEnglish),
@@ -59,15 +91,49 @@ export function InventoryAgentReport() {
             {t("الاتصال يُعد نشطًا عند وجود heartbeat خلال آخر 5 دقائق. حداثة المزامنة معروضة كفترة معلنة دون تصنيفها كبيانات متقادمة.", "Online means a heartbeat within 5 minutes. Inventory freshness is shown as an explicit time window, not as a stale-data verdict.")}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setRetry((value) => value + 1)}
-          className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium hover:bg-slate-50"
-        >
-          <RotateCcw className="h-4 w-4" aria-hidden="true" />
-          {t("تحديث", "Refresh")}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {canExport && (
+            <button
+              type="button"
+              onClick={() => void exportHardwareInventory()}
+              disabled={exporting}
+              className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-emerald-700 px-4 text-sm font-medium text-white hover:bg-emerald-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Download className="h-4 w-4" aria-hidden="true" />
+              {exporting
+                ? t("جارٍ تصدير Excel...", "Exporting Excel...")
+                : t("تصدير Excel (XLSX)", "Export Excel (XLSX)")}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setRetry((value) => value + 1)}
+            className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium hover:bg-slate-50"
+          >
+            <RotateCcw className="h-4 w-4" aria-hidden="true" />
+            {t("تحديث", "Refresh")}
+          </button>
+        </div>
       </header>
+
+      {canExport && (
+        <p className="-mt-2 text-xs text-slate-600 print:hidden">
+          {t(
+            "تقرير Excel يتضمن: اسم الجهاز، الشاشة، SSD، HDD، RAM، Motherboard، Processor — لكل الأجهزة المطابقة لصلاحياتك، مع سعات الأقراص الفيزيائية فقط.",
+            "The Excel report contains: device name, screen, SSD, HDD, RAM, motherboard and processor — for every device within your permissions, with physical disk capacities only.",
+          )}
+        </p>
+      )}
+      {exportError && (
+        <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800 print:hidden">
+          {exportError}
+        </p>
+      )}
+      {exportSuccess && (
+        <p role="status" className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-800 print:hidden">
+          {exportSuccess}
+        </p>
+      )}
 
       <div className="flex flex-wrap gap-2 print:hidden">
         {[

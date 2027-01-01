@@ -3,16 +3,12 @@ import type { TicketCategory, TicketPriority, TicketStatus } from "./api";
 export const ticketStatusLabels: Record<TicketStatus, string> = {
   OPEN: "مفتوحة",
   IN_PROGRESS: "قيد المعالجة",
-  WAITING_USER: "بانتظار الموظف",
-  RESOLVED: "تم الحل",
   CLOSED: "مغلقة",
 };
 
 export const ticketStatusLabelsEnglish: Record<TicketStatus, string> = {
   OPEN: "Open",
   IN_PROGRESS: "In progress",
-  WAITING_USER: "Waiting for employee",
-  RESOLVED: "Resolved",
   CLOSED: "Closed",
 };
 

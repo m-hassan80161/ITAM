@@ -4,11 +4,12 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { Prisma, UserRole } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { PrismaService } from "../../common/prisma/prisma.service";
 import { AuthenticatedUser } from "../auth/authenticated-user";
 import { CreateKnowledgeArticleDto } from "./dto/create-knowledge-article.dto";
 import { UpdateKnowledgeArticleDto } from "./dto/update-knowledge-article.dto";
+import { assertAnyPermission, assertPermission, hasPermission } from "../permissions/permission-checks";
 
 const maxAttachmentSize = 25 * 1024 * 1024;
 const knowledgeAttachmentInclude = {
@@ -23,7 +24,7 @@ export class KnowledgeBaseService {
   constructor(private readonly prisma: PrismaService) {}
 
   async list(actor: AuthenticatedUser, search?: string) {
-    this.assertSupportStaff(actor);
+    this.assertKnowledgeView(actor);
     const term = search?.trim();
     return this.prisma.knowledgeArticle.findMany({
       where: term
@@ -43,7 +44,7 @@ export class KnowledgeBaseService {
   }
 
   async create(actor: AuthenticatedUser, dto: CreateKnowledgeArticleDto) {
-    this.assertSupportStaff(actor);
+    assertPermission(actor, "knowledge.create", "Knowledge base access is restricted to support staff");
     return this.prisma.knowledgeArticle.create({
       data: {
         title: dto.title.trim(),
@@ -59,7 +60,7 @@ export class KnowledgeBaseService {
   }
 
   async update(actor: AuthenticatedUser, articleId: string, dto: UpdateKnowledgeArticleDto) {
-    this.assertAdministrator(actor);
+    assertPermission(actor, "knowledge.edit", "Only administrators can edit or delete knowledge articles");
     try {
       return await this.prisma.knowledgeArticle.update({
         where: { id: articleId },
@@ -81,7 +82,7 @@ export class KnowledgeBaseService {
   }
 
   async delete(actor: AuthenticatedUser, articleId: string) {
-    this.assertAdministrator(actor);
+    assertPermission(actor, "knowledge.delete", "Only administrators can edit or delete knowledge articles");
     try {
       return await this.prisma.knowledgeArticle.delete({
         where: { id: articleId },
@@ -100,7 +101,7 @@ export class KnowledgeBaseService {
     articleId: string,
     file: { originalname: string; mimetype: string; size: number; buffer: Buffer },
   ) {
-    this.assertSupportStaff(actor);
+    assertPermission(actor, "knowledge.edit", "Knowledge base access is restricted to support staff");
     await this.requireArticle(articleId);
     if (file.size < 1 || file.size > maxAttachmentSize) {
       throw new BadRequestException("Knowledge attachment must be between 1 byte and 25 MB");
@@ -134,7 +135,7 @@ export class KnowledgeBaseService {
   }
 
   async getAttachment(actor: AuthenticatedUser, articleId: string, attachmentId: string) {
-    this.assertSupportStaff(actor);
+    this.assertKnowledgeView(actor);
     const attachment = await this.prisma.knowledgeAttachment.findFirst({
       where: { id: attachmentId, articleId },
       select: { fileName: true, fileUrl: true, mimeType: true },
@@ -143,16 +144,12 @@ export class KnowledgeBaseService {
     return attachment;
   }
 
-  private assertSupportStaff(actor: AuthenticatedUser) {
-    if (actor.role === "EMPLOYEE") {
-      throw new ForbiddenException("Knowledge base access is restricted to support staff");
-    }
-  }
-
-  private assertAdministrator(actor: AuthenticatedUser) {
-    if (actor.role !== UserRole.ADMIN && actor.role !== UserRole.SUPER_ADMIN) {
-      throw new ForbiddenException("Only administrators can edit or delete knowledge articles");
-    }
+  private assertKnowledgeView(actor: AuthenticatedUser) {
+    assertAnyPermission(
+      actor,
+      ["knowledge.view", "knowledge.create", "knowledge.edit", "knowledge.delete"],
+      "Knowledge base access is restricted to support staff",
+    );
   }
 
   private isMissingRecord(error: unknown): boolean {

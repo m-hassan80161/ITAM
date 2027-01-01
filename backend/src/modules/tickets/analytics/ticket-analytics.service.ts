@@ -1,34 +1,52 @@
 import { Injectable } from "@nestjs/common";
 import { Prisma, TicketStatus } from "@prisma/client";
 import { PrismaService } from "../../../common/prisma/prisma.service";
+import { AuthenticatedUser } from "../../auth/authenticated-user";
+import { TicketAccessService } from "../ticket-access.service";
 import { TicketAnalyticsSummaryDto, TicketAnalyticsTableDto } from "./ticket-analytics.dto";
 import { TicketResolutionMetricsService } from "./ticket-resolution-metrics.service";
 import { utcDateRange } from "./resolution-metrics.utils";
 
 const EXPORT_LIMIT = 100_000;
 
+function normalizeStatus(status?: TicketStatus): TicketStatus | undefined {
+  if (!status) return undefined;
+  if (status === TicketStatus.WAITING_USER) return TicketStatus.IN_PROGRESS;
+  if (status === TicketStatus.RESOLVED) return TicketStatus.CLOSED;
+  return status;
+}
+
+function visibleStatus(status: TicketStatus): TicketStatus {
+  return normalizeStatus(status) ?? TicketStatus.OPEN;
+}
+
 @Injectable()
 export class TicketAnalyticsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly resolutionMetrics: TicketResolutionMetricsService,
+    private readonly access: TicketAccessService,
   ) {}
 
-  private where(query: TicketAnalyticsSummaryDto): Prisma.TicketWhereInput {
+  private where(query: TicketAnalyticsSummaryDto, actor: AuthenticatedUser): Prisma.TicketWhereInput {
     const dateRange = utcDateRange(query.from, query.to);
     const range = Object.keys(dateRange).length ? { createdAt: dateRange } : {};
-    return {
+    const status = normalizeStatus(query.status);
+    const filters: Prisma.TicketWhereInput = {
       ...range,
-      ...(query.status ? { status: query.status } : {}),
+      ...(status ? { status } : {}),
       ...(query.priority ? { priority: query.priority } : {}),
       ...(query.category ? { category: query.category } : {}),
       ...(query.branch ? { branch: query.branch } : {}),
       ...(query.assignedAdminId ? { assignedAdminId: query.assignedAdminId } : {}),
     };
+    return { AND: [this.access.visibilityWhere(actor), filters] };
   }
 
-  async summary(query: TicketAnalyticsSummaryDto, now = new Date()) {
-    const where = this.where(query);
+  async summary(query: TicketAnalyticsSummaryDto, actor: AuthenticatedUser, now = new Date()) {
+    const statusFilter = normalizeStatus(query.status);
+    const where = this.where(query, actor);
+    const scopeSql = this.access.scopePredicate(actor, "t");
     const resolutionMetricsPromise = this.resolutionMetrics.summarize({
       from: query.from,
       to: query.to,
@@ -36,7 +54,8 @@ export class TicketAnalyticsService {
       assignedAdminId: query.assignedAdminId,
       category: query.category,
       priority: query.priority,
-      status: query.status,
+      status: statusFilter,
+      scopeSql,
     });
     const technicianMetricsPromise = this.resolutionMetrics.summarizeByAssignee({
       from: query.from,
@@ -45,15 +64,16 @@ export class TicketAnalyticsService {
       assignedAdminId: query.assignedAdminId,
       category: query.category,
       priority: query.priority,
-      status: query.status,
+      status: statusFilter,
+      scopeSql,
     });
-    const activeStatuses: TicketStatus[] = [TicketStatus.OPEN, TicketStatus.IN_PROGRESS, TicketStatus.WAITING_USER];
-    const terminalStatuses: TicketStatus[] = [TicketStatus.RESOLVED, TicketStatus.CLOSED];
-    const activeStatusFilter = query.status
-      ? activeStatuses.includes(query.status) ? query.status : { in: [] as TicketStatus[] }
+    const activeStatuses: TicketStatus[] = [TicketStatus.OPEN, TicketStatus.IN_PROGRESS];
+    const terminalStatuses: TicketStatus[] = [TicketStatus.CLOSED];
+    const activeStatusFilter = statusFilter
+      ? activeStatuses.includes(statusFilter) ? statusFilter : { in: [] as TicketStatus[] }
       : { in: activeStatuses };
-    const terminalStatusFilter = query.status
-      ? terminalStatuses.includes(query.status) ? query.status : { in: [] as TicketStatus[] }
+    const terminalStatusFilter = statusFilter
+      ? terminalStatuses.includes(statusFilter) ? statusFilter : { in: [] as TicketStatus[] }
       : { in: terminalStatuses };
     const activeWhere = { ...where, status: activeStatusFilter };
     const terminalWhere = { ...where, status: terminalStatusFilter };
@@ -62,34 +82,34 @@ export class TicketAnalyticsService {
       resolutionDueAt: { lt: now },
     };
     const countStatus = (status: TicketStatus) =>
-      query.status && query.status !== status
+      statusFilter && statusFilter !== status
         ? Promise.resolve(0)
-        : this.prisma.ticket.count({ where: { ...where, status } });
+        : this.prisma.ticket.count({ where: { AND: [where, { status }] } });
 
     const [
-      total, openCount, inProgressCount, waitingCount, resolvedCount, closedCount, overdue,
+      total, openCount, inProgressCount, closedCount, overdue,
       reopened, statusGroups, priorityGroups, categoryGroups, branchGroups,       technicianGroups,
       resolvedTechnicianGroups,
     ] = await Promise.all([
       this.prisma.ticket.count({ where }),
       countStatus(TicketStatus.OPEN),
       countStatus(TicketStatus.IN_PROGRESS),
-      countStatus(TicketStatus.WAITING_USER),
-      countStatus(TicketStatus.RESOLVED),
       countStatus(TicketStatus.CLOSED),
       this.prisma.ticket.count({ where: overdueWhere }),
-      this.prisma.ticket.count({ where: { ...where, reopenCount: { gt: 0 } } }),
+      this.prisma.ticket.count({ where: { AND: [where, { reopenCount: { gt: 0 } }] } }),
       this.prisma.ticket.groupBy({ by: ["status"], where, _count: { _all: true } }),
       this.prisma.ticket.groupBy({ by: ["priority"], where, _count: { _all: true } }),
       this.prisma.ticket.groupBy({ by: ["category"], where, _count: { _all: true } }),
       this.prisma.ticket.groupBy({ by: ["branch"], where, _count: { _all: true }, orderBy: { _count: { branch: "desc" } }, take: 50 }),
-      this.prisma.ticket.groupBy({ by: ["assignedAdminId"], where: { ...where, assignedAdminId: { not: null } }, _count: { _all: true }, orderBy: { _count: { assignedAdminId: "desc" } }, take: 50 }),
+      this.prisma.ticket.groupBy({ by: ["assignedAdminId"], where: { AND: [where, { assignedAdminId: { not: null } }] }, _count: { _all: true }, orderBy: { _count: { assignedAdminId: "desc" } }, take: 50 }),
       this.prisma.ticket.groupBy({
         by: ["assignedAdminId"],
         where: {
-          ...where,
-          assignedAdminId: { not: null },
-          status: { in: [TicketStatus.RESOLVED, TicketStatus.CLOSED] },
+          AND: [
+            where,
+            { assignedAdminId: { not: null } },
+            { status: TicketStatus.CLOSED },
+          ],
         },
         _count: { _all: true },
       }),
@@ -109,10 +129,11 @@ export class TicketAnalyticsService {
         SELECT "createdAt" AS created_at, "resolvedAt" AS resolved_at
         FROM "Ticket"
         WHERE 1=1
+          AND ${this.access.scopePredicate(actor)}
           ${query.from ? Prisma.sql`AND "createdAt" >= ${new Date(query.from)}::timestamp` : Prisma.sql``}
           ${utcDateRange(query.from, query.to).lt ? Prisma.sql`AND "createdAt" < ${utcDateRange(query.from, query.to).lt}` : Prisma.empty}
           ${utcDateRange(query.from, query.to).lte ? Prisma.sql`AND "createdAt" <= ${utcDateRange(query.from, query.to).lte}` : Prisma.empty}
-          ${query.status ? Prisma.sql`AND "status"::text = ${query.status}` : Prisma.sql``}
+          ${statusFilter ? Prisma.sql`AND "status"::text = ${statusFilter}` : Prisma.sql``}
           ${query.priority ? Prisma.sql`AND "priority"::text = ${query.priority}` : Prisma.sql``}
           ${query.category ? Prisma.sql`AND "category"::text = ${query.category}` : Prisma.sql``}
           ${query.branch ? Prisma.sql`AND "branch" = ${query.branch}` : Prisma.sql``}
@@ -140,10 +161,11 @@ export class TicketAnalyticsService {
 
     const dateRange = utcDateRange(query.from, query.to);
     const reportFilters = Prisma.sql`
+      AND ${this.access.scopePredicate(actor, "t")}
       ${dateRange.gte ? Prisma.sql`AND t."createdAt" >= ${dateRange.gte}` : Prisma.empty}
       ${dateRange.lt ? Prisma.sql`AND t."createdAt" < ${dateRange.lt}` : Prisma.empty}
       ${dateRange.lte ? Prisma.sql`AND t."createdAt" <= ${dateRange.lte}` : Prisma.empty}
-      ${query.status ? Prisma.sql`AND t."status"::text = ${query.status}` : Prisma.empty}
+      ${statusFilter ? Prisma.sql`AND t."status"::text = ${statusFilter}` : Prisma.empty}
       ${query.priority ? Prisma.sql`AND t."priority"::text = ${query.priority}` : Prisma.empty}
       ${query.category ? Prisma.sql`AND t."category"::text = ${query.category}` : Prisma.empty}
       ${query.branch ? Prisma.sql`AND t."branch" = ${query.branch}` : Prisma.empty}
@@ -164,7 +186,7 @@ export class TicketAnalyticsService {
         FROM "Ticket" t
         WHERE t."resolvedAt" IS NOT NULL
           AND t."resolutionDueAt" IS NOT NULL
-          AND t."status" IN ('RESOLVED', 'CLOSED')
+          AND t."status"::text = 'CLOSED'
           ${reportFilters}
       `),
     ]);
@@ -173,19 +195,25 @@ export class TicketAnalyticsService {
     const resolutionEligible = Number(resolutionSla[0]?.eligible ?? 0n);
     const resolutionCompliant = Number(resolutionSla[0]?.compliant ?? 0n);
     const percent = (count: number) => total ? Math.round(count * 1000 / total) / 10 : 0;
+    const statusTotals = new Map<TicketStatus, number>();
+    for (const group of statusGroups) {
+      const key = visibleStatus(group.status);
+      statusTotals.set(key, (statusTotals.get(key) ?? 0) + group._count._all);
+    }
+    const closedTotal = statusTotals.get(TicketStatus.CLOSED) ?? closedCount;
     return {
       generatedAt: now.toISOString(),
       kpis: {
         total,
         open: openCount,
         inProgress: inProgressCount,
-        waitingUser: waitingCount,
-        resolved: resolvedCount,
-        closed: closedCount,
+        waitingUser: 0,
+        resolved: 0,
+        closed: closedTotal,
         overdue,
         reopened,
       },
-      byStatus: statusGroups.map((g) => ({ key: g.status, count: g._count._all, percent: percent(g._count._all) })),
+      byStatus: [...statusTotals.entries()].map(([key, count]) => ({ key, count, percent: percent(count) })),
       byPriority: priorityGroups.map((g) => ({ key: g.priority, count: g._count._all, percent: percent(g._count._all) })),
       byCategory: categoryGroups.map((g) => ({ key: g.category, count: g._count._all, percent: percent(g._count._all) })),
       byBranch: branchGroups.map((g) => ({ name: g.branch, count: g._count._all, percent: percent(g._count._all) })),
@@ -204,7 +232,7 @@ export class TicketAnalyticsService {
       performance: {
         averageResolutionMinutes,
         resolutionMetrics,
-        openBacklog: openCount + inProgressCount + waitingCount,
+        openBacklog: openCount + inProgressCount,
         overdue,
         reopened,
         sla: {
@@ -215,16 +243,23 @@ export class TicketAnalyticsService {
     };
   }
 
-  async table(query: TicketAnalyticsTableDto) {
-    const where = this.where(query);
+  async table(query: TicketAnalyticsTableDto, actor: AuthenticatedUser) {
+    const baseWhere = this.where(query, actor);
     const search = query.search?.trim();
-    if (search) {
-      Object.assign(where, { OR: [
-        { title: { contains: search, mode: "insensitive" } },
-        { requesterName: { contains: search, mode: "insensitive" } },
-        { assignedAdminName: { contains: search, mode: "insensitive" } },
-      ] });
-    }
+    const where: Prisma.TicketWhereInput = search
+      ? {
+          AND: [
+            baseWhere,
+            {
+              OR: [
+                { title: { contains: search, mode: "insensitive" } },
+                { requesterName: { contains: search, mode: "insensitive" } },
+                { assignedAdminName: { contains: search, mode: "insensitive" } },
+              ],
+            },
+          ],
+        }
+      : baseWhere;
     const skip = (query.page - 1) * query.pageSize;
     const [total, items] = await Promise.all([
       this.prisma.ticket.count({ where }),
@@ -240,12 +275,18 @@ export class TicketAnalyticsService {
         },
       }),
     ]);
-    return { items, total, page: query.page, pageSize: query.pageSize, pageCount: Math.max(1, Math.ceil(total / query.pageSize)) };
+    return {
+      items: items.map((item) => ({ ...item, status: visibleStatus(item.status) })),
+      total,
+      page: query.page,
+      pageSize: query.pageSize,
+      pageCount: Math.max(1, Math.ceil(total / query.pageSize)),
+    };
   }
 
-  async exportCsv(query: TicketAnalyticsTableDto) {
+  async exportCsv(query: TicketAnalyticsTableDto, actor: AuthenticatedUser) {
     const tableQuery = { ...query, page: 1, pageSize: EXPORT_LIMIT };
-    const result = await this.table(tableQuery);
+    const result = await this.table(tableQuery, actor);
     const escape = (value: unknown) => {
       let text = value == null ? "" : String(value);
       if (/^[=+\-@]/.test(text)) text = `'${text}`;

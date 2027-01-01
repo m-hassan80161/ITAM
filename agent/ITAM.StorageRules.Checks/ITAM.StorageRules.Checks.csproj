@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>ITAM.StorageRules.Checks</AssemblyName>
+    <RootNamespace>ITAM.StorageRules.Checks</RootNamespace>
+    <!-- Pure production rules are linked directly and exercised with plain
+         assertions so no test framework or extra NuGet dependency is required. -->
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="../ITAM.WindowsAgent/AgentUpdateScheduleRules.cs" Link="AgentUpdateScheduleRules.cs" />
+    <Compile Include="../ITAM.WindowsAgent/PhysicalStorageClassifier.cs" Link="PhysicalStorageClassifier.cs" />
+    <Compile Include="../ITAM.WindowsAgent/StorageCollectionRules.cs" Link="StorageCollectionRules.cs" />
+  </ItemGroup>
+
+</Project>

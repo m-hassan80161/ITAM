@@ -25,6 +25,10 @@ export class TicketQueryDto {
   status?: TicketStatus;
 
   @IsOptional()
+  @IsIn(["all", "available", "mine", "transferred"])
+  view?: "all" | "available" | "mine" | "transferred";
+
+  @IsOptional()
   @IsEnum(TicketCategory)
   category?: TicketCategory;
 

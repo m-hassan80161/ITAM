@@ -1,6 +1,6 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { BranchOption, BranchPattern, inventoryApi } from "../lib/api";
-import { EmptyState, ErrorState, PageHeader, Skeleton } from "../components/Ui";
+import { EmptyState, ErrorState, SectionHeader, Skeleton } from "../components/Ui";
 import { useLanguage } from "../lib/locale";
 import { usePagination } from "../hooks/usePagination";
 import { Pagination } from "../components/ui/Pagination";
@@ -168,9 +168,9 @@ export function BranchPatternSettings() {
   };
 
   return (
-    <section className="mx-auto w-full max-w-screen-2xl space-y-6 p-3 sm:p-5 lg:p-6">
-      <PageHeader
-        title={localize(isEnglish, "قواعد ربط الأجهزة بالفروع", "Device-to-Branch Assignment Rules")}
+    <div className="space-y-4">
+      <SectionHeader
+        title={localize(isEnglish, "الفروع وقواعد الأجهزة", "Branches & device rules")}
         description={localize(isEnglish, "تتم مطابقة النص داخل الدومين عندما يكون مسجلًا؛ عند عدم وجود دومين تتم المطابقة داخل اسم الجهاز. إذا تطابقت عدة قواعد، يختار النظام النمط الأطول.", "Patterns are matched against the domain when one is available; otherwise, they are matched against the device name. If multiple rules match, the longest pattern takes precedence.")}
       />
       {error && <ErrorState description={error} onRetry={() => void loadRules()} />}
@@ -287,6 +287,6 @@ export function BranchPatternSettings() {
           </>
         )}
       </section>
-    </section>
+    </div>
   );
 }

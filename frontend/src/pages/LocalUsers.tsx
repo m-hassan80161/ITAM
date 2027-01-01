@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   AppUser,
   authApi,
@@ -6,9 +6,11 @@ import {
   UpdateLocalUserInput,
   UserRole,
   inventoryApi,
+  lookupsApi,
 } from "../lib/api";
 import { EmptyState, ErrorState, PageHeader, Skeleton } from "../components/Ui";
 import { useLanguage } from "../lib/locale";
+import { usePermissions } from "../lib/permissions";
 import { usePagination } from "../hooks/usePagination";
 import { Pagination } from "../components/ui/Pagination";
 import { ResizableTable } from "../components/ui/ResizableTable";
@@ -50,6 +52,7 @@ interface LocalUsersProps {
 
 export function LocalUsers({ user, onCredentialsChanged }: LocalUsersProps) {
   const { isEnglish } = useLanguage();
+  const { hasPermission, isSuperAdmin: permIsSuperAdmin } = usePermissions();
   const isEnglishRef = useRef(isEnglish);
   isEnglishRef.current = isEnglish;
   const [users, setUsers] = useState<ManagedUser[]>([]);
@@ -58,6 +61,7 @@ export function LocalUsers({ user, onCredentialsChanged }: LocalUsersProps) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [role, setRole] = useState<UserRole>("EMPLOYEE");
+  const [department, setDepartment] = useState("");
   const [branch, setBranch] = useState("");
   const [managedBranches, setManagedBranches] = useState("");
   const [editing, setEditing] = useState<ManagedUser | null>(null);
@@ -66,6 +70,7 @@ export function LocalUsers({ user, onCredentialsChanged }: LocalUsersProps) {
   const [editUsername, setEditUsername] = useState("");
   const [editPassword, setEditPassword] = useState("");
   const [editRole, setEditRole] = useState<UserRole>("EMPLOYEE");
+  const [editDepartment, setEditDepartment] = useState("");
   const [editBranch, setEditBranch] = useState("");
   const [editManagedBranches, setEditManagedBranches] = useState("");
   const [editIsActive, setEditIsActive] = useState(true);
@@ -80,15 +85,20 @@ export function LocalUsers({ user, onCredentialsChanged }: LocalUsersProps) {
   const [branches, setBranches] = useState<Array<{ name: string; isActive: boolean }>>([]);
   const [branchesLoading, setBranchesLoading] = useState(false);
   const [branchError, setBranchError] = useState("");
+  const [departments, setDepartments] = useState<string[]>([]);
+  const [departmentsLoading, setDepartmentsLoading] = useState(false);
+  const [departmentError, setDepartmentError] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
-  const isSuperAdmin = user.role === "SUPER_ADMIN";
-  const canDelete = isSuperAdmin || user.role === "ADMIN";
+  const isSuperAdmin = permIsSuperAdmin;
+  const canEditDepartment = isSuperAdmin || hasPermission("users.edit");
+  const canDelete = hasPermission("users.delete");
   const query = search.trim().toLocaleLowerCase();
   const filteredUsers = users.filter((account) =>
     !query ||
     account.fullName.toLocaleLowerCase().includes(query) ||
     account.username.toLocaleLowerCase().includes(query) ||
     (account.phone ?? "").toLocaleLowerCase().includes(query) ||
+    (account.department ?? "").toLocaleLowerCase().includes(query) ||
     account.role.toLocaleLowerCase().includes(query) ||
     (account.branch ?? "").toLocaleLowerCase().includes(query) ||
     account.managedBranches.some((value) => value.toLocaleLowerCase().includes(query)),
@@ -124,7 +134,35 @@ export function LocalUsers({ user, onCredentialsChanged }: LocalUsersProps) {
         .catch(() => setBranchError(localize(isEnglishRef.current, "تعذر تحميل قائمة الفروع.", "Unable to load the branch list.")))
         .finally(() => setBranchesLoading(false));
     }
-  }, [isSuperAdmin, loadRetry]);
+    if (canEditDepartment && hasPermission("lookups.view")) {
+      setDepartmentsLoading(true);
+      setDepartmentError("");
+      lookupsApi.list("DEPARTMENT")
+        .then(({ data }) => setDepartments(data.map((item) => item.name)))
+        .catch(() => setDepartmentError(localize(isEnglishRef.current, "تعذر تحميل قائمة الإدارات.", "Unable to load the department list.")))
+        .finally(() => setDepartmentsLoading(false));
+    }
+  }, [isSuperAdmin, loadRetry, canEditDepartment]);
+
+  const departmentOptions: CentralizedSelectOption[] = useMemo(
+    () => departments.map((name) => ({ value: name, label: name })),
+    [departments],
+  );
+  const editDepartmentOptions: CentralizedSelectOption[] = useMemo(
+    () => {
+      const names = editDepartment && !departments.includes(editDepartment)
+        ? [...departments, editDepartment].sort((a, b) => a.localeCompare(b))
+        : departments;
+      return names.map((name) => ({
+        value: name,
+        label: name,
+        ...(!departments.includes(name)
+          ? { secondaryLabel: localize(isEnglish, "غير نشط — محفوظ في السجل الحالي", "Inactive — retained on the current account") }
+          : {}),
+      }));
+    },
+    [departments, editDepartment, isEnglish],
+  );
 
   const activeBranchOptions: CentralizedSelectOption[] = branches
     .filter(({ isActive }) => isActive)
@@ -162,6 +200,7 @@ export function LocalUsers({ user, onCredentialsChanged }: LocalUsersProps) {
     const input: CreateLocalUserInput = {
       fullName,
       ...(phone.trim() ? { phone: phone.trim() } : {}),
+      ...(department.trim() ? { department: department.trim() } : {}),
       username,
       password,
       role,
@@ -176,6 +215,7 @@ export function LocalUsers({ user, onCredentialsChanged }: LocalUsersProps) {
       setPhone("");
       setUsername("");
       setPassword("");
+      setDepartment("");
       setBranch("");
       setManagedBranches("");
       setCreateOpen(false);
@@ -194,6 +234,7 @@ export function LocalUsers({ user, onCredentialsChanged }: LocalUsersProps) {
     setEditUsername(account.username);
     setEditPassword("");
     setEditRole(account.role);
+    setEditDepartment(account.department ?? "");
     setEditBranch(account.branch ?? "");
     setEditManagedBranches(account.managedBranches.join(", "));
     setEditIsActive(account.isActive);
@@ -212,6 +253,7 @@ export function LocalUsers({ user, onCredentialsChanged }: LocalUsersProps) {
       phone: editPhone.trim() || null,
       username: editUsername.trim(),
       ...(editPassword ? { password: editPassword } : {}),
+      ...(canEditDepartment ? { department: editDepartment.trim() || null } : {}),
       ...(isSuperAdmin
         ? {
             role: editRole,
@@ -269,13 +311,13 @@ export function LocalUsers({ user, onCredentialsChanged }: LocalUsersProps) {
   return (
     <section className="space-y-6">
       <PageHeader
-        title={isSuperAdmin ? localize(isEnglish, "إدارة حسابات التطبيق", "Application Accounts") : user.role === "ADMIN" ? localize(isEnglish, "حسابات موظفي الفرع", "Branch Employee Accounts") : localize(isEnglish, "حسابي", "My Account")}
+        title={isSuperAdmin ? localize(isEnglish, "إدارة حسابات التطبيق", "Application Accounts") : hasPermission("users.edit") ? localize(isEnglish, "حسابات موظفي الفرع", "Branch Employee Accounts") : localize(isEnglish, "حسابي", "My Account")}
         description={isSuperAdmin
           ? localize(isEnglish, "إدارة جميع الحسابات والصلاحيات.", "Manage all accounts and permissions.")
-          : user.role === "ADMIN"
+          : hasPermission("users.edit")
             ? localize(isEnglish, `يمكنك تعديل أو تعطيل حسابات الموظفين في فرع ${user.branch ?? "الخاص بك"} فقط.`, `You can edit or deactivate employee accounts in your branch (${user.branch ?? "your branch"}) only.`)
             : localize(isEnglish, "يمكنك تعديل بيانات حسابك فقط.", "You can only edit your own account details.")}
-        actions={isSuperAdmin && (
+        actions={hasPermission("users.create") && (
           <button
             type="button"
             onClick={() => { setCreateOpen(true); setEditing(null); setError(""); }}
@@ -310,6 +352,27 @@ export function LocalUsers({ user, onCredentialsChanged }: LocalUsersProps) {
               <option value="EMPLOYEE">{localize(isEnglish, "موظف", "Employee")}</option><option value="ADMIN">{localize(isEnglish, "مسؤول فرع", "Branch Admin")}</option><option value="MANAGER">{localize(isEnglish, "مدير", "Manager")}</option><option value="SUPER_ADMIN">{localize(isEnglish, "مسؤول النظام", "Super Admin")}</option>
             </select>
           </label>
+          <CentralizedSelect
+            id="create-user-department"
+            className="md:col-span-2"
+            mode="single"
+            label={localize(isEnglish, "الإدارة (اختياري)", "Department (optional)")}
+            value={department}
+            onChange={setDepartment}
+            options={departmentOptions}
+            placeholder={localize(isEnglish, "ابحث عن الإدارة", "Search departments")}
+            emptyMessage={localize(isEnglish, "لا توجد إدارات مطابقة.", "No matching departments.")}
+            loadingMessage={localize(isEnglish, "جارٍ تحميل الإدارات...", "Loading departments...")}
+            retryLabel={localize(isEnglish, "إعادة المحاولة", "Retry")}
+            createErrorFallback={localize(isEnglish, "تعذر تحميل الإدارات.", "Unable to load departments.")}
+            requiredMessage={localize(isEnglish, "اختر إدارة من القائمة.", "Select a department from the list.")}
+            selectedLabel={localize(isEnglish, "الإدارة المحددة", "Selected department")}
+            removeLabel={(label) => localize(isEnglish, `إزالة ${label}`, `Remove ${label}`)}
+            clearLabel={(label) => localize(isEnglish, `مسح ${label}`, `Clear ${label}`)}
+            loading={departmentsLoading}
+            error={departmentError}
+            onRetry={() => setLoadRetry((current) => current + 1)}
+          />
           {(role === "EMPLOYEE" || role === "ADMIN") && (
             <CentralizedSelect
               id="create-user-branch"
@@ -398,6 +461,29 @@ export function LocalUsers({ user, onCredentialsChanged }: LocalUsersProps) {
           <label className="text-sm font-semibold text-slate-800 md:col-span-2">{localize(isEnglish, "كلمة مرور جديدة (اختياري، 6 أحرف على الأقل)", "New Password (optional, at least 6 characters)")}
             <input type="password" minLength={6} maxLength={256} value={editPassword} onChange={(event) => setEditPassword(event.target.value)} className={fieldClass} dir="ltr" />
           </label>
+          {canEditDepartment && (
+            <CentralizedSelect
+              id="edit-user-department"
+              className="md:col-span-2"
+              mode="single"
+              label={localize(isEnglish, "الإدارة (اختياري)", "Department (optional)")}
+              value={editDepartment}
+              onChange={setEditDepartment}
+              options={editDepartmentOptions}
+              placeholder={localize(isEnglish, "ابحث عن الإدارة", "Search departments")}
+              emptyMessage={localize(isEnglish, "لا توجد إدارات مطابقة.", "No matching departments.")}
+              loadingMessage={localize(isEnglish, "جارٍ تحميل الإدارات...", "Loading departments...")}
+              retryLabel={localize(isEnglish, "إعادة المحاولة", "Retry")}
+              createErrorFallback={localize(isEnglish, "تعذر تحميل الإدارات.", "Unable to load departments.")}
+              requiredMessage={localize(isEnglish, "اختر إدارة من القائمة.", "Select a department from the list.")}
+              selectedLabel={localize(isEnglish, "الإدارة المحددة", "Selected department")}
+              removeLabel={(label) => localize(isEnglish, `إزالة ${label}`, `Remove ${label}`)}
+              clearLabel={(label) => localize(isEnglish, `مسح ${label}`, `Clear ${label}`)}
+              loading={departmentsLoading}
+              error={departmentError}
+              onRetry={() => setLoadRetry((current) => current + 1)}
+            />
+          )}
           {isSuperAdmin && (
             <>
               <label className="text-sm font-semibold text-slate-800">{localize(isEnglish, "الدور", "Role")}

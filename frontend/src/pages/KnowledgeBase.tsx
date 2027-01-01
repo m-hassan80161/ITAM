@@ -4,6 +4,7 @@ import { KnowledgeArticle } from "../lib/api";
 import { ticketsApi } from "../lib/ticketsApi";
 import { EmptyState, ErrorState, PageHeader, Skeleton } from "../components/Ui";
 import { useLanguage } from "../lib/locale";
+import { usePermissions } from "../lib/permissions";
 import { usePagination } from "../hooks/usePagination";
 import { Pagination } from "../components/ui/Pagination";
 
@@ -13,6 +14,7 @@ interface KnowledgeBaseLocationState {
 
 export function KnowledgeBase() {
   const { isEnglish } = useLanguage();
+  const { hasPermission } = usePermissions();
   const t = (arabic: string, english: string) => isEnglish ? english : arabic;
   const location = useLocation();
   const [articles, setArticles] = useState<KnowledgeArticle[]>([]);
@@ -57,10 +59,10 @@ export function KnowledgeBase() {
       <PageHeader
         title={t("قاعدة المعرفة", "Knowledge Base")}
         description={t("ابحث عن حلول المشاكل المتكررة وشارك خطوات الحل مع فريق الدعم.", "Find solutions to recurring issues and share them with the support team.")}
-        actions={<Link
+        actions={hasPermission("knowledge.create") && (<Link
           to="/knowledge-base/new"
           className="inline-flex min-h-11 items-center rounded-lg bg-blue-700 px-4 py-2 font-medium text-white hover:bg-blue-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
-        >{t("إضافة مشكلة وحل", "Add an Article")}</Link>}
+        >{t("إضافة مشكلة وحل", "Add an Article")}</Link>)}
       />
       {error && <ErrorState description={error} onRetry={() => void loadArticles(search)} />}
       {noticeMessage && <p role="status" className="rounded-xl border border-green-200 bg-green-50 p-4 text-green-900">{noticeMessage}</p>}
@@ -72,7 +74,7 @@ export function KnowledgeBase() {
 
       {loading ? <div className="ui-card p-5"><Skeleton label={t("جارٍ تحميل المقالات...", "Loading articles...")} /></div> : articles.length === 0 ? (
         <EmptyState title={t("لا توجد مقالات مطابقة", "No matching articles")} description={t("جرّب كلمات بحث أخرى أو أضف مقالًا جديدًا.", "Try different search terms or add a new article.")} action={
-          <Link to="/knowledge-base/new" className="mt-2 inline-flex min-h-11 items-center rounded-lg bg-blue-700 px-4 py-2 font-medium text-white hover:bg-blue-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">{t("إضافة مقال", "Add Article")}</Link>
+          hasPermission("knowledge.create") ? (<Link to="/knowledge-base/new" className="mt-2 inline-flex min-h-11 items-center rounded-lg bg-blue-700 px-4 py-2 font-medium text-white hover:bg-blue-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">{t("إضافة مقال", "Add Article")}</Link>) : undefined
         } />
       ) : (
         <div className="space-y-4" aria-busy={loading}>

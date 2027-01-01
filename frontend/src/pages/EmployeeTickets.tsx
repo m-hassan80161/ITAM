@@ -110,7 +110,6 @@ export function EmployeeTickets({ user, create = false }: EmployeeTicketsProps) 
           <option value="">{closedOnly ? text("الأرشيف: مغلقة", "Archive: Closed") : text("كل الحالات", "All statuses")}</option>
           <option value="OPEN">{text("مفتوحة", "Open")}</option>
           <option value="IN_PROGRESS">{text("قيد المعالجة", "In Progress")}</option>
-          <option value="WAITING_USER">{text("بانتظار الموظف", "Waiting for User")}</option>
         </select>
       </label>
       {showTickets && (loading ? <div className="ui-card p-5"><Skeleton label={text("جارٍ تحميل الطلبات...", "Loading tickets...")} /></div> : tickets.length === 0 ? (

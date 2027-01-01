@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { AppUser } from "../lib/api";
 import { AdminDashboard } from "./AdminDashboard";
 import { ManagerDashboard } from "./ManagerDashboard";
+import { usePermissions } from "../lib/permissions";
 
 interface HomeProps {
   user: AppUser;
@@ -10,14 +11,15 @@ interface HomeProps {
 
 export function Home({ user }: HomeProps) {
   const [searchParams, setSearchParams] = useSearchParams();
-  const isAdmin = user.role === "ADMIN" || user.role === "SUPER_ADMIN";
-  const canMonitor = user.role === "MANAGER" || user.role === "SUPER_ADMIN";
+  const { hasPermission } = usePermissions();
+  const canBranches = hasPermission("tickets.assign");
+  const canManager = hasPermission("tickets.analytics.view");
   const requestedSection = searchParams.get("section");
-  const activeSection = requestedSection === "branches" && isAdmin
+  const activeSection = requestedSection === "branches" && canBranches
     ? "branches"
-    : requestedSection === "manager" && canMonitor
+    : requestedSection === "manager" && canManager
       ? "manager"
-      : canMonitor
+      : canManager
         ? "manager"
         : "branches";
 
@@ -29,8 +31,8 @@ export function Home({ user }: HomeProps) {
 
   return (
     <section className="min-w-0 space-y-6">
-      {activeSection === "branches" && isAdmin && <AdminDashboard user={user} />}
-      {activeSection === "manager" && canMonitor && <ManagerDashboard user={user} />}
+      {activeSection === "branches" && canBranches && <AdminDashboard user={user} />}
+      {activeSection === "manager" && canManager && <ManagerDashboard user={user} />}
     </section>
   );
 }

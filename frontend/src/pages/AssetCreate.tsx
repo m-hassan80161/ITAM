@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { AppUser, AssetTypeOption, BranchOption, assetsApi, inventoryApi, lookupsApi } from "../lib/api";
 import { Modal, PageHeader } from "../components/Ui";
 import { useLanguage } from "../lib/locale";
+import { usePermissions } from "../lib/permissions";
 import { CpanelEmployeePicker } from "../components/CpanelEmployeePicker";
 import { CentralizedSelect, CentralizedSelectOption } from "../components/ui/CentralizedSelect";
 
@@ -11,7 +12,8 @@ const ENGLISH_ERRORS: Record<string, string> = {
   "تعذر تسجيل الجهاز. راجع البيانات وحاول مرة أخرى.": "Could not register the device. Check the information and try again.",
 };
 
-export function AssetCreate({ user }: { user: AppUser }) {
+export function AssetCreate({ user: _user }: { user: AppUser }) {
+  const { hasPermission, isSuperAdmin } = usePermissions();
   const { isEnglish } = useLanguage();
   const t = (arabic: string, english: string) => isEnglish ? english : arabic;
   const navigate = useNavigate();
@@ -51,8 +53,8 @@ export function AssetCreate({ user }: { user: AppUser }) {
       .finally(() => setOptionsLoading(false));
   }, []);
 
-  const canCreateCatalogValues = user.role === "ADMIN" || user.role === "SUPER_ADMIN";
-  const canCreateBranch = user.role === "SUPER_ADMIN";
+  const canCreateCatalogValues = hasPermission("lookups.manage");
+  const canCreateBranch = isSuperAdmin;
   const branchOptions = branches.map(({ name }) => ({ value: name, label: name }));
   const typeOptions = assetTypes.map((option) => ({
     value: option.id,

@@ -74,6 +74,8 @@ export const authApi = {
   }) => api.put("/auth/settings", settings),
   users: () => api.get("/auth/users"),
   createUser: (user: CreateLocalUserInput) => api.post("/auth/users", user),
+  createEmployee: (employee: CreateEmployeeInput) =>
+    api.post<TicketEmployeeOption>("/auth/employees", employee),
   updateUser: (id: string, user: UpdateLocalUserInput) => api.patch(`/auth/users/${id}`, user),
   deleteUser: (id: string, permanentlyAfter30Days: boolean) =>
     api.delete(`/auth/users/${id}`, { data: { permanentlyAfter30Days } }),
@@ -129,12 +131,45 @@ export interface CpanelAssignmentEmail {
 export type UserRole = "EMPLOYEE" | "ADMIN" | "MANAGER" | "SUPER_ADMIN";
 export type TicketCategory = "HARDWARE" | "SOFTWARE" | "NETWORK" | "PRINTER" | "OTHER";
 export type TicketPriority = "LOW" | "MEDIUM" | "HIGH" | "URGENT";
-export type TicketStatus =
-  | "OPEN"
-  | "IN_PROGRESS"
-  | "WAITING_USER"
-  | "RESOLVED"
-  | "CLOSED";
+export type TicketStatus = "OPEN" | "IN_PROGRESS" | "CLOSED";
+
+export type NotificationType =
+  | "TICKET_ASSIGNED"
+  | "TRANSFER_REQUESTED"
+  | "TRANSFER_ACCEPTED"
+  | "TRANSFER_REJECTED"
+  | "TRANSFER_CANCELLED"
+  | "TICKET_REASSIGNED"
+  | "TICKET_CLOSED"
+  | "TICKET_REOPENED"
+  | "TICKET_STATUS_CHANGED";
+
+export interface AppNotification {
+  id: string;
+  userId: string;
+  ticketId: string | null;
+  type: NotificationType;
+  title: string;
+  message: string;
+  isRead: boolean;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export interface TicketAssignmentHistoryEntry {
+  id: string;
+  action: string;
+  actorId: string | null;
+  actorName: string;
+  previousOwnerId: string | null;
+  previousOwnerName: string | null;
+  newOwnerId: string | null;
+  newOwnerName: string | null;
+  previousStatus: TicketStatus | null;
+  newStatus: TicketStatus | null;
+  reason: string | null;
+  createdAt: string;
+}
 
 export interface AppUser {
   id: string;
@@ -146,6 +181,7 @@ export interface AppUser {
   authProvider?: "LOCAL" | "CPANEL";
   branch: string | null;
   managedBranches: string[];
+  permissions?: string[];
 }
 
 export interface CreateLocalUserInput {
@@ -156,6 +192,15 @@ export interface CreateLocalUserInput {
   role: UserRole;
   branch?: string;
   managedBranches?: string[];
+}
+
+export interface CreateEmployeeInput {
+  fullName: string;
+  username: string;
+  phone?: string;
+  password: string;
+  branch: string;
+  department: string;
 }
 
 export interface UpdateLocalUserInput {
@@ -203,6 +248,17 @@ export interface TicketComment {
   author: Pick<AppUser, "id" | "username" | "fullName" | "role"> | null;
 }
 
+export interface TicketEmployeeOption {
+  id: string;
+  username: string;
+  fullName: string;
+  verifiedEmail: string | null;
+  phone: string | null;
+  department: string | null;
+  branch: string | null;
+  role: UserRole;
+}
+
 export interface Ticket {
   id: string;
   ticketNumber: number;
@@ -224,6 +280,9 @@ export interface Ticket {
   requesterPhone: string | null;
   requesterLocation: string | null;
   originBranch: string;
+  affectedEmployeeId?: string | null;
+  reportedBy?: string | null;
+  reportedVia?: "Phone" | "Walk-in" | "Other" | null;
   requesterUsername: string;
   requester: Pick<AppUser, "id" | "username" | "fullName"> | null;
   assignedAdminId: string | null;
@@ -237,6 +296,9 @@ export interface Ticket {
     targetName: string;
     createdAt: string;
   }>;
+  assignmentHistory?: TicketAssignmentHistoryEntry[];
+  createdById?: string | null;
+  assignedById?: string | null;
   attachments: Array<{ id: string; fileName: string; fileSize: number; createdAt: string }>;
   createdAt: string;
   updatedAt: string;
@@ -387,6 +449,22 @@ export const inventoryApi = {
         computerName: computerName?.trim() || undefined,
       },
     }),
+  /**
+   * Hardware Inventory Report (`.xlsx`). Honours the same filters and device
+   * scope as `exportDevices`; the response is a binary Excel workbook.
+   */
+  exportHardwareInventory: (
+    params: { branch?: string; softwareName?: string; computerName?: string; lang?: "ar" | "en" } = {},
+  ) =>
+    api.get<Blob>("/inventory/export/hardware-inventory.xlsx", {
+      params: {
+        branch: params.branch?.trim() || undefined,
+        softwareName: params.softwareName?.trim() || undefined,
+        computerName: params.computerName?.trim() || undefined,
+        lang: params.lang === "en" ? "en" : undefined,
+      },
+      responseType: "blob",
+    }),
   branchPatterns: () => api.get<BranchPattern[]>("/inventory/branch-patterns"),
   branches: (includeInactive = false) =>
     api.get<BranchOption[]>("/inventory/branches", {
@@ -426,7 +504,12 @@ export interface InventoryListItem {
   lastSeenAt: string;
   branch?: string | null;
   owner?: Pick<DeviceOwnerOption, "id" | "username" | "fullName" | "displayName"> | null;
-  linkedAsset?: { id: string; assetCode: string } | null;
+  linkedAsset?: {
+    id: string;
+    assetCode: string;
+    /** Employee recorded in the Asset Register for the linked tracked asset. */
+    employee?: { id: string; name: string; email: string | null } | null;
+  } | null;
   software?: Array<{ id: string; name: string; version: string }>;
   installedSoftware?: Array<{ id: string; name: string; version: string }>;
 }
@@ -738,7 +821,22 @@ export interface WindowsAgent {
   isEnabled: boolean;
   enrolledAt: string;
   online: boolean;
+  enrollmentMethod?: "LEGACY" | "TOKEN";
+  identityStatus?: "ACTIVE" | "PENDING_IDENTITY_RESOLUTION";
+  identityConflictReason?: string | null;
+  deviceId?: string | null;
+  credentialRevokedAt?: string | null;
+  credentialRotatedAt?: string | null;
+  credentialRotationRequestedAt?: string | null;
+  credentialRotationExpiresAt?: string | null;
+  updatePaused?: boolean;
+  pendingServerUrl?: string | null;
 }
+
+export interface WindowsAgentEnrollmentPolicy {
+  automaticEnrollmentEnabled: boolean;
+}
+
 
 export interface WindowsAgentAnalyticsSummary {
   generatedAt: string;
@@ -935,10 +1033,43 @@ export const windowsAgentApi = {
     }),
   configurationPasswordStatus: () =>
     api.get<{ configured: boolean }>("/agent-management/configuration-password/status"),
+  enrollmentPolicy: () =>
+    api.get<WindowsAgentEnrollmentPolicy>("/agent-management/enrollment-policy"),
+  setEnrollmentPolicy: (automaticEnrollmentEnabled: boolean) =>
+    api.put<WindowsAgentEnrollmentPolicy>("/agent-management/enrollment-policy", {
+      automaticEnrollmentEnabled,
+    }),
   setConfigurationPassword: (password: string, confirmation: string) =>
     api.put<{ configured: boolean }>("/agent-management/configuration-password", { password, confirmation }),
   setEnabled: (id: string, isEnabled: boolean, password: string) =>
     api.patch<{ id: string; isEnabled: boolean }>(`/agent-management/${id}/enabled`, { isEnabled, password }),
+  requestCredentialRotation: (id: string, password: string, reason?: string) =>
+    api.post<{
+      id: string;
+      computerName: string;
+      rotationRequestedAt: string;
+      rotationExpiresAt: string;
+      delivery: string;
+    }>(`/agent-management/${id}/credential/rotation`, { password, ...(reason ? { reason } : {}) }),
+  revokeCredential: (id: string, password: string, reason?: string) =>
+    api.post<{ id: string; computerName: string; credentialRevokedAt: string; recovery: string }>(
+      `/agent-management/${id}/credential/revoke`,
+      { password, ...(reason ? { reason } : {}) },
+    ),
+  requestUpdateCheck: (id: string, password: string) =>
+    api.post<{ id: string; updateCheckRequestedAt: string }>(`/agent-management/${id}/update-check`, {
+      password,
+    }),
+  setUpdatePaused: (id: string, paused: boolean, password: string) =>
+    api.post<{ id: string; updatePaused: boolean }>(`/agent-management/${id}/update-paused`, {
+      paused,
+      password,
+    }),
+  setServerUrl: (id: string, serverUrl: string, password: string) =>
+    api.post<{ id: string; pendingServerUrl: string; pendingServerUrlSetAt: string }>(
+      `/agent-management/${id}/server-url`,
+      { serverUrl, password },
+    ),
   delete: (id: string, password: string) =>
     api.post<{ id: string; isDeleted: boolean }>(`/agent-management/${id}/delete`, { password }),
   latestRelease: () => api.get<WindowsAgentRelease>("/agent-management/releases/latest"),
@@ -983,6 +1114,137 @@ export const windowsAgentApi = {
   },
 };
 
+export interface PaginatedResponse<T> {
+  data: T[];
+  total: number;
+  skip: number;
+  take: number;
+}
+
+export interface PendingIdentityAgent {
+  id: string;
+  installId: string;
+  computerName: string;
+  primaryMac: string | null;
+  macAddresses: string[];
+  physicalMacAddresses: string[];
+  biosSerial: string | null;
+  ipAddresses: string[];
+  agentVersion: string;
+  identityStatus: string;
+  identityConflictReason: string | null;
+  identityProofAt: string | null;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  scanStatus: string;
+  awaitingAgentCheckIn: boolean;
+  associatedDevices: Array<{
+    id: string;
+    computerName: string;
+    linkedAsset: { id: string; assetCode: string } | null;
+  }>;
+}
+
+export interface IdentityCandidateAgent {
+  id: string;
+  installId: string;
+  computerName: string;
+  agentVersion: string;
+  lastSeenAt: string;
+  enrolledAt: string;
+  isEnabled: boolean;
+  isDeleted: boolean;
+  identityStatus: string;
+  online: boolean;
+}
+
+export interface IdentityResolutionCandidate {
+  deviceId: string;
+  deviceName: string;
+  biosSerial: string | null;
+  macAddresses: string[];
+  linkedAsset: {
+    id: string;
+    assetCode: string;
+    modelName: string;
+    serialNumber: string | null;
+    manufacturerSerialNumber: string | null;
+  } | null;
+  assetNumber: string | null;
+  currentAgent: IdentityCandidateAgent | null;
+  agentHistory: IdentityCandidateAgent[];
+  lastSeenAt: string;
+}
+
+export interface IdentityResolutionHistoryItem {
+  id: string;
+  admin: { id: string; username: string; fullName: string } | null;
+  pendingAgent: { id: string; installId: string; computerName: string; agentVersion: string } | null;
+  selectedDevice: { id: string; computerName: string } | null;
+  trackedAsset: { id: string; assetCode: string } | null;
+  trackedAssetId: string | null;
+  previousAgentIds: string[];
+  hardwareIdentifiers: Record<string, unknown>;
+  reason: string;
+  resolutionResult: string;
+  resolvedAt: string;
+}
+
+export interface ResolveIdentityInput {
+  deviceId: string;
+  installId: string;
+  reason: string;
+  confirmed: boolean;
+}
+
+export interface ResolveIdentityResult {
+  status: "LINKED";
+  resolutionId: string;
+  resolvedAt: string;
+  agentId: string;
+  deviceId: string;
+  trackedAssetId: string | null;
+  previousAgentIds: string[];
+}
+
+export const deviceIdentityApi = {
+  pending: (params: { search?: string; conflictReason?: string; skip?: number; take?: number } = {}) =>
+    api.get<PaginatedResponse<PendingIdentityAgent>>("/agent-management/identity-resolution/pending", {
+      params,
+    }),
+  candidates: (params: { search?: string; skip?: number; take?: number } = {}) =>
+    api.get<PaginatedResponse<IdentityResolutionCandidate>>(
+      "/agent-management/identity-resolution/candidates",
+      { params },
+    ),
+  history: (params: { search?: string; skip?: number; take?: number } = {}) =>
+    api.get<PaginatedResponse<IdentityResolutionHistoryItem>>(
+      "/agent-management/identity-resolution/history",
+      { params },
+    ),
+  resolve: (agentId: string, input: ResolveIdentityInput) =>
+    api.post<ResolveIdentityResult>(
+      `/agent-management/identity-resolution/${encodeURIComponent(agentId)}/resolve`,
+      input,
+    ),
+};
+
+/** One logical volume of a device (linked to a disk or device-level). */
+export interface StorageVolumeDto {
+  id?: string;
+  diskDriveId?: string | null;
+  driveLetter?: string | null;
+  volumeLabel?: string | null;
+  fileSystem?: string | null;
+  driveType?: string | null;
+  /** LINKED | UNASSOCIATED | AMBIGUOUS (null = legacy row). */
+  associationStatus?: string | null;
+  /** Disk numbers that claim this volume (ambiguous/shared volumes). */
+  associatedDiskNumbers?: number[] | null;
+  capacityBytes?: number | null;
+  freeBytes?: number | null;
+}
+
 export interface ExportDevice {
   id: string;
   computerName: string;
@@ -1007,7 +1269,30 @@ export interface ExportDevice {
     serialNumber: string | null;
   } | null;
   ramModules: Array<{ capacityGb: number; speedMhz: number; slot: string | null }>;
-  disks: Array<{ type: string; totalSpaceGb: number; freeSpaceGb: number }>;
+  disks: Array<{
+    type: string;
+    /** Legacy binary gibibytes (bytes / 1024^3). */
+    totalSpaceGb: number;
+    /** Legacy aggregate free space in binary gibibytes; null = unknown. */
+    freeSpaceGb: number | null;
+    physicalCapacityBytes?: number | null;
+    /** PHYSICAL_DEVICE | OS_DISK | UNKNOWN */
+    capacitySource?: string | null;
+    /** ASSOCIATED | UNASSOCIATED */
+    associationStatus?: string | null;
+    model?: string | null;
+    manufacturer?: string | null;
+    serialNumber?: string | null;
+    firmwareRevision?: string | null;
+    storageInterface?: string | null;
+    formFactor?: string | null;
+    diskNumber?: number | null;
+    volumes?: StorageVolumeDto[];
+  }>;
+  /** Volumes that could not be linked to exactly one disk. */
+  storageVolumes?: StorageVolumeDto[];
+  /** COMPLETE | PARTIAL | FAILED (null = never reported). */
+  storageCollectionStatus?: string | null;
   components: Array<{
     id: string;
     category: string;
@@ -1134,3 +1419,289 @@ export const assetAnalyticsApi = {
   exportCsv: (params: AssetAnalyticsTableParams) =>
     api.get<Blob>("/assets/analytics/export", { params: compactParams(params), responseType: "blob" }),
 };
+
+// ---------------------------------------------------------------------------
+// Software compliance
+// ---------------------------------------------------------------------------
+
+export type SoftwareComplianceState = "COMPLIANT" | "CRITICAL" | "ERROR" | "UNKNOWN" | "EXEMPT";
+export type SoftwareCriticality = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+export type SoftwareVersionComparisonMode = "EXACT_VERSION" | "MINIMUM_VERSION";
+export type SoftwareScopeMode = "ALL_DEVICES" | "SELECTED";
+export type SoftwarePolicyStatusFilter = "ENABLED" | "DISABLED" | "ALL";
+/** Inventory freshness of an evaluation result (derived from the backend reason). */
+export type SoftwareComplianceFreshness = "FRESH" | "STALE" | "NEVER";
+
+export interface SoftwareComplianceCounts {
+  total: number;
+  compliant: number;
+  critical: number;
+  outdated: number;
+  unknown: number;
+  exempt: number;
+}
+
+export interface SoftwarePolicySummary {
+  id: string;
+  name: string;
+  publisher: string | null;
+  category: string | null;
+  approvedVersion: string | null;
+  minimumVersion: string | null;
+  comparisonMode: SoftwareVersionComparisonMode;
+  criticality: SoftwareCriticality;
+  isMandatory: boolean;
+  isActive: boolean;
+  scopeMode: SoftwareScopeMode;
+  description: string | null;
+  aliasCount: number;
+  targetCount: number;
+  exemptionCount: number;
+  updatedAt: string;
+  createdAt: string;
+}
+
+export interface SoftwareComplianceOverviewRow extends SoftwarePolicySummary {
+  counts: SoftwareComplianceCounts;
+  installedDevices: number;
+  compliancePercent: number | null;
+  evaluated: boolean;
+}
+
+export interface SoftwareCompliancePagination {
+  page: number;
+  pageSize: number;
+  total: number;
+  pageCount: number;
+}
+
+export interface SoftwareComplianceOverviewResponse {
+  summary: {
+    totalPolicies: number;
+    activePolicies: number;
+    disabledPolicies: number;
+    scopeDeviceCount: number;
+    evaluatedResults: number;
+    compliantDevices: number;
+    criticalDevices: number;
+    updateRequiredDevices: number;
+    unknownDevices: number;
+    exemptDevices: number;
+    compliancePercent: number | null;
+    staleAfterHours: number;
+    generatedAt: string;
+  };
+  categories: string[];
+  data: SoftwareComplianceOverviewRow[];
+  pagination: SoftwareCompliancePagination;
+}
+
+export interface SoftwarePolicyDetail {
+  policy: SoftwarePolicySummary & {
+    aliases: Array<{ id: string; name: string; publisher: string | null }>;
+    branches: string[];
+    devices: string[];
+  };
+  counts: SoftwareComplianceCounts;
+  installedDevices: number;
+  exemptedDevices: number;
+  scopeDeviceCount: number;
+  evaluated: boolean;
+  compliancePercent: number | null;
+  exemptions: Array<{
+    id: string;
+    deviceId: string;
+    computerName: string;
+    reason: string;
+    expiresAt: string | null;
+    createdAt: string;
+  }>;
+  staleAfterHours: number;
+  generatedAt: string;
+}
+
+export interface SoftwarePolicyDeviceRow {
+  deviceId: string;
+  computerName: string;
+  branch: string | null;
+  state: SoftwareComplianceState;
+  reason: string;
+  installedVersion: string | null;
+  approvedVersion: string | null;
+  requiredVersion: string | null;
+  lastInventoryAt: string | null;
+}
+
+export interface SoftwareComplianceReportRow {
+  deviceId: string;
+  computerName: string;
+  serialNumber: string | null;
+  branch: string | null;
+  department: string | null;
+  /** `null` unless the caller may view the device inventory assignment. */
+  assignedUser: string | null;
+  policyId: string;
+  policyName: string;
+  category: string | null;
+  criticality: SoftwareCriticality;
+  isMandatory: boolean;
+  state: SoftwareComplianceState;
+  reason: string;
+  installedVersion: string | null;
+  approvedVersion: string | null;
+  requiredVersion: string | null;
+  lastInventoryAt: string | null;
+  freshness: SoftwareComplianceFreshness;
+}
+
+/** Server-side per-software rollup of the filtered report rows. */
+export interface SoftwareComplianceBreakdownRow {
+  policyId: string;
+  name: string;
+  approvedVersion: string | null;
+  requiredVersion: string | null;
+  criticality: SoftwareCriticality;
+  isMandatory: boolean;
+  compliant: number;
+  outdated: number;
+  missing: number;
+  unknown: number;
+  exempt: number;
+  total: number;
+}
+
+export interface SoftwareComplianceReportResponse {
+  data: SoftwareComplianceReportRow[];
+  software: SoftwareComplianceBreakdownRow[];
+  summary: SoftwareComplianceCounts & {
+    compliancePercent: number | null;
+    staleAfterHours: number;
+    generatedAt: string;
+  };
+  pagination: SoftwareCompliancePagination;
+}
+
+export interface SoftwarePolicyHistoryRow {
+  id: string;
+  action: string;
+  summary: string;
+  changes: Record<string, { previous: unknown; next: unknown }> | null;
+  actorId: string | null;
+  actor: { id: string; fullName: string; username: string } | null;
+  createdAt: string;
+}
+
+export interface SoftwareExemptionRow {
+  id: string;
+  deviceId: string;
+  computerName: string;
+  reason: string;
+  expiresAt: string | null;
+  createdAt: string;
+  active?: boolean;
+}
+
+export interface SoftwareDeviceComplianceResponse {
+  device: { id: string; computerName: string; branch: string | null; lastInventoryAt: string | null };
+  summary: SoftwareComplianceCounts & {
+    policyCount: number;
+    compliancePercent: number | null;
+    staleAfterHours: number;
+  };
+  results: Array<{
+    policyId: string;
+    softwareName: string;
+    category: string | null;
+    criticality: SoftwareCriticality;
+    isMandatory: boolean;
+    comparisonMode: SoftwareVersionComparisonMode;
+    state: SoftwareComplianceState;
+    reason: string;
+    installedVersion: string | null;
+    approvedVersion: string | null;
+    requiredVersion: string | null;
+    lastInventoryAt: string | null;
+  }>;
+  generatedAt: string;
+}
+
+/** Query parameters accepted by `GET /software-compliance/report` (and the CSV export). */
+export interface SoftwareComplianceReportParams {
+  policyId?: string;
+  state?: SoftwareComplianceState;
+  branch?: string;
+  department?: string;
+  device?: string;
+  criticality?: SoftwareCriticality;
+  freshness?: SoftwareComplianceFreshness;
+  search?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface SoftwarePolicyInput {
+  name: string;
+  publisher?: string;
+  category?: string;
+  approvedVersion?: string;
+  minimumVersion?: string;
+  comparisonMode?: SoftwareVersionComparisonMode;
+  criticality?: SoftwareCriticality;
+  isMandatory?: boolean;
+  scopeMode?: SoftwareScopeMode;
+  scopeBranchNames?: string[];
+  scopeDeviceIds?: string[];
+  description?: string;
+  isActive?: boolean;
+  aliases?: Array<{ name: string; publisher?: string }>;
+}
+
+export const softwareComplianceApi = {
+  overview: (params: {
+    search?: string;
+    category?: string;
+    criticality?: SoftwareCriticality;
+    status?: SoftwarePolicyStatusFilter;
+    sortBy?: string;
+    sortDir?: "asc" | "desc";
+    page?: number;
+    pageSize?: number;
+  }) => api.get<SoftwareComplianceOverviewResponse>("/software-compliance/overview", { params: compactParams(params) }),
+  policies: () =>
+    api.get<Array<Pick<SoftwarePolicySummary, "id" | "name" | "publisher" | "category" | "approvedVersion" | "criticality" | "isActive" | "scopeMode">>>(
+      "/software-compliance/policies",
+    ),
+  createPolicy: (input: SoftwarePolicyInput) => api.post<SoftwarePolicySummary>("/software-compliance/policies", input),
+  updatePolicy: (id: string, input: Partial<SoftwarePolicyInput>) =>
+    api.patch<SoftwarePolicySummary>(`/software-compliance/policies/${id}`, input),
+  setPolicyStatus: (id: string, isActive: boolean) =>
+    api.post<SoftwarePolicySummary>(`/software-compliance/policies/${id}/status`, { isActive }),
+  policyDetail: (id: string) => api.get<SoftwarePolicyDetail>(`/software-compliance/policies/${id}`),
+  policyDevices: (id: string, params: { state?: SoftwareComplianceState; search?: string; page?: number; pageSize?: number }) =>
+    api.get<{ policy: SoftwarePolicySummary; data: SoftwarePolicyDeviceRow[]; pagination: SoftwareCompliancePagination; generatedAt: string }>(
+      `/software-compliance/policies/${id}/devices`,
+      { params: compactParams(params) },
+    ),
+  policyHistory: (id: string, params: { page?: number; pageSize?: number }) =>
+    api.get<{ data: SoftwarePolicyHistoryRow[]; pagination: SoftwareCompliancePagination }>(
+      `/software-compliance/policies/${id}/history`,
+      { params: compactParams(params) },
+    ),
+  policyExemptions: (id: string, params: { page?: number; pageSize?: number }) =>
+    api.get<{ data: SoftwareExemptionRow[]; pagination: SoftwareCompliancePagination }>(
+      `/software-compliance/policies/${id}/exemptions`,
+      { params: compactParams(params) },
+    ),
+  addExemption: (id: string, input: { deviceId: string; reason: string; expiresAt?: string }) =>
+    api.post<SoftwareExemptionRow>(`/software-compliance/policies/${id}/exemptions`, input),
+  removeExemption: (id: string, exemptionId: string) =>
+    api.delete<{ id: string; removed: boolean }>(`/software-compliance/policies/${id}/exemptions/${exemptionId}`),
+  device: (deviceId: string) =>
+    api.get<SoftwareDeviceComplianceResponse>(`/software-compliance/devices/${deviceId}`),
+  report: (params: SoftwareComplianceReportParams) =>
+    api.get<SoftwareComplianceReportResponse>("/software-compliance/report", { params: compactParams(params) }),
+  exportReport: (params: SoftwareComplianceReportParams) =>
+    api.get<Blob>("/software-compliance/report/export.csv", { params: compactParams(params), responseType: "blob" }),
+};
+
+

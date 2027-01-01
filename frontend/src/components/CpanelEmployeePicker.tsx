@@ -1,7 +1,8 @@
-import { type KeyboardEvent, useEffect, useId, useState } from "react";
+import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { CpanelAssignmentEmail, authApi } from "../lib/api";
 import { useLanguage } from "../lib/locale";
+import { FloatingPanel } from "./ui/FloatingPanel";
 
 interface CpanelEmployeePickerProps {
   email: string;
@@ -24,6 +25,7 @@ export function CpanelEmployeePicker({
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   const [activeIndex, setActiveIndex] = useState(0);
+  const anchorRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const prefix = query.trim();
@@ -84,6 +86,7 @@ export function CpanelEmployeePicker({
   return (
     <div className="space-y-3">
       <div
+        ref={anchorRef}
         className="relative"
         onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
@@ -119,12 +122,17 @@ export function CpanelEmployeePicker({
           className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-start focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
           placeholder={t("مثال: m.hassan@rowad-eg.com", "e.g. m.hassan@rowad-eg.com")}
         />
-        {open && (
+        <FloatingPanel
+          open={open}
+          anchorRef={anchorRef}
+          matchAnchorWidth
+          onDismiss={() => setOpen(false)}
+          className="rounded-lg border border-slate-200 bg-white p-1 shadow-lg"
+        >
           <div
             id={`${id}-options`}
             role="listbox"
             aria-label={t("البريد المسجل في cPanel", "Email records in cPanel")}
-            className="absolute inset-x-0 top-full z-20 mt-1 max-h-64 overflow-y-auto rounded-lg border border-slate-200 bg-white p-1 shadow-lg"
           >
             {loading ? (
               <p role="status" className="px-3 py-3 text-sm text-slate-600">{t("جارٍ البحث...", "Searching...")}</p>
@@ -165,7 +173,7 @@ export function CpanelEmployeePicker({
               <p className="px-3 py-3 text-sm text-slate-600">{t("اكتب حرفًا واحدًا على الأقل لبدء البحث.", "Enter at least one character to search.")}</p>
             )}
           </div>
-        )}
+        </FloatingPanel>
       </div>
 
       <label htmlFor={`${id}-display-name`} className="block space-y-1 text-sm font-medium text-slate-700">

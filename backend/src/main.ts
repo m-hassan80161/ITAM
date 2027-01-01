@@ -7,10 +7,22 @@ import { AppModule } from "./app.module";
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, { bodyParser: false });
+  const expressApp = app.getHttpAdapter().getInstance();
+  expressApp.disable("x-powered-by");
   app.use(express.json({ limit: "2mb" }));
   app.use(express.urlencoded({ extended: true, limit: "2mb" }));
+  const allowedOrigins = (process.env.FRONTEND_ORIGIN || "")
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean);
   app.enableCors({
-    origin: process.env.FRONTEND_ORIGIN || true,
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.includes(origin)) {
+        callback(null, true);
+      } else {
+        callback(null, false);
+      }
+    },
     credentials: true,
   });
 
@@ -26,7 +38,12 @@ async function bootstrap() {
     )
     .setVersion("1.0")
     .build();
-  const document = SwaggerModule.setup("api/docs", app, SwaggerModule.createDocument(app, config));
+  const swaggerEnabled =
+    process.env.NODE_ENV !== "production" ||
+    process.env.SWAGGER_ENABLED === "true";
+  if (swaggerEnabled) {
+    SwaggerModule.setup("api/docs", app, SwaggerModule.createDocument(app, config));
+  }
 
   const port = process.env.PORT || 3000;
   
@@ -34,6 +51,10 @@ async function bootstrap() {
   await app.listen(port, '0.0.0.0');
   
   // eslint-disable-next-line no-console
-  console.log(`Backend listening on port ${port} — docs at /api/docs`);
+  console.log(
+    swaggerEnabled
+      ? `Backend listening on port ${port} — docs at /api/docs`
+      : `Backend listening on port ${port}`,
+  );
 }
 bootstrap();

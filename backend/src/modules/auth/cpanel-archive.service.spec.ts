@@ -13,7 +13,7 @@ describe("CpanelArchiveService.importAccounts", () => {
     department: null,
     role: UserRole.ADMIN,
     branch: null,
-    managedBranches: [],
+    managedBranches: [], permissions: ["cpanel.view", "cpanel.manage"],
   };
   let createMany: jest.Mock;
   let findMany: jest.Mock;
@@ -48,7 +48,7 @@ describe("CpanelArchiveService.importAccounts", () => {
 
   it("rejects users without cPanel administration access", async () => {
     await expect(service.importAccounts(
-      { ...admin, role: UserRole.MANAGER },
+      { ...admin, role: UserRole.MANAGER, permissions: [] },
       ["it@example.com"],
     )).rejects.toBeInstanceOf(ForbiddenException);
     expect(createMany).not.toHaveBeenCalled();

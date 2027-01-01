@@ -7,6 +7,7 @@ import { ConfirmDialog, EmptyState, ErrorState, Modal, PageHeader, Skeleton } fr
 import { Pagination } from "../components/ui/Pagination";
 import { usePagination } from "../hooks/usePagination";
 import { useLanguage } from "../lib/locale";
+import { usePermissions } from "../lib/permissions";
 import { Pencil, Trash2, X } from "lucide-react";
 
 interface KnowledgeArticleDetailProps {
@@ -37,8 +38,9 @@ function createFileUrl(dataUrl: string, mimeType: string) {
   return URL.createObjectURL(new Blob([bytes], { type: mimeType }));
 }
 
-export function KnowledgeArticleDetail({ user }: KnowledgeArticleDetailProps) {
+export function KnowledgeArticleDetail({ user: _user }: KnowledgeArticleDetailProps) {
   const { isEnglish } = useLanguage();
+  const { hasPermission } = usePermissions();
   const t = (arabic: string, english: string) => isEnglish ? english : arabic;
   const { id = "" } = useParams();
   const location = useLocation();
@@ -61,7 +63,7 @@ export function KnowledgeArticleDetail({ user }: KnowledgeArticleDetailProps) {
   const [problem, setProblem] = useState(stateArticle?.id === id ? stateArticle.problem : "");
   const [solution, setSolution] = useState(stateArticle?.id === id ? stateArticle.solution : "");
   const [keywords, setKeywords] = useState(stateArticle?.id === id ? stateArticle.keywords : "");
-  const canManageArticle = user.role === "ADMIN" || user.role === "SUPER_ADMIN";
+  const canManageArticle = hasPermission("knowledge.edit");
   const attachmentPagination = usePagination(article?.attachments ?? [], {
     storageKey: `knowledge-article-${id}-attachments`,
     defaultSize: 10,

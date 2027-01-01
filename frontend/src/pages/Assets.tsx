@@ -5,6 +5,7 @@ import { TrackedAsset, assetsApi } from "../lib/api";
 import { BarcodeCameraScanner } from "../components/BarcodeCameraScanner";
 import { EmptyState, ErrorState, PageHeader, Skeleton } from "../components/Ui";
 import { useLanguage } from "../lib/locale";
+import { usePermissions } from "../lib/permissions";
 import { usePagination } from "../hooks/usePagination";
 import { Pagination } from "../components/ui/Pagination";
 import { ResizableTable } from "../components/ui/ResizableTable";
@@ -14,6 +15,7 @@ import { printAssetLabels } from "../lib/assetPrinting";
 
 export function Assets() {
   const { isEnglish } = useLanguage();
+  const { hasPermission } = usePermissions();
   const t = (arabic: string, english: string) => isEnglish ? english : arabic;
   const [assets, setAssets] = useState<TrackedAsset[]>([]);
   const [total, setTotal] = useState(0);
@@ -122,7 +124,7 @@ export function Assets() {
         actions={<>
           <Link to="/assets/maintenance" className="inline-flex min-h-11 items-center justify-center rounded-xl border border-blue-700 px-4 py-2 text-center font-medium text-blue-700 transition hover:bg-blue-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">{t("سجل الصيانات والتحركات", "Maintenance and Movement History")}</Link>
           <Link to="/reports?tab=assets" className="inline-flex min-h-11 items-center justify-center rounded-xl border border-blue-700 px-4 py-2 text-center font-medium text-blue-700 transition hover:bg-blue-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">{t("مركز التقارير", "Reports Center")}</Link>
-          <Link to="/assets/new" className="inline-flex min-h-11 items-center justify-center rounded-xl bg-blue-700 px-4 py-2 text-center font-medium text-white transition hover:bg-blue-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">{t("تسجيل جهاز جديد", "Register a Device")}</Link>
+          {hasPermission("assets.create") && (<Link to="/assets/new" className="inline-flex min-h-11 items-center justify-center rounded-xl bg-blue-700 px-4 py-2 text-center font-medium text-white transition hover:bg-blue-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">{t("تسجيل جهاز جديد", "Register a Device")}</Link>)}
         </>}
       />
 

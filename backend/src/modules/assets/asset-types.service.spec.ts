@@ -69,7 +69,7 @@ describe("AssetsService asset types", () => {
         department: null,
         role: UserRole.ADMIN,
         branch: "Main branch",
-        managedBranches: [],
+        managedBranches: [], permissions: [],
       },
       { type: assetType.id, modelName: "Scanner model", branch: "Main branch" },
     );

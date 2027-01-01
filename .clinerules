@@ -1,0 +1,45 @@
+
+# ITAM Project Rules
+
+## Build Execution Policy
+
+Builds are expensive. Run them sparingly and deliberately — never as a reflex after every small edit.
+
+### Forbidden during development
+
+- Do NOT run a build after every small change, or after every individual file you modify.
+- Do NOT repeatedly run any of the following while a task is in progress:
+  - `npm run build`
+  - `npx vite build`
+  - `vite build`
+  - `docker compose build`
+  - `docker-compose build`
+
+### While developing
+
+- Use `npx tsc --noEmit` when you need to check for TypeScript errors, provided it fits the current package and its configuration.
+- You may use ESLint or targeted tests to verify changes when needed.
+- Do NOT rebuild Docker images just because application files changed.
+- Do NOT run a build merely to double-check after each edit.
+- Batch related changes together, then verify them in one pass.
+
+### At the end of the task
+
+- Run a single build at the very end of the task, only if it is necessary for final verification.
+- Run a Docker build only when the task requires a Docker image or Docker configuration change that genuinely needs a rebuild.
+- If a technical reason genuinely requires an early build, explain the reason first — and do not repeat it without justification.
+
+### Important conditions
+
+- This policy applies to ALL future tasks in this project.
+- Never skip necessary tests or ignore TypeScript errors because of this policy.
+- Passing TypeScript checks is NOT a substitute for a passing production build.
+- Do not change any project settings or scripts to implement this policy.
+
+## Context & Token Efficiency
+
+- Read only files relevant to the current task.
+- Prefer targeted searches over reading entire files.
+- Never reread unchanged files or repeat completed investigations.
+- Make minimal changes and avoid unrelated refactoring.
+- Keep tool output and final reports concise.

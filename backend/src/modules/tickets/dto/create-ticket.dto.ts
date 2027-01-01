@@ -1,5 +1,7 @@
 import { RemoteSupportType, TicketCategory, TicketPriority } from "@prisma/client";
-import { ArrayUnique, IsArray, IsDateString, IsEmail, IsEnum, IsOptional, IsString, IsUUID, Matches, MaxLength, MinLength } from "class-validator";
+import { ArrayUnique, IsArray, IsDateString, IsEmail, IsEnum, IsIn, IsOptional, IsString, IsUUID, Matches, MaxLength, MinLength, ValidateIf } from "class-validator";
+
+export type ReportedVia = "Phone" | "Walk-in" | "Other";
 
 export class CreateTicketDto {
   @IsString()
@@ -34,7 +36,8 @@ export class CreateTicketDto {
   @IsUUID()
   requesterId?: string;
 
-  @IsOptional()
+  // An explicit empty string clears an affected employee's saved email.
+  @ValidateIf((dto: CreateTicketDto) => dto.requesterEmail !== undefined && dto.requesterEmail !== "")
   @IsEmail()
   @MaxLength(254)
   requesterEmail?: string;
@@ -55,7 +58,8 @@ export class CreateTicketDto {
   @IsDateString()
   createdAt?: string;
 
-  @IsOptional()
+  // An explicit empty string clears an affected employee's saved phone number.
+  @ValidateIf((dto: CreateTicketDto) => dto.requesterPhone !== undefined && dto.requesterPhone !== "")
   @IsString()
   @Matches(/^[+0-9().\-\s]{1,32}$/)
   @MaxLength(32)
@@ -88,4 +92,20 @@ export class CreateTicketDto {
   @MinLength(1)
   @MaxLength(100)
   anydeskId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(120)
+  affectedEmployeeId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(100)
+  reportedBy?: string;
+
+  @IsOptional()
+  @IsIn(["Phone", "Walk-in", "Other"])
+  reportedVia?: ReportedVia;
 }

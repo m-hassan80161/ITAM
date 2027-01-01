@@ -38,6 +38,11 @@ export class CreateLocalUserDto {
   @IsOptional()
   @IsString()
   @MaxLength(120)
+  department?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
   branch?: string;
 
   @IsOptional()
