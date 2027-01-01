@@ -116,3 +116,4 @@ stable installation identity and indexed MAC addresses. The backend retains
 historical device records; the retired PowerShell ingestion endpoint is no
 longer available. Admins can inspect hardware/software snapshots, maintain
 manually managed peripherals, and review the component change history.
+f
