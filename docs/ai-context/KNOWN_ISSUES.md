@@ -35,7 +35,7 @@ Severity IDs cross-reference [`SECURITY_AUDIT.md`](./SECURITY_AUDIT.md). “Open
 
 | ID | Issue | Notes |
 |---|---|---|
-| SA-01 | Framework-level npm advisories that need `@nestjs/*` **major** upgrade (`GHSA-36xv-jgw5-4q75`, `qs`, `file-type`); `js-yaml` high is unreachable only because Swagger is off in production | Upgrade task or formal written acceptance |
+| SA-01 | Framework-level npm advisories that need `@nestjs/*` **major** upgrade (`GHSA-36xv-jgw5-4q75`, `qs`, `file-type`) | **Partial remediation 2027-01-01:** Trivy's `CVE-2026-162278` finding for `js-yaml@4.3.2` is addressed with exact `4.3.3` overrides and lockfiles in backend/frontend; Trivy CI rerun pending. Remaining framework advisories still need review. |
 | SA-02 | Password floor is 6 characters; no complexity/reuse/expiry policy | Policy decision needed |
 | SA-03 | Active endpoint certificate, SAN, and MSI-installed trust state are environment-specific | Source requires normal certificate validation and MSI installs a public certificate into Local Machine Root. Windows/deployment match is **Not Verified**; a self-signed certificate is not automatically invalid if the exact certificate is trusted and the SAN matches. |
 | SA-04 | Historical enrollment-token exposure | **Superseded:** tokenless public enrollment removed the token provisioning path; the Agent removes a legacy registry token. Historical finding retained. |
