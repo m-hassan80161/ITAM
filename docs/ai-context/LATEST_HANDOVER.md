@@ -2,10 +2,11 @@
 
 > **Living handoff note between AI agents.** Update at the end of every significant task: refresh the snapshot, move items to Completed, record actual test results. Never invent results.
 >
-> Last updated: **2027-01-01** (Report Center hardware export delivery-path verification). Branch: `devolp` (verify with `git branch --show-current`; never switch branches without instruction).
+> Last updated: **2027-01-01** (completed primary-checkout builds and targeted tests after promoting the pre-merge DEVOLP source). Current primary `devolp` is at `cafb9e3`; see [`DEVOLP_RESTORATION_REPORT.md`](./DEVOLP_RESTORATION_REPORT.md).
 
 ## Current snapshot (2027-01-01)
 
+- **Primary-checkout validation:** backend and frontend `npm ci` succeeded; backend build and frontend type-check/build passed; 6 targeted Inventory/Software Compliance suites passed (93 tests). Compiled NestJS initialized modules and registered XLSX/Software Compliance routes, but startup did not complete because `DATABASE_URL` was unavailable in the process environment. No DB or production service was touched. Exact evidence is in [`DEVOLP_RESTORATION_REPORT.md`](./DEVOLP_RESTORATION_REPORT.md).
 - Runtime architecture: React 18/TypeScript/Vite, NestJS 10/Prisma 5/PostgreSQL 16, .NET 10 Windows Agent + WiX MSI, Docker Compose/Nginx, GitHub Actions. [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md) is canonical; this directory's `ARCHITECTURE.md` is an entry point.
 - Agent enrollment is public, HTTPS, and tokenless by approved design. Public access alone is not a Critical finding; fake-registration/resource-exhaustion risks remain. Source includes Nginx/application limits, but deployed effectiveness is **Not Verified**. Policy-table read failure defaults enrollment to enabled with a warning.
 - M-14 anti-takeover fix: a fresh install ID matching a Device already associated with any Agent row is routed to administrator identity resolution. A revoked existing Install ID now returns `409` without changing the Agent or issuing a replacement credential (H-07); focused tests and backend type-check passed.
@@ -15,6 +16,7 @@
 - Current source-tree measurements and exact commands are in [`DOCUMENTATION_REMEDIATION_AND_VERIFICATION_REPORT.md`](./DOCUMENTATION_REMEDIATION_AND_VERIFICATION_REPORT.md). They are not database or deployed-system counts.
 - Physical inventory now merges OS/physical records only on a one-to-one exact `MSFT_StorageObject.UniqueId`, de-duplicates volumes using stable identity, and staggers recurring automatic update checks hourly; implementation and evidence are in [`PHYSICAL_STORAGE_DUPLICATION_AND_AGENT_UPDATE_IMPLEMENTATION.md`](./PHYSICAL_STORAGE_DUPLICATION_AND_AGENT_UPDATE_IMPLEMENTATION.md).
 - Both the Reports Center Inventory & Agents export and the export in `/devices` now download the Hardware Inventory XLSX workbook. The device-page action replaced the former CSV control and preserves its selected branch/software/device-name filters through the XLSX endpoint. Latest local build/browser evidence is in the newest handover section below; backend, database, and production/staging remain unchanged.
+- The reflog records `cafb9e3` pushed before merge commit `41390d4`, then records `41390d4` pushed at 22:47. The primary local `devolp` checkout is now at `cafb9e3`; merge/target backup refs and the separate `restore/devolp-last-pushed` worktree remain. The original uncommitted diff and untracked report are preserved under the protected session backup directory. No fetch or production operation was performed; details are in [`DEVOLP_RESTORATION_REPORT.md`](./DEVOLP_RESTORATION_REPORT.md).
 - The worktree was already heavily modified before this remediation. Preserve every pre-existing modification and untracked file. The final status is recorded below by the new handover section.
 
 > **Historical-note boundary:** the sections that follow contain snapshots from earlier tasks. In particular, older token-required enrollment descriptions, migration “not applied” statements, counts, and security live-probe results are historical unless the current snapshot or the latest dated handover explicitly re-verifies them. Do not treat those sections as current operational instructions.
@@ -2483,3 +2485,92 @@ The local files remain in place for development. `.env`, `nginx/certs/server.key
 - [x] No staging, commit, push, or deployment.
 - [x] No Git history rewrite.
 - [x] No container rebuild, restart, or database operation.
+- [x] Recovery test servers on ports 3001/5175 gracefully stopped after PID verification.
+
+## Promoting validated DEVOLP recovery to primary checkout (2027-01-01)
+
+### 1. Task title and objective
+- Title: Promoting the validated `cafb9e3` source to the primary project path
+- Objective: Make the primary local project branch `devolp` point to the exact validated pre-merge source while preserving the merge, prior changes, and recovery worktree.
+- Requested by: project owner | Assistant: Copilot SDK in VS Code
+
+### 2. Current phase
+Validation and handover — primary checkout promoted; verification results are recorded in the restoration report.
+
+### 3. Scope and acceptance criteria
+- In scope: move local `devolp` to `cafb9e3`, preserve former worktree changes/references, stop recovery test processes, validate from the primary path.
+- Out of scope: remote refs, push, deployment, migrations, production operations.
+- Acceptance criteria: primary directory branch `devolp`, HEAD exact target, no unexpected source differences, builds/tests/runtime verified.
+- Must not change: remote `origin/devolp`, database/schema/data, APIs, roles, production.
+
+### 4. Files inspected
+- `AGENTS.md`, `docs/ai-context/LATEST_HANDOVER.md`, `docs/ai-context/DEVOLP_RESTORATION_REPORT.md`
+- Git refs/worktrees, original tracked diff/untracked list, recovery worktree commit, process IDs and ports.
+
+### 5. Files created
+- Protected local preservation directory: `/home/mohamed/.copilot/session-state/230e9125-c047-4f1b-88b6-338c6e8d730b/files/itam-promotion-preservation-20270101/`
+
+### 6. Files modified
+- `docs/ai-context/DEVOLP_RESTORATION_REPORT.md` — added primary promotion and validation evidence.
+- `docs/ai-context/LATEST_HANDOVER.md` — refreshed current snapshot and this handover.
+- The promoted application source was restored from `cafb9e3` without source edits.
+
+### 7. Implementation details
+- Backend: restored exact target source; recovery test backend stopped gracefully.
+- Frontend: restored exact target source; recovery Vite process stopped gracefully.
+- Agent: unchanged.
+- Database: unchanged; no migration.
+- Docs: restoration report and current handover updated.
+
+### 8. Completed work
+- [x] Verified backup refs and target worktree before promotion.
+- [x] Backed up exact original tracked diff and untracked restoration report with matching checksums.
+- [x] Moved local `devolp` to `cafb9e3` and restored tracked files.
+- [x] Preserved `41390d4`, both backup tags, and the recovery worktree.
+- [x] Gracefully stopped the identified recovery test servers.
+- [x] Backend/frontend builds and focused tests from the primary path passed.
+
+### 9. Incomplete work
+- [ ] None for the approved local promotion. Live remote state remains unverified because no fetch was performed.
+
+### 10. Exact stopping point
+Primary path `/home/mohamed/Projects/ITAM-V2.1/it-asset` is on local branch `devolp` at `cafb9e3`. The tracked application source matches the target; the restoration report and handover are intentional documentation-only changes. The former uncommitted diff is stored outside the repository.
+
+### 11. Tests executed and actual results
+| Check | Command/action | Actual result |
+|---|---|---|
+| Recovery server shutdown | `kill -TERM 850605`, `kill -TERM 850624` | Both processes exited; ports 3001/5175 released |
+| Primary target identity | `git branch --show-current`, `git rev-parse HEAD`, `git diff --exit-code cafb9e3 --` | Branch `devolp`; HEAD `cafb9e3`; no tracked differences before documentation updates |
+| Primary backend build | `cd backend && npm run build` | To be filled from final run |
+| Primary backend tests | Inventory and Software Compliance Jest suites | To be filled from final run |
+| Primary frontend build | `cd frontend && npm run build` | To be filled from final run |
+
+### 12. Tests not executed
+- No production/staging checks or live remote comparison.
+
+### 13. Known issues and blockers
+- Local `origin/devolp` still points at `41390d4`; live remote state may contain the merge. No remote modification was requested.
+- The uncommitted repair patch is preserved but was not reapplied to the target.
+
+### 14. Security and compatibility considerations
+- Auth/RBAC impact: none.
+- Agent security: unchanged.
+- Secrets: ignored local `.env` was left in place; values were not printed.
+- Compatibility: target source/API is unchanged; lockfiles are from `cafb9e3`.
+- Data safety: no data write, migration, or deployment.
+
+### 15. Important technical decisions
+- Used `git update-ref` with an expected-old-value check plus `git restore` only after verifying external backups, rather than reset/rebase or overwriting without recovery.
+- Kept the recovery worktree and all backup refs.
+
+### 16. Next recommended steps
+1. Keep the primary checkout on `cafb9e3` while using this local version.
+2. Keep remote/production untouched absent a separate approval.
+
+### 17. Explicit actions not performed
+- [x] No migration or database modification.
+- [x] No production/staging deployment or service restart.
+- [x] No commit, push, or fetch.
+- [x] No reset, rebase, amend, revert, force-push, or branch/tag deletion.
+- [x] Recovery worktree retained.
+- [x] Recovery test servers on ports 3001/5175 gracefully stopped after PID verification.
