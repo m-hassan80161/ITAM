@@ -243,6 +243,15 @@ jobs:
           ./scripts/production-compose.sh run --rm --no-deps -T backend \
             ./node_modules/.bin/prisma migrate deploy
 
+      - name: Verify Prisma schema matches production database
+        run: |
+          set -euo pipefail
+          ./scripts/production-compose.sh run --rm --no-deps -T backend \
+            ./node_modules/.bin/prisma migrate diff \
+              --from-schema-datasource prisma/schema.prisma \
+              --to-schema-datamodel prisma/schema.prisma \
+              --exit-code
+
       - name: Verify required production schema
         run: |
           set -euo pipefail

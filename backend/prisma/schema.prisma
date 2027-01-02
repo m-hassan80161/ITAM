@@ -148,6 +148,8 @@ model WindowsAgent {
   @@index([deviceId])
   @@index([identityStatus])
   @@index([enrollmentTokenId])
+  @@index([scanStatus, scanRequestedAt])
+  @@index([updateStatus, updateStatusAt])
 }
 
 enum AgentIdentityStatus {
@@ -307,6 +309,8 @@ model Branch {
   isActive       Boolean  @default(true)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
+
+  @@index([isActive, name])
 }
 
 model AdminAccount {
@@ -399,7 +403,7 @@ model UserPermissionOverride {
   assignedById String?
   assignedBy   AdminAccount?               @relation("UserPermissionOverrideAssigner", fields: [assignedById], references: [id], onDelete: SetNull)
   createdAt    DateTime                    @default(now())
-  updatedAt    DateTime                    @updatedAt
+  updatedAt    DateTime                    @default(now()) @updatedAt
 
   @@id([userId, permissionId])
   @@index([permissionId, effect])
@@ -562,6 +566,8 @@ model AssetTypeOption {
   createdAt        DateTime          @default(now())
   assets           TrackedAsset[]
   counter          AssetCodeCounter?
+
+  @@index([isActive, nameAr, id])
 }
 
 model AssetCodeCounter {
@@ -883,7 +889,6 @@ model MasterSoftware {
   history            SoftwarePolicyHistory[]
   exemptions         SoftwarePolicyExemption[]
 
-  @@index([name])
   @@index([isActive, category])
 }
 
@@ -934,7 +939,7 @@ model SoftwarePolicyAlias {
   normalizedPublisher String?
   createdAt           DateTime       @default(now())
 
-  @@unique([policyId, normalizedName, normalizedPublisher])
+  @@unique([policyId, normalizedName, normalizedPublisher], map: "SoftwarePolicyAlias_policyId_normalizedName_normalizedPublisher")
   @@index([normalizedName])
 }
 
@@ -1157,6 +1162,9 @@ model Ticket {
   @@index([status])
   @@index([branch])
   @@index([status, assignedAdminId, branch, ticketNumber])
+  @@index([affectedEmployeeId])
+  @@index([reportedBy])
+  @@index([status, resolvedAt])
 }
 
 enum TicketTransferRequestStatus {

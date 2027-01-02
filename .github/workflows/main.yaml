@@ -53,6 +53,10 @@ jobs:
           npx prisma validate
           npx prisma generate
           npx prisma migrate deploy
+          npx prisma migrate diff \
+            --from-schema-datasource prisma/schema.prisma \
+            --to-schema-datamodel prisma/schema.prisma \
+            --exit-code
 
       - name: Build backend
         working-directory: backend
