@@ -42,7 +42,9 @@ Constraints: PRs/direct `main` pushes do not deploy; exact-SHA CI success is req
 
 ## Deployment order (production)
 
-Pull → Postgres up → healthy → backup → migrate deploy (+ one known interrupted-migration recovery) → schema verification → `up -d` → Nginx reload if cert renewed → health checks → record `current-image-tag`.
+Pull → Postgres up → healthy → backup → migrate deploy (+ one known interrupted-migration recovery) → compare the full production schema with `schema.prisma` → targeted required-schema checks → `up -d` → Nginx reload if cert renewed → health checks → record `current-image-tag`.
+
+Backend CI applies the complete migration chain to a fresh PostgreSQL 16 database and then runs `prisma migrate diff --from-schema-datasource ... --to-schema-datamodel ... --exit-code`. This fails if the migration chain does not produce the schema described by Prisma. Production CD runs the same read-only comparison after `migrate deploy` and before starting application services; `prisma migrate status` alone only checks migration history and cannot detect a missing column when no migration records that missing change. The diff command reports differences and does not modify the database. Prisma diff covers Prisma-supported schema objects; custom SQL features outside Prisma's data model still need explicit migration tests/checks.
 
 ## Health checks
 

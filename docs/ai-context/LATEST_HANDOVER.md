@@ -2574,3 +2574,102 @@ Primary path `/home/mohamed/Projects/ITAM-V2.1/it-asset` is on local branch `dev
 - [x] No reset, rebase, amend, revert, force-push, or branch/tag deletion.
 - [x] Recovery worktree retained.
 - [x] Recovery test servers on ports 3001/5175 gracefully stopped after PID verification.
+
+## Fixing the missing MasterSoftware description column (2027-01-02)
+
+### 1. Task title and objective
+- Title: Fix production software compliance schema mismatch
+- Objective: Add the nullable `MasterSoftware.description` column expected by Prisma after production logs showed it missing.
+- Requested by: Project owner | Assistant: Copilot SDK in VS Code
+
+### 2. Current phase
+Handover
+Additive reconciliation migrations, Prisma-versus-database parity checks in CI/CD, and documentation are updated. The full migration chain was applied to disposable PostgreSQL and reported no Prisma schema difference.
+
+### 3. Scope and acceptance criteria
+- In scope: Reconcile the migration chain with Prisma, add full-schema parity checks to CI/CD, and record the production finding.
+- Out of scope: Applying migrations to production/staging or deploying; no runtime behavior/API change.
+- Acceptance criteria: CI applies all migrations to fresh PostgreSQL and fails on Prisma schema drift; CD compares production schema after migrations and before startup.
+- Must not change: API contracts, routes, fields, roles/permissions, visible behavior, Agent compatibility.
+
+### 4. Files inspected
+- `AGENTS.md`, `docs/ai-context/README.md`, `AI_COLLABORATION_GUIDE.md`, `LATEST_HANDOVER.md`, `AI_TASK_HANDOVER_TEMPLATE.md`
+- `backend/prisma/schema.prisma` — confirms nullable `MasterSoftware.description`.
+- `backend/prisma/migrations/0_init/migration.sql` and software-compliance migration — neither creates this column.
+- `backend/src/modules/software-compliance/software-compliance.service.ts` — report evaluation loads policies and fails against the missing column.
+- `.github/workflows/main.yaml` — CI already validates Prisma and applies all migrations to a fresh PostgreSQL 16 service before building/testing.
+- `.github/workflows/deploy.yaml` — production already backs up then runs `prisma migrate deploy` and checks required schema before starting services.
+- `prisma migrate diff --help` — confirms the installed Prisma 5.22 CLI supports datasource-to-datamodel comparison with `--exit-code`.
+- Production operator output — `migrate status` reported 69 migrations up to date; backend log reported `MasterSoftware.description` absent.
+
+### 5. Files created
+- `backend/prisma/migrations/20270102110000_add_master_software_description/migration.sql` — add missing nullable column using `IF NOT EXISTS`; tested only on a disposable DB, not applied to production/staging.
+- `backend/prisma/migrations/20270102120000_reconcile_prisma_schema/migration.sql` — add missing nullable `ComplianceAlert.currentVersion`, restore `laggingCount` default for future inserts, and create two missing indexes.
+
+### 6. Files modified
+- `backend/prisma/schema.prisma` — represents existing DB indexes/defaults and maps the existing PostgreSQL-truncated alias index name; removes a redundant index over the unique `MasterSoftware.name`.
+- `.github/workflows/main.yaml` — compares full Prisma-supported schema after fresh migration deployment.
+- `.github/workflows/deploy.yaml` — compares production schema after migrations and before application startup.
+- `docs/ai-context/DATABASE.md` — documents the production mismatch and unapplied migration.
+- `docs/ai-context/INFRASTRUCTURE_AND_DEPLOYMENT.md` — documents migration parity checks and their Prisma-supported scope.
+- `docs/ai-context/LATEST_HANDOVER.md` — records this task and next steps.
+
+### 7. Implementation details
+- Backend runtime: Unchanged; Prisma datamodel and migration history were reconciled.
+- Frontend: Unchanged.
+- Agent: Unchanged.
+- Database: Forward-only migrations add nullable columns/defaults/indexes only; no rows/tables are deleted or rewritten. Existing database indexes are represented in Prisma rather than dropped. Deployment backs up before `migrate deploy`; CD checks parity before app startup.
+- Docs: Updated database notes and handover.
+
+### 8. Completed work
+- [x] Added the idempotent migration.
+- [x] Added full-schema parity checks to CI (fresh PostgreSQL after migrations) and CD (production after migrations, before app startup).
+- [x] Applied all migrations to disposable PostgreSQL 16 and confirmed Prisma diff reported `No difference detected`.
+- [x] Documented the verified missing-column error and migration status.
+
+### 9. Incomplete work
+- [ ] Deploy through the approved normal CI/CD flow to apply the migration, then verify the endpoint.
+
+### 10. Exact stopping point
+The new migrations add the missing description and reconcile differences found by comparing all migrations with Prisma. CI applies the full chain to fresh PostgreSQL and compares schemas; CD performs the same read-only comparison after backup and migrations and before app startup. Disposable PostgreSQL validation passed with `No difference detected`; temporary containers were removed. Production and staging databases were not accessed.
+
+### 11. Tests executed and actual results
+| Check | Command | Actual result |
+|---|---|---|
+| Production migration status | `docker exec -it itam_backend ./node_modules/.bin/prisma migrate status` | Operator reported 69 migrations found and database schema up to date; this does not prove all current schema fields exist. |
+| Production backend log | `docker logs --since 10m --tail 300 itam_backend 2>&1 \| grep -i -C 4 -E 'error\|exception\|software-compliance\|Prisma'` | Reported `MasterSoftware.description` does not exist in current database. |
+| Prisma schema validation | `cd backend && DATABASE_URL='postgresql://validation:validation@127.0.0.1:5432/validation' npx prisma validate` | Passed; schema is valid. The placeholder URL was used only for offline validation, no database connection was made. |
+| Migration preservation/idempotency | Disposable `postgres:16-alpine`; create `MasterSoftware` with one existing row, apply the new migration twice, assert original row remains and `description IS NULL` | Passed; row count remained 1 and rerun skipped the existing column. Temporary container was removed. |
+| Full migration/schema parity | Fresh disposable `postgres:16-alpine`; apply all migrations, then run `prisma migrate diff --from-schema-datasource prisma/schema.prisma --to-schema-datamodel prisma/schema.prisma --exit-code` | All 71 migrations applied; `No difference detected`; exit 0. Temporary container was removed. |
+| Reconciliation data safety/idempotency | Disposable `postgres:16-alpine`; seed existing compliance alert/software rows; apply reconciliation migration twice and assert rows remain, new nullable field is NULL, default is set | Passed; existing values/counts remained; rerun succeeded. Temporary container was removed. |
+| Backend build and compliance tests | `cd backend && npx prisma generate && npm run build && npm test -- --runInBand src/modules/software-compliance` | Passed; build successful, 3 suites / 37 tests passed. |
+| Diff whitespace validation | `git diff --check` | Passed. |
+
+### 12. Tests not executed
+- Production deployment and post-deploy endpoint check were not performed.
+
+### 13. Known issues and blockers
+- Production software compliance may continue returning HTTP 500 until these migrations are deployed and applied.
+- A production `migrate status` result of up-to-date did not detect the missing column because no recorded pending migration added it.
+
+### 14. Security and compatibility considerations
+- Auth/RBAC impact: none.
+- Agent security: none.
+- Secrets: none read or added to repository files.
+- Compatibility: nullable additive columns and index/default changes only; no API changes.
+- Data safety: targeted test confirmed row preservation; full chain validated on disposable PostgreSQL. Production/staging data was not touched.
+
+### 15. Important technical decisions
+- Use a new timestamped migration with `IF NOT EXISTS` rather than editing an already-applied migration or issuing ad-hoc production SQL, so deployed migration history remains reproducible.
+
+### 16. Next recommended steps
+1. Run backend build and focused tests, then push and deploy through the approved CI/CD workflow; CD backs up, applies migrations and blocks app startup on schema drift.
+2. Confirm migrations and the `/api/v1/software-compliance/overview` endpoint in production.
+
+### 17. Explicit actions not performed
+- [x] No migration applied to production or staging (`prisma migrate deploy` not run there); migrations ran only on disposable local PostgreSQL test databases.
+- [x] No production/staging deployment or service restart.
+- [x] No commit or push.
+- [x] No container rebuild/recreate.
+- [x] No signing key / certificate / secret touched.
+- [x] No destructive database operation.
